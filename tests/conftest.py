@@ -47,6 +47,7 @@ class FakeRdt:
         self.drop_after_post = False  # envoi enregistré mais réponse perdue
         self.post_status: int | None = None
         self.expire_sessions = False
+        self.denied = 403  # rdt-client 2.0.147 réel ; d'autres versions : 401
 
     def add_file(self, nzb: bytes, category: str = "radarr") -> str:
         """``Sabnzbd.AddFile`` + ``DirectDownloadHelper.ParseStandIn``."""
@@ -93,7 +94,7 @@ class FakeRdt:
                 parts = urlsplit(self.path)
                 fake.calls.append(f"GET {parts.path}")
                 if not self.authorized():
-                    return self.reply(401)
+                    return self.reply(fake.denied)
                 post = parse_qs(parts.query).get("postUrl", [""])[0]
                 item = fake.items.get(post)
                 if parts.path != "/Api/Torrents/Ddl" or item is None:
@@ -114,7 +115,7 @@ class FakeRdt:
                     fake.expire_sessions = False
                     fake.sessions.clear()
                 if not self.authorized():
-                    return self.reply(401)
+                    return self.reply(fake.denied)
                 assert self.path == "/Api/Torrents/DdlLinks"
                 fake.link_posts.append(body)
                 assert isinstance(body["links"], str)

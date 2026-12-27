@@ -72,12 +72,13 @@ class RdtClient:
         response = await self.http.request(
             method, f"{self.base}{path}", follow_redirects=False, **kwargs
         )
-        if response.status == 401 and self.username:
+        # rdt-client 2.0.147 répond 403 (et non 401) sans session.
+        if response.status in (401, 403) and self.username:
             await self.login()  # une seule reconnexion
             response = await self.http.request(
                 method, f"{self.base}{path}", follow_redirects=False, **kwargs
             )
-        if response.status == 401:
+        if response.status in (401, 403):
             raise RdtError("authentification refusée")
         return response
 

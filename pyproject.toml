@@ -50,6 +50,7 @@ ignore = ["RUF001", "RUF002", "RUF003", "S101", "SIM102", "SIM105", "SIM108", "B
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["RUF012", "S", "B"]
+"lab/**" = ["S"]
 "src/ddl_bridge/testing/**" = ["S"]
 
 [tool.mypy]

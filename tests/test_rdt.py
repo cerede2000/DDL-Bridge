@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from conftest import catalog_provider, wait_until
 
 LINK = "https://1fichier.com/?abc123"
@@ -72,7 +74,9 @@ async def test_background_loop_delivers(bridge_factory, tmp_path, rdt):
     assert len(rdt.link_posts) == 1
 
 
-async def test_relogin_once_on_401(bridge_factory, tmp_path, rdt):
+@pytest.mark.parametrize("denied", [401, 403])
+async def test_relogin_once_when_session_expires(bridge_factory, tmp_path, rdt, denied):
+    rdt.denied = denied
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **rdt_settings(rdt))
     rdt.add_file(await grab(bridge))
     rdt.expire_sessions = True
