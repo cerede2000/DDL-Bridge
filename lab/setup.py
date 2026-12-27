@@ -52,7 +52,7 @@ def wait(label: str, probe, seconds: int = 180):
             value = probe()
             if value:
                 return value
-        except (RuntimeError, OSError) as error:
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
             last = error
         time.sleep(3)
     raise SystemExit(f"ÉCHEC : {label} ({last})")
