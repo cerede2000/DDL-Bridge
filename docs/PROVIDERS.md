@@ -1,0 +1,99 @@
+# Fournisseurs
+
+`config/providers.yaml` liste des **instances**. Chacune a un `id`, un `type`,
+et `enabled: true` pour être active. Champs communs :
+
+| Champ | Rôle |
+|---|---|
+| `private_hosts` | noms ou IP privés que cette instance a le droit de joindre |
+| `domains` | domaines publics ajoutés à ceux du manifeste |
+| `timeout_seconds` | délai propre (60 s au plus) |
+| `allow_render` | autorise le navigateur optionnel pour ses pages |
+| `config` | réglages propres au type |
+
+Sans `private_hosts`, toute adresse privée, locale ou de métadonnées cloud est
+refusée. `ddl-bridge check` signale les instances non chargées.
+
+## Catalogue JSON (`json_catalog`)
+
+`config: {path: /config/catalogue.json}` ou `{url: https://…}`.
+
+```json
+{
+  "version": 1,
+  "releases": [
+    {
+      "id": "page-42-1080p",
+      "name": "Titre.2024.MULTi.VFF.1080p.WEB-DL.x264-GRP",
+      "title": "Titre",
+      "year": 2024,
+      "imdb_id": "tt0000000",
+      "size": "4.2 GB",
+      "published": "2026-12-01T12:00:00+00:00",
+      "links": [
+        {"url": "https://1fichier.com/?abc", "package": "1fichier"},
+        {"url": "https://fichiers.exemple.org/titre.mkv", "package": "direct"}
+      ]
+    }
+  ]
+}
+```
+
+Seuls `id`, `name` et `links` sont obligatoires ; le reste est lu dans le nom.
+Ajoutez `season` et `episodes` pour les séries si le nom ne les porte pas.
+
+Les liens d'un même `package` forment un conditionnement. Pour une archive en
+plusieurs parties, donnez `part` et `parts_total` : une partie manquante écarte
+tout le conditionnement. Autres champs d'un lien : `filename`, `size`,
+`headers`, `expires_at`, `needs_render`.
+
+Les hébergeurs de `RDT_SUPPORTED_HOSTERS` alimentent Newznab (Arr). Les liens
+HTTP ou HLS directs ne servent qu'à la lecture Stremio.
+
+## Serveur de fichiers (`http_index`)
+
+```yaml
+config:
+  base_url: https://fichiers.exemple.org/films/
+  mode: autoindex        # ou webdav
+  username: bridge       # facultatif
+  password_file: /config/secrets/serveur
+```
+
+Le parcours reste sous `base_url` (profondeur 3, 100 dossiers, 5 000 fichiers).
+Les fichiers vidéo sont identifiés par leur nom.
+
+## Internet Archive (`internet_archive`)
+
+Ne retient que les éléments sous licence libre (`require_open_license: true`),
+d'une collection listée (`collections`) ou nommés (`identifiers`). Films
+seulement.
+
+## Fournisseur HTTP isolé (`remote_http`)
+
+Pour du code tiers que vous ne voulez pas exécuter dans le bridge : il tourne
+dans son propre conteneur et expose trois routes JSON.
+
+| Route | Corps | Réponse |
+|---|---|---|
+| `POST /v1/search` | `SearchQuery` | `{"releases": [Release]}` |
+| `POST /v1/recent` | `{"limit": n}` | `{"releases": [Release]}` |
+| `POST /v1/links` | `Release` | `{"candidates": [Candidate]}` |
+
+Les modèles sont dans `src/ddl_bridge/sdk/contracts.py`. `token_file` ajoute un
+en-tête `Authorization: Bearer`.
+
+## Plugin Python externe
+
+Copier le dossier dans `/config/providers/<type>/` avec son `manifest.yaml`,
+puis déclarer l'instance avec `trusted: true`. Exemple complet :
+[`examples/providers/example_catalog`](../examples/providers/example_catalog).
+
+**Un plugin importé est du code de confiance, pas un bac à sable** : relisez-le.
+Aucune dépendance n'est installée automatiquement.
+
+## Profils de filtrage
+
+`config/profiles.yaml` : `require_french_audio`, `languages`, `resolutions`,
+`providers`, `max_size_gb`. Le profil `arr`, s'il existe, s'applique à Newznab.
+Chaque jeton Stremio porte un profil (`ddl-bridge token add <profil>`).

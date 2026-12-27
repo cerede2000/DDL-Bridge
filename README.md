@@ -1,19 +1,60 @@
 # DDL Bridge FR
 
-Service Docker d'indexation et de recherche de liens DDL, avec deux sorties :
+Service Docker d'indexation et de recherche de liens DDL, avec un seul moteur et
+deux sorties indépendantes :
 
-- **Newznab**, ajouté dans Prowlarr puis synchronisé vers Sonarr et Radarr ; les
+- **Newznab**, ajouté dans Prowlarr puis synchronisé vers Sonarr et Radarr. Les
   liens sont remis à **RDT Client**, seul gestionnaire de téléchargement ;
 - **addon Stremio**, compatible AIOStreams, pour les flux HTTP et HLS lisibles.
 
-Le service ne télécharge, ne relaie et ne stocke aucun média. Aucun fournisseur
-n'est actif par défaut.
+Le service ne télécharge, ne relaie et ne stocke aucun média. Aucune
+vérification humaine (CAPTCHA) n'est contournée. Aucun fournisseur n'est actif
+par défaut, et aucun adaptateur de site DDL n'est livré.
 
-> Version de travail : la documentation d'installation arrive avec la première
-> image de test.
+```mermaid
+flowchart LR
+  subgraph bridge[DDL Bridge]
+    F[Fournisseurs] --> M[Moteur unique + cache SQLite]
+    M --> R[Résolution et vérification]
+  end
+  P[Prowlarr] -- Newznab --> M
+  P -- synchronise --> A[Sonarr / Radarr]
+  A -- NZB de liaison, mode=addfile --> D[RDT Client]
+  R -- liens d'hébergeur --> D
+  S[Stremio / AIOStreams] -- addon --> M
+  S -- lecture directe --> H[(Hébergeur ou serveur de fichiers)]
+```
+
+## Essai en deux commandes, sans aucun secret tiers
 
 ```bash
-# Essai sans aucun secret tiers (catalogue de démonstration)
-docker compose -f compose.yaml -f compose.test.yaml up -d --build
+git clone https://github.com/cerede2000/DDL-Bridge && cd DDL-Bridge
+docker compose -f compose.yaml -f compose.test.yaml up -d
 docker compose -f compose.yaml -f compose.test.yaml exec ddl-bridge ddl-bridge keys
 ```
+
+La dernière commande affiche la clé Newznab et l'URL du manifeste. La démo
+contient des films libres (Sintel `tt1727587`, Big Buck Bunny `tt1254207`) et la
+série Pioneer One (`tt1748166`).
+
+## Documentation
+
+| Sujet | Fichier |
+|---|---|
+| Installation, réseau, mise à jour | [docs/INSTALLATION.md](docs/INSTALLATION.md) |
+| RDT, Prowlarr, Sonarr, Radarr, AIOStreams, MediaFlow, FlareSolverr | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
+| Fournisseurs : catalogue JSON, HTTP/WebDAV, Internet Archive, plugins | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
+| Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
+| Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
+| Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |
+
+## Développement
+
+```bash
+uv sync
+uv run pytest -q
+uv run ruff check . && uv run ruff format --check . && uv run mypy src
+scripts/smoke.sh   # construit l'image et fait un essai de bout en bout
+```
+
+Code tiers : [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
