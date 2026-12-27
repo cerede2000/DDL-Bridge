@@ -26,6 +26,16 @@ PROTECTED_PAGE = """<!doctype html>
 <form method="post" action=""><button type="submit">Continuer</button></form>
 </body></html>"""
 
+# Page sans protection dont le lien n'apparaît qu'après exécution de JavaScript.
+JS_PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"></head><body>
+<noscript>JavaScript est nécessaire.</noscript><div id="cible"></div>
+<script>
+const a = document.createElement("a");
+a.href = "/media/demo.mp4";
+a.textContent = "Fichier";
+document.getElementById("cible").appendChild(a);
+</script></body></html>"""
+
 PLAYLIST = (
     "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
 )
@@ -91,6 +101,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(
                 302, b"", "text/plain", {"Location": "http://169.254.169.254/latest/meta-data/"}
             )
+        if path == "/no-range":
+            if self.headers.get("Range"):
+                return self._send(416, b"", "video/mp4")
+            return self._media()
+        if path == "/js-page":
+            return self._send(200, JS_PAGE.encode(), "text/html; charset=utf-8")
         if path == "/loop":
             return self._send(302, b"", "text/plain", {"Location": "/loop"})
         return self._send(404, b"not found", "text/plain")

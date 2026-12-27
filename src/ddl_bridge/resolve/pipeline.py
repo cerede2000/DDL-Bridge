@@ -279,7 +279,7 @@ class Resolver:
                 and self.renderer.allows(url)
             ):
                 rendered = True
-                result = await self.renderer.render(url)
+                result = await self.renderer.render(url, instance.policy.private_hosts)
                 if result is not None:
                     after = analyze_page(result.html, result.url, self.hosters)
                     if after.follow:

@@ -28,7 +28,9 @@ class Rendered:
 class BrowserRenderer(Protocol):
     def allows(self, url: str) -> bool: ...
 
-    async def render(self, url: str) -> Rendered | None: ...
+    async def render(
+        self, url: str, private_hosts: frozenset[str] = frozenset()
+    ) -> Rendered | None: ...
 
     async def close(self) -> None: ...
 
@@ -60,14 +62,17 @@ class FlareSolverrRenderer:
             host_matches(host, d) for d in self.allowed_hosts
         )
 
-    async def render(self, url: str) -> Rendered | None:
+    async def render(
+        self, url: str, private_hosts: frozenset[str] = frozenset()
+    ) -> Rendered | None:
         if not self.allows(url):
             return None
         parts = urlsplit(url)
         try:
             # Le navigateur a sa propre résolution : on refuse au moins les
-            # destinations qui pointent déjà vers une adresse interne.
-            HostPolicy().check_ips(
+            # destinations internes non déclarées par l'instance. Le filtrage
+            # des sous-ressources est fait par le proxy de sortie.
+            HostPolicy(None, private_hosts).check_ips(
                 parts.hostname or "", await resolve_host(parts.hostname or "", parts.port or 443)
             )
             async with self._semaphore:
