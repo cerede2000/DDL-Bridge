@@ -1,0 +1,9 @@
+sdk_version: "1.0"
+id: internet_archive
+name: Internet Archive
+version: 1.0.0
+entrypoint: provider:InternetArchiveProvider
+capabilities: [search, recent, links]
+domains: [archive.org]
+timeout_seconds: 15
+description: Films libres ou autorisés d'archive.org, via les API publiques officielles.

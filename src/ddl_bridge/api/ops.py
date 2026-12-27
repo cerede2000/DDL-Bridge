@@ -1,0 +1,177 @@
+"""Santé, version, diagnostic privé et fiche de release."""
+
+from __future__ import annotations
+
+import base64
+import html
+import time
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from ddl_bridge import __version__
+from ddl_bridge.sdk import ResolutionState
+from ddl_bridge.security import same_secret
+from ddl_bridge.services import Services
+
+router = APIRouter()
+
+
+@router.get("/healthz")
+async def healthz() -> dict:
+    return {"status": "ok"}
+
+
+@router.get("/readyz")
+async def readyz(request: Request) -> Response:
+    """Prêt si la base répond. Une panne externe ne rend pas le service non prêt."""
+    services: Services = request.app.state.services
+    try:
+        services.db.fetchone("SELECT 1")
+    except Exception:
+        return JSONResponse({"status": "database"}, status_code=503)
+    return JSONResponse({"status": "ready", "providers": len(services.registry.instances)})
+
+
+@router.get("/version")
+async def version() -> dict:
+    return {"version": __version__}
+
+
+def _authorized(request: Request, services: Services) -> bool:
+    if same_secret(services.admin_key, request.headers.get("x-api-key")):
+        return True
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "basic":
+        try:
+            _, _, password = base64.b64decode(value).decode().partition(":")
+        except ValueError:
+            return False
+        return same_secret(services.admin_key, password)
+    return False
+
+
+def _unauthorized() -> Response:
+    return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="ddl-bridge"'})
+
+
+async def _report(services: Services) -> dict:
+    providers = []
+    for instance in services.registry.instances.values():
+        last = services.engine.last_reports.get(instance.id)
+        providers.append(
+            {
+                "id": instance.id,
+                "type": instance.type,
+                "healthy": instance.healthy,
+                "detail": instance.detail,
+                "last_search": vars(last) if last else None,
+                "resolutions": dict(services.resolver.stats.get(instance.id, {})),
+            }
+        )
+    return {
+        "version": __version__,
+        "uptime_seconds": int(time.time() - services.started_at),
+        "providers": providers,
+        "provider_errors": services.registry.errors,
+        "excluded_candidates": dict(services.excluded),
+        "link_delivery": services.rdt is not None,
+        "grab_supported": services.settings.grab_supported,
+        "renderer": services.renderer is not None,
+        "deliveries": [
+            {
+                "release": d.release_id[:8],
+                "title": d.title,
+                "state": d.state,
+                "detail": d.detail,
+                "attempts": d.attempts,
+            }
+            for d in services.delivery.list(50)
+        ],
+    }
+
+
+@router.get("/diagnostics.json")
+async def diagnostics_json(request: Request) -> Response:
+    services: Services = request.app.state.services
+    if not _authorized(request, services):
+        return _unauthorized()
+    return JSONResponse(await _report(services))
+
+
+def _table(rows: list[list[object]], header: list[str]) -> str:
+    cells = "".join(f"<th>{html.escape(h)}</th>" for h in header)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{html.escape(str(c))}</td>" for c in row) + "</tr>" for row in rows
+    )
+    return f"<table><tr>{cells}</tr>{body}</table>"
+
+
+@router.get("/diagnostics")
+async def diagnostics(request: Request) -> Response:
+    services: Services = request.app.state.services
+    if not _authorized(request, services):
+        return _unauthorized()
+    report = await _report(services)
+    providers = [
+        [
+            p["id"],
+            "ok" if p["healthy"] else p["detail"],
+            (p["last_search"] or {}).get("duration_ms", ""),
+            (p["last_search"] or {}).get("kept", ""),
+            (p["last_search"] or {}).get("rejected", ""),
+            p["resolutions"],
+        ]
+        for p in report["providers"]
+    ]
+    deliveries = [
+        [d["title"], d["state"], d["detail"], d["attempts"]] for d in report["deliveries"]
+    ]
+    page = (
+        "<!doctype html><meta charset='utf-8'><title>DDL Bridge — diagnostic</title>"
+        "<style>body{font:14px system-ui;margin:2rem}table{border-collapse:collapse;margin:1rem 0}"
+        "td,th{border:1px solid #999;padding:4px 8px;text-align:left}</style>"
+        f"<h1>DDL Bridge FR {html.escape(__version__)}</h1><h2>Fournisseurs</h2>"
+        + _table(providers, ["Source", "État", "ms", "Retenus", "Rejets", "Résolutions"])
+        + f"<p>Candidats exclus : {html.escape(str(report['excluded_candidates']))}</p>"
+        + f"<p>Erreurs de chargement : {html.escape(str(report['provider_errors']))}</p>"
+        + "<h2>Remises RDT</h2>"
+        + _table(deliveries, ["Release", "État", "Détail", "Essais"])
+    )
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/diagnostics/releases/{release_id}/links")
+async def links(release_id: str, request: Request) -> Response:
+    """Saisie manuelle dans la page « Waiting for links » de RDT."""
+    services: Services = request.app.state.services
+    if not _authorized(request, services):
+        return _unauthorized()
+    item = services.engine.load(release_id) or _by_prefix(services, release_id)
+    if item is None:
+        return Response(status_code=404)
+    result = await services.resolver.qualify(
+        services.siblings(item), frozenset({ResolutionState.HOSTER_LINK})
+    )
+    text = "\n".join(r.url for p in result.packages for r in p.resolutions if r.url)
+    return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
+def _by_prefix(services: Services, prefix: str):
+    if len(prefix) < 8 or not prefix.isalnum():
+        return None
+    row = services.db.fetchone("SELECT id FROM releases WHERE id LIKE ?", (prefix + "%",))
+    return services.engine.load(row["id"]) if row else None
+
+
+@router.get("/releases/{profile}/{release_id}")
+async def release_page(profile: str, release_id: str, request: Request) -> Response:
+    """Fiche stable désignée par ``x-ddl-post``. Elle ne contient aucun lien."""
+    services: Services = request.app.state.services
+    item = services.engine.load(release_id)
+    if item is None:
+        return Response(status_code=404)
+    return HTMLResponse(
+        "<!doctype html><meta charset='utf-8'><title>DDL Bridge</title>"
+        f"<h1>{html.escape(item.release.name)}</h1><p>Release suivie par DDL Bridge FR.</p>"
+    )

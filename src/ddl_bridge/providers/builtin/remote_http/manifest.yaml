@@ -1,0 +1,8 @@
+sdk_version: "1.0"
+id: remote_http
+name: Fournisseur HTTP isolé
+version: 1.0.0
+entrypoint: provider:RemoteHttpProvider
+capabilities: [search, recent, links]
+timeout_seconds: 15
+description: Code tiers exécuté dans son propre conteneur, interrogé en HTTP.

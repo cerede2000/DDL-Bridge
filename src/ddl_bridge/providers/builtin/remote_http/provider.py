@@ -1,0 +1,58 @@
+"""Protocole « fournisseur HTTP isolé » (voir ``docs/PROVIDERS.md``).
+
+``POST /v1/search`` (SearchQuery) → ``{"releases": [...]}``
+``POST /v1/recent`` (``{"limit": n}``) → ``{"releases": [...]}``
+``POST /v1/links`` (Release) → ``{"candidates": [...]}``
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict
+
+from ddl_bridge.sdk import Candidate, Provider, ProviderError, Release, SearchQuery
+
+
+class RemoteHttpConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    token_file: Path | None = None
+    link_domains: tuple[str, ...] = ()
+
+    def derived_domains(self) -> list[str]:
+        return [urlsplit(self.url).hostname or ""]
+
+
+class RemoteHttpProvider(Provider):
+    config_model = RemoteHttpConfig
+
+    async def _call(self, path: str, payload: dict) -> dict:
+        headers = {}
+        if self.config.token_file:
+            token = self.config.token_file.read_text(encoding="utf-8").strip()
+            headers["Authorization"] = f"Bearer {token}"
+        response = await self.http.post(
+            f"{self.config.url.rstrip('/')}{path}",
+            json_body=payload,
+            headers=headers,
+            follow_redirects=False,
+        )
+        if response.status != 200:
+            raise ProviderError(f"fournisseur distant : HTTP {response.status}")
+        return response.json()
+
+    def _parse(self, data: dict) -> list[Release]:
+        return [Release.model_validate(item) for item in data.get("releases", [])[:500]]
+
+    async def search(self, query: SearchQuery) -> list[Release]:
+        return self._parse(await self._call("/v1/search", query.model_dump(mode="json")))
+
+    async def recent(self, limit: int) -> list[Release]:
+        return self._parse(await self._call("/v1/recent", {"limit": limit}))[:limit]
+
+    async def get_links(self, release: Release) -> list[Candidate]:
+        data = await self._call("/v1/links", release.model_dump(mode="json"))
+        return [Candidate.model_validate(item) for item in data.get("candidates", [])[:200]]

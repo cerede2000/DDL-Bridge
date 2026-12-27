@@ -1,0 +1,128 @@
+"""Contrats typés échangés entre le moteur et les fournisseurs."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class MediaType(StrEnum):
+    MOVIE = "movie"
+    SERIES = "series"
+
+
+class Media(BaseModel):
+    """Œuvre recherchée. ``titles`` contient les titres alternatifs connus."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: MediaType
+    imdb_id: str | None = None
+    tmdb_id: int | None = None
+    title: str | None = None  # titre original ou canonique
+    titles: tuple[str, ...] = ()
+    year: int | None = None
+
+    def all_titles(self) -> tuple[str, ...]:
+        seen: list[str] = []
+        for value in (self.title, *self.titles):
+            if value and value not in seen:
+                seen.append(value)
+        return tuple(seen)
+
+
+class SearchQuery(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    media: Media | None = None  # None : texte libre sans type connu
+    media_type: MediaType | None = None
+    text: str | None = None
+    season: int | None = None  # 0 = épisodes spéciaux
+    episode: int | None = None
+
+
+class Release(BaseModel):
+    """Une édition précise publiée par un fournisseur.
+
+    ``ref`` est la clé stable de l'édition chez le fournisseur (page et
+    variante). Deux qualités ou deux épisodes d'une même page doivent avoir des
+    ``ref`` différents ou des champs d'édition différents.
+    """
+
+    provider: str = ""  # renseigné par le moteur
+    ref: str
+    name: str  # nom de release tel que publié
+    title: str  # titre de l'œuvre tel que publié
+    type: MediaType
+    year: int | None = None
+    imdb_id: str | None = None
+    tmdb_id: int | None = None
+    season: int | None = None
+    episodes: tuple[int, ...] = ()  # vide avec une saison : pack
+    languages: tuple[str, ...] = ()  # VFF, VFQ, VFI, VF, TRUEFRENCH, FRENCH, MULTI, VOSTFR, VO
+    resolution: str | None = None  # 2160p, 1080p, 720p, 480p
+    source: str | None = None  # WEB-DL, BluRay, REMUX...
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    hdr: str | None = None  # DV, HDR10+, HDR10, HDR
+    group: str | None = None
+    size: int | None = None  # octets ; None si inconnu
+    published_at: datetime | None = None
+    page_url: str | None = None  # page d'origine (provenance)
+    data: dict[str, Any] = Field(default_factory=dict)  # privé au fournisseur
+
+
+class Candidate(BaseModel):
+    """Un lien possible pour une release.
+
+    ``package`` regroupe les liens d'un même conditionnement (même hébergeur,
+    même découpage). Un conditionnement multipartie doit être complet.
+    """
+
+    url: str
+    package: str = ""
+    filename: str | None = None
+    part: int | None = None
+    parts_total: int | None = None
+    size: int | None = None
+    headers: dict[str, str] = Field(default_factory=dict)  # secrets, jamais exposés
+    needs_render: bool = False
+    expires_at: float | None = None  # epoch
+
+
+class ResolutionState(StrEnum):
+    PLAYABLE_HTTP = "playable_http"
+    PLAYABLE_HLS = "playable_hls"
+    HOSTER_LINK = "hoster_link"
+    EXTERNAL = "external"
+    AUTH_REQUIRED = "auth_required"
+    INTERACTION_REQUIRED = "interaction_required"
+    PREMIUM_REQUIRED = "premium_required"
+    EXPIRED = "expired"
+    RATE_LIMITED = "rate_limited"
+    UNAVAILABLE = "unavailable"
+    ERROR = "error"
+
+
+PLAYABLE_STATES = frozenset({ResolutionState.PLAYABLE_HTTP, ResolutionState.PLAYABLE_HLS})
+
+
+class Resolution(BaseModel):
+    state: ResolutionState
+    url: str | None = None  # destination finale
+    content_type: str | None = None
+    size: int | None = None
+    expires_at: float | None = None
+    detail: str = ""  # diagnostic sans URL ni secret
+    needs_headers: bool = False
+
+
+class LinkDelivery(BaseModel):
+    """Liens d'hébergeur à remettre à RDT pour une édition."""
+
+    release_id: str
+    post_url: str
+    links: tuple[str, ...]

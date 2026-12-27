@@ -1,0 +1,348 @@
+"""Remise des liens à la tâche DDL que RDT Client a créée lui-même.
+
+Seule la tâche dont ``postUrl`` est celle émise par le bridge est alimentée.
+Le bridge ne crée jamais de tâche (pas de ``UploadDdlLinks``) et ne télécharge
+rien. États : pending → waiting_rdt → submitted, ou waiting_user, expired,
+failed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from urllib.parse import quote, urlsplit
+
+from ddl_bridge.db.database import Database
+from ddl_bridge.net.http import DomainLimiter, FetchError, SafeHttp
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+
+log = logging.getLogger("ddl_bridge.rdt")
+
+DDL_TYPE = 2  # DownloadType.Ddl
+OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
+FINAL_STATES = ("submitted", "expired", "failed")
+MAX_POST_ATTEMPTS = 3
+
+
+class RdtError(Exception):
+    """Erreur de l'API RDT ; message sans secret ni lien."""
+
+
+@dataclass(frozen=True)
+class DdlItem:
+    torrent_id: str
+    post_url: str
+    category: str
+    fed: bool  # des téléchargements existent déjà, ou la tâche est terminée
+    error: str
+
+
+class RdtClient:
+    def __init__(
+        self, base_url: str, username: str, password: str, *, timeout: float = 10.0
+    ) -> None:
+        self.base = base_url.rstrip("/")
+        self.username = username
+        self.password = password
+        host = urlsplit(base_url).hostname or ""
+        self.http = SafeHttp(
+            HostPolicy((host,), frozenset({host})),
+            DomainLimiter(2),
+            timeout=timeout,
+            max_attempts=1,
+        )
+
+    async def close(self) -> None:
+        await self.http.close()
+
+    async def login(self) -> None:
+        response = await self.http.post(
+            f"{self.base}/Api/Authentication/Login",
+            json_body={"userName": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        if response.status != 200:
+            raise RdtError(f"connexion refusée (HTTP {response.status})")
+
+    async def _call(self, method: str, path: str, **kwargs):
+        response = await self.http.request(
+            method, f"{self.base}{path}", follow_redirects=False, **kwargs
+        )
+        if response.status == 401 and self.username:
+            await self.login()  # une seule reconnexion
+            response = await self.http.request(
+                method, f"{self.base}{path}", follow_redirects=False, **kwargs
+            )
+        if response.status == 401:
+            raise RdtError("authentification refusée")
+        return response
+
+    async def get_ddl(self, post_url: str) -> DdlItem | None:
+        response = await self._call("GET", f"/Api/Torrents/Ddl?postUrl={quote(post_url, safe='')}")
+        if response.status == 404:
+            return None
+        if response.status != 200:
+            raise RdtError(f"lecture de la tâche : HTTP {response.status}")
+        data = response.json()
+        if not isinstance(data, dict) or data.get("type") not in (DDL_TYPE, "Ddl"):
+            raise RdtError("la tâche trouvée n'est pas un téléchargement direct")
+        return DdlItem(
+            torrent_id=str(data.get("torrentId") or ""),
+            post_url=str(data.get("postUrl") or ""),
+            category=str(data.get("category") or ""),
+            fed=bool(data.get("downloads")) or bool(data.get("completed")),
+            error=str(data.get("error") or ""),
+        )
+
+    async def add_links(self, torrent_id: str, links: list[str]) -> tuple[int, str]:
+        """(statut HTTP, message d'erreur court). ``links`` est une chaîne."""
+        response = await self._call(
+            "POST",
+            "/Api/Torrents/DdlLinks",
+            json_body={"torrentId": torrent_id, "links": "\n".join(links)},
+        )
+        return response.status, response.text()[:200] if response.status != 200 else ""
+
+
+@dataclass
+class Delivery:
+    post_url: str
+    profile: str
+    release_id: str
+    title: str
+    state: str
+    torrent_id: str | None
+    attempts: int
+    next_attempt_at: float
+    deadline_at: float
+    post_attempted_at: float | None
+    notified_at: float | None
+    detail: str
+
+
+# (release_id) → liens d'hébergeur à jour, ou raison de l'échec.
+LinkSource = Callable[[str], Awaitable[tuple[list[str], str]]]
+Notifier = Callable[[str], Awaitable[None]]
+
+
+class DeliveryService:
+    def __init__(
+        self,
+        db: Database,
+        client: RdtClient | None,
+        links_for: LinkSource,
+        *,
+        categories: tuple[str, ...] = ("sonarr", "radarr"),
+        deadline: int = 86400,
+        poll: float = 5.0,
+        notify: Notifier | None = None,
+    ) -> None:
+        self.db = db
+        self.client = client
+        self.links_for = links_for
+        self.categories = tuple(c.lower() for c in categories)
+        self.deadline = deadline
+        self.poll = poll
+        self.notify = notify
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    # -- enregistrement --------------------------------------------------
+
+    def post_url(self, profile: str, release_id: str, base: str) -> str:
+        """URL canonique, stable et sans jeton ; persistée à la première émission."""
+        row = self.db.fetchone(
+            "SELECT post_url FROM posts WHERE profile = ? AND release_id = ?",
+            (profile, release_id),
+        )
+        if row:
+            return row["post_url"]
+        url = f"{_canonical_base(base)}/releases/{quote(profile, safe='')}/{release_id}"
+        self.db.execute(
+            "INSERT OR IGNORE INTO posts (profile, release_id, post_url, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (profile, release_id, url, time.time()),
+        )
+        return url
+
+    def expect(self, post_url: str, profile: str, release_id: str, title: str) -> None:
+        """Note qu'un NZB a été émis. Un nouveau grab réarme un essai terminé sans
+        succès, jamais une remise déjà faite ou en cours.
+        """
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO deliveries (post_url, profile, release_id, title, state, "
+            "next_attempt_at, deadline_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?) "
+            "ON CONFLICT(post_url) DO UPDATE SET state = 'pending', attempts = 0, "
+            "next_attempt_at = excluded.next_attempt_at, deadline_at = excluded.deadline_at, "
+            "notified_at = NULL, detail = '', updated_at = excluded.updated_at "
+            "WHERE deliveries.state IN ('expired', 'failed', 'submitted')",
+            (post_url, profile, release_id, title, now + 1, now + self.deadline, now, now),
+        )
+
+    def get(self, post_url: str) -> Delivery | None:
+        row = self.db.fetchone("SELECT * FROM deliveries WHERE post_url = ?", (post_url,))
+        return self._row(row) if row else None
+
+    def list(self, limit: int = 100) -> list[Delivery]:
+        rows = self.db.fetchall(
+            "SELECT * FROM deliveries ORDER BY updated_at DESC LIMIT ?", (limit,)
+        )
+        return [self._row(r) for r in rows]
+
+    @staticmethod
+    def _row(row) -> Delivery:
+        return Delivery(**{k: row[k] for k in Delivery.__dataclass_fields__})
+
+    def _update(self, post_url: str, **values) -> None:
+        values["updated_at"] = time.time()
+        columns = ", ".join(f"{k} = ?" for k in values)  # noms fixés par le code
+        self.db.execute(
+            f"UPDATE deliveries SET {columns} WHERE post_url = ?",  # noqa: S608
+            (*values.values(), post_url),
+        )
+
+    def _later(self, delivery: Delivery, state: str, detail: str) -> None:
+        delay = min(300.0, self.poll * 1.6 ** min(delivery.attempts, 12))
+        delay *= 0.8 + random.random() * 0.4  # noqa: S311 - gigue
+        self._update(
+            delivery.post_url,
+            state=state,
+            detail=detail,
+            attempts=delivery.attempts + 1,
+            next_attempt_at=time.time() + delay,
+        )
+
+    # -- traitement ------------------------------------------------------
+
+    async def run_due(self) -> int:
+        rows = self.db.fetchall(
+            "SELECT post_url FROM deliveries WHERE state IN (?, ?, ?) AND next_attempt_at <= ? "
+            "ORDER BY next_attempt_at LIMIT 20",
+            (*OPEN_STATES, time.time()),
+        )
+        for row in rows:
+            await self.process(row["post_url"])
+        return len(rows)
+
+    async def process(self, post_url: str) -> str:
+        lock = self._locks.setdefault(post_url, asyncio.Lock())
+        async with lock:
+            delivery = self.get(post_url)
+            if delivery is None or delivery.state not in OPEN_STATES or self.client is None:
+                return delivery.state if delivery else "inconnu"
+            try:
+                await self._step(delivery)
+            except (RdtError, FetchError, BlockedDestination, ValueError) as exc:
+                self._later(delivery, delivery.state, f"rdt_indisponible:{type(exc).__name__}")
+                log.warning("remise en attente : %s", exc)
+                self._expire(self.get(post_url))
+            return self.get(post_url).state  # type: ignore[union-attr]
+
+    def _expire(self, delivery: Delivery | None) -> bool:
+        if delivery and delivery.state in OPEN_STATES and time.time() >= delivery.deadline_at:
+            detail = delivery.detail or "echeance"
+            if delivery.state == "pending":
+                # Jamais vue chez RDT : client mal routé ou NZB envoyé en addurl.
+                detail = "tache_introuvable_verifier_client_sabnzbd_et_addfile"
+            self._update(delivery.post_url, state="expired", detail=detail)
+            return True
+        return False
+
+    async def _step(self, delivery: Delivery) -> None:
+        if self._expire(delivery):
+            return
+        item = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
+        if item is None:
+            if delivery.state == "pending":
+                self._later(delivery, "pending", "tache_pas_encore_creee")
+            elif delivery.post_attempted_at:
+                self._update(
+                    delivery.post_url, state="failed", detail="tache_supprimee_apres_envoi"
+                )
+            else:
+                self._later(delivery, "pending", "tache_disparue")
+            return
+        if item.post_url != delivery.post_url or not item.torrent_id:
+            self._update(delivery.post_url, state="failed", detail="identite_divergente")
+            return
+        if item.fed:
+            # Réconciliation : envoi précédent abouti, ou saisie manuelle.
+            self._update(
+                delivery.post_url,
+                state="submitted",
+                torrent_id=item.torrent_id,
+                detail="confirme" if delivery.post_attempted_at else "alimentee_hors_bridge",
+            )
+            return
+        if self.categories and item.category.lower() not in self.categories:
+            self._update(delivery.post_url, state="failed", detail="categorie_inattendue")
+            return
+        if delivery.state == "pending":
+            self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
+
+        links, reason = await self.links_for(delivery.release_id)
+        if not links:
+            await self._waiting_user(delivery, reason or "aucun_lien")
+            return
+        attempts = self.db.fetchone(
+            "SELECT attempts FROM deliveries WHERE post_url = ?", (delivery.post_url,)
+        )["attempts"]
+        if delivery.post_attempted_at and attempts >= MAX_POST_ATTEMPTS:
+            self._update(delivery.post_url, state="failed", detail="envois_epuises")
+            return
+        # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
+        self._update(delivery.post_url, post_attempted_at=time.time(), torrent_id=item.torrent_id)
+        try:
+            status, message = await self.client.add_links(item.torrent_id, links)  # type: ignore[union-attr]
+        except FetchError:
+            self._later(delivery, "waiting_rdt", "envoi_incertain")
+            return
+        if status == 200:
+            self._update(delivery.post_url, state="submitted", detail="remis")
+            log.info("liens remis à RDT (%d)", len(links))
+            return
+        after = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
+        if after and after.fed:
+            self._update(delivery.post_url, state="submitted", detail="deja_alimentee")
+        elif status == 400 and "No links" in message:
+            await self._waiting_user(delivery, "liens_refuses_par_rdt")
+        else:
+            self._later(delivery, "waiting_rdt", f"envoi_refuse_http_{status}")
+
+    async def _waiting_user(self, delivery: Delivery, reason: str) -> None:
+        self._later(delivery, "waiting_user", reason)
+        if self.notify and not delivery.notified_at:
+            self._update(delivery.post_url, notified_at=time.time())
+            try:
+                await self.notify(delivery.title)
+            except Exception as exc:
+                log.warning("notification impossible (%s)", type(exc).__name__)
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await self.run_due()
+            except Exception as exc:  # la boucle ne doit pas mourir
+                log.error("boucle de remise : %s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), min(self.poll, 2.0))
+            except TimeoutError:
+                pass
+
+
+def _canonical_base(base: str) -> str:
+    """Même forme que ``new Uri(x).ToString()`` chez RDT : schéma et hôte en
+    minuscules, port par défaut retiré.
+    """
+    parts = urlsplit(base.rstrip("/"))
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if parts.scheme == "https" else 80
+    port = f":{parts.port}" if parts.port and parts.port != default else ""
+    return f"{parts.scheme.lower()}://{host}{port}{parts.path.rstrip('/')}"

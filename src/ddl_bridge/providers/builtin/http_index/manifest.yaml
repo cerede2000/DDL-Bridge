@@ -1,0 +1,8 @@
+sdk_version: "1.0"
+id: http_index
+name: Répertoire HTTP ou WebDAV autorisé
+version: 1.0.0
+entrypoint: provider:HttpIndexProvider
+capabilities: [search, recent, links]
+timeout_seconds: 15
+description: Index automatique (nginx, Apache) ou WebDAV dont vous détenez l'accès.

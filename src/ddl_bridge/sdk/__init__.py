@@ -1,0 +1,31 @@
+"""SDK fournisseur versionné. Seul ce module est à importer par un plugin."""
+
+from ddl_bridge.sdk.contracts import (
+    Candidate,
+    LinkDelivery,
+    Media,
+    MediaType,
+    Release,
+    Resolution,
+    ResolutionState,
+    SearchQuery,
+)
+from ddl_bridge.sdk.manifest import SDK_VERSION, ProviderManifest
+from ddl_bridge.sdk.provider import HealthStatus, Provider, ProviderContext, ProviderError
+
+__all__ = [
+    "SDK_VERSION",
+    "Candidate",
+    "HealthStatus",
+    "LinkDelivery",
+    "Media",
+    "MediaType",
+    "Provider",
+    "ProviderContext",
+    "ProviderError",
+    "ProviderManifest",
+    "Release",
+    "Resolution",
+    "ResolutionState",
+    "SearchQuery",
+]

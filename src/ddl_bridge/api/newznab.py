@@ -1,0 +1,331 @@
+"""Sortie Generic Newznab (pour Prowlarr) et NZB de liaison (pour RDT)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import UTC, datetime
+from email.utils import format_datetime
+from urllib.parse import urlencode
+from xml.etree import ElementTree as ET
+
+from fastapi import APIRouter, Request, Response
+
+from ddl_bridge import __version__
+from ddl_bridge.metadata.resolver import normalize_imdb
+from ddl_bridge.parsing.release import parse_release
+from ddl_bridge.parsing.text import dotted
+from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
+from ddl_bridge.search.engine import Group, Stored
+from ddl_bridge.security import same_secret
+from ddl_bridge.services import Services
+
+log = logging.getLogger("ddl_bridge.newznab")
+router = APIRouter()
+
+NEWZNAB_NS = "http://www.newznab.com/DTD/2010/feeds/attributes/"
+NZB_NS = "http://www.newzbin.com/DTD/2003/nzb"
+ET.register_namespace("newznab", NEWZNAB_NS)
+MAX_LIMIT = 100
+DEFAULT_LIMIT = 50
+CATEGORIES = {
+    2000: ("Movies", {2030: "SD", 2040: "HD", 2045: "UHD"}),
+    5000: ("TV", {5030: "SD", 5040: "HD", 5045: "UHD"}),
+}
+_LANGUAGE_NAMES = {"MULTI": "MULTi"}
+_FRENCH = ("VFF", "VFQ", "VFI", "VF", "TRUEFRENCH", "FRENCH")
+
+
+def _xml(element: ET.Element, media_type: str = "application/xml", status: int = 200) -> Response:
+    body = ET.tostring(element, encoding="utf-8", xml_declaration=True)
+    return Response(body, status_code=status, media_type=f"{media_type}; charset=utf-8")
+
+
+def error(code: int, description: str, status: int = 200) -> Response:
+    return _xml(ET.Element("error", code=str(code), description=description), status=status)
+
+
+def categories_for(stored: Stored) -> list[int]:
+    release = stored.release
+    parent = 2000 if release.type == MediaType.MOVIE else 5000
+    offset = None
+    if release.resolution == "2160p":
+        offset = 45
+    elif release.resolution in ("1080p", "720p"):
+        offset = 40
+    elif release.resolution == "480p" or release.source in ("DVDRip", "TVRip"):
+        offset = 30
+    return [parent] if offset is None else [parent, parent + offset]
+
+
+def arr_title(stored: Stored) -> str:
+    """Nom analysable par Sonarr/Radarr, sans inventer d'information."""
+    r = stored.release
+    parts = [dotted(stored.media_title or r.title) or dotted(r.name)]
+    if r.type == MediaType.MOVIE:
+        if r.year:
+            parts.append(str(r.year))
+    elif r.season is not None:
+        parts.append(f"S{r.season:02d}" + "".join(f"E{e:02d}" for e in r.episodes))
+    tags = []
+    if "MULTI" in r.languages:
+        tags.append("MULTi")
+    french = [t for t in _FRENCH if t in r.languages]
+    if french:
+        tags.append("FRENCH" if french[0] == "VF" else french[0])
+    if "VOSTFR" in r.languages:
+        tags.append("VOSTFR")
+    parts += tags
+    parts += [p for p in (r.resolution, r.source, r.video_codec, r.hdr) if p]
+    name = ".".join(parts)
+    return f"{name}-{r.group}" if r.group else name
+
+
+def nzb_url(services: Services, release_id: str, profile: str) -> str:
+    ttl = services.settings.nzb_link_ttl_seconds
+    expires = (int(time.time()) // 86400) * 86400 + ttl  # stable sur la journée
+    signature = services.signer.sign("nzb", release_id, profile, expires)
+    query = urlencode({"profile": profile, "exp": expires, "sig": signature})
+    return f"{services.settings.internal_url}/nzb/{release_id}.nzb?{query}"
+
+
+def caps(services: Services) -> Response:
+    tmdb = ",tmdbid" if services.settings.tmdb_api_key else ""
+    root = ET.Element("caps")
+    ET.SubElement(root, "server", version=__version__, title="DDL Bridge FR")
+    ET.SubElement(root, "limits", max=str(MAX_LIMIT), default=str(DEFAULT_LIMIT))
+    searching = ET.SubElement(root, "searching")
+    for name, params in (
+        ("search", "q"),
+        ("movie-search", f"q,imdbid{tmdb}"),
+        ("tv-search", f"q,season,ep,imdbid{tmdb}"),
+    ):
+        ET.SubElement(searching, name, available="yes", supportedParams=params)
+    for name in ("audio-search", "music-search", "book-search"):
+        ET.SubElement(searching, name, available="no")
+    categories = ET.SubElement(root, "categories")
+    for ident, (label, subs) in CATEGORIES.items():
+        category = ET.SubElement(categories, "category", id=str(ident), name=label)
+        for sub, sub_label in subs.items():
+            ET.SubElement(category, "subcat", id=str(sub), name=sub_label)
+    return _xml(root)
+
+
+def _number(value: str | None, prefix: str) -> int | None:
+    if not value:
+        return None
+    match = re.fullmatch(rf"{prefix}?(\d{{1,4}})", value.strip(), re.IGNORECASE)
+    if not match:
+        raise ValueError(value)
+    return int(match.group(1))
+
+
+async def build_query(services: Services, mode: str, params) -> SearchQuery | None:
+    """None : flux des nouveautés (aucun critère)."""
+    text = (params.get("q") or "").strip()[:200] or None
+    imdb = normalize_imdb(params.get("imdbid"))
+    tmdb = _number(params.get("tmdbid"), "")
+    season = _number(params.get("season"), "s")
+    episode = _number(params.get("ep"), "e")
+    if not (text or imdb or tmdb or season is not None):
+        return None
+    media_type = {"movie": MediaType.MOVIE, "tvsearch": MediaType.SERIES}.get(mode)
+    if media_type is None:
+        wanted = _wanted_categories(params.get("cat"))
+        if wanted and all(c < 3000 for c in wanted):
+            media_type = MediaType.MOVIE
+        elif wanted and all(c >= 5000 for c in wanted):
+            media_type = MediaType.SERIES
+    year = None
+    if text:
+        parsed = parse_release(text)
+        if parsed.season is not None and season is None:
+            season = parsed.season
+            episode = parsed.episodes[0] if parsed.episodes and episode is None else episode
+        year = parsed.year
+        text = parsed.title or text
+    if season is not None and media_type is None:
+        media_type = MediaType.SERIES
+    media = None
+    if imdb or tmdb:
+        media = await services.metadata.resolve(media_type or MediaType.MOVIE, imdb, tmdb)
+        if text:
+            media = media.model_copy(update={"titles": (*media.titles, text)})
+        text = None
+    elif text and year and media_type == MediaType.MOVIE:
+        media = Media(type=media_type, title=text, year=year)
+        text = None
+    return SearchQuery(
+        media=media, media_type=media_type, text=text, season=season, episode=episode
+    )
+
+
+def _wanted_categories(value: str | None) -> list[int]:
+    return [int(c) for c in (value or "").split(",") if c.strip().isdigit()]
+
+
+def _matches_category(stored: Stored, wanted: list[int]) -> bool:
+    return not wanted or bool(set(categories_for(stored)) & set(wanted))
+
+
+async def usable_groups(
+    services: Services, groups: list[Group], needed: int
+) -> tuple[list[Group], int]:
+    """Versions remettables à RDT, dans l'ordre, avec une résolution bornée."""
+    usable: list[Group] = []
+    examined = 0
+    for group in groups:
+        if len(usable) >= needed or examined >= services.settings.max_qualify:
+            break
+        examined += 1
+        result = await services.resolver.qualify(
+            group.members, frozenset({ResolutionState.HOSTER_LINK})
+        )
+        if result.usable:
+            usable.append(group)
+        else:
+            services.excluded.update(result.excluded)
+    remaining = len(groups) - examined
+    return usable, len(usable) + (remaining if examined < services.settings.max_qualify else 0)
+
+
+def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
+    release = stored.release
+    profile = services.arr_profile.id
+    title = arr_title(stored)
+    link = nzb_url(services, stored.id, profile)
+    post = services.delivery.post_url(profile, stored.id, services.settings.release_base)
+    item = ET.SubElement(channel, "item")
+    ET.SubElement(item, "title").text = title
+    ET.SubElement(item, "guid", isPermaLink="false").text = f"ddlb-{stored.id}"
+    ET.SubElement(item, "link").text = link
+    ET.SubElement(item, "comments").text = post
+    ET.SubElement(item, "pubDate").text = format_datetime(
+        datetime.fromtimestamp(stored.published, UTC)
+    )
+    categories = categories_for(stored)
+    ET.SubElement(item, "category").text = str(categories[-1])
+    ET.SubElement(
+        item, "enclosure", url=link, length=str(release.size or 0), type="application/x-nzb"
+    )
+
+    def attr(name: str, value: object) -> None:
+        ET.SubElement(item, f"{{{NEWZNAB_NS}}}attr", name=name, value=str(value))
+
+    for category in categories:
+        attr("category", category)
+    attr("guid", f"ddlb-{stored.id}")
+    if release.size:
+        attr("size", release.size)
+    if release.imdb_id:
+        attr("imdb", release.imdb_id.removeprefix("tt"))
+    if release.tmdb_id:
+        attr("tmdbid", release.tmdb_id)
+    if release.season is not None:
+        attr("season", release.season)
+    if len(release.episodes) == 1:
+        attr("episode", release.episodes[0])
+    if any(t in release.languages for t in _FRENCH):
+        attr("language", "French")
+
+
+async def search(services: Services, mode: str, params) -> Response:
+    try:
+        limit = min(MAX_LIMIT, max(1, int(params.get("limit") or DEFAULT_LIMIT)))
+        offset = max(0, int(params.get("offset") or 0))
+        query = await build_query(services, mode, params)
+    except ValueError:
+        return error(201, "Incorrect parameter")
+    wanted = _wanted_categories(params.get("cat"))
+    profile = services.arr_profile
+    if query is None:
+        groups = await services.engine.recent(profile)
+        if mode == "movie":
+            groups = [g for g in groups if g.primary.release.type == MediaType.MOVIE]
+        elif mode == "tvsearch":
+            groups = [g for g in groups if g.primary.release.type == MediaType.SERIES]
+    else:
+        groups = (await services.engine.search(profile, query)).groups
+    groups = [g for g in groups if _matches_category(g.primary, wanted)]
+    usable, total = await usable_groups(services, groups, offset + limit)
+
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = "DDL Bridge FR"
+    ET.SubElement(channel, "description").text = "Index DDL local"
+    ET.SubElement(channel, "link").text = services.settings.internal_url
+    ET.SubElement(channel, f"{{{NEWZNAB_NS}}}response", offset=str(offset), total=str(total))
+    for group in usable[offset : offset + limit]:
+        _item(services, channel, group.primary)
+    return _xml(rss, "application/rss+xml")
+
+
+@router.get("/api")
+async def api(request: Request) -> Response:
+    services: Services = request.app.state.services
+    params = request.query_params
+    if not same_secret(services.newznab_key, params.get("apikey")):
+        return error(100, "Incorrect user credentials")
+    mode = (params.get("t") or "").lower()
+    if mode == "caps":
+        return caps(services)
+    if mode in ("search", "movie", "tvsearch", "tv-search"):
+        return await search(services, "tvsearch" if mode == "tv-search" else mode, params)
+    if not mode:
+        return error(200, "Missing parameter")
+    return error(203, "Function not available")
+
+
+def build_nzb(stored: Stored, post_url: str) -> bytes:
+    """NZB de liaison conforme à l'exemple « Direct downloads » de RDT Client."""
+    title = arr_title(stored)
+    root = ET.Element("nzb", xmlns=NZB_NS)
+    head = ET.SubElement(root, "head")
+    ET.SubElement(head, "meta", type="name").text = title
+    ET.SubElement(head, "meta", type="x-ddl-post").text = post_url
+    ET.SubElement(head, "meta", type="x-ddl-source").text = f"ddl-bridge/{stored.release.provider}"
+    file = ET.SubElement(
+        root, "file", poster="ddl-bridge", date=str(int(stored.published)), subject=title
+    )
+    ET.SubElement(ET.SubElement(file, "groups"), "group").text = "alt.binaries.ddl"
+    segments = ET.SubElement(file, "segments")
+    ET.SubElement(segments, "segment", bytes="1", number="1").text = f"{stored.id}@ddl.invalid"
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+@router.api_route("/nzb/{release_id}.nzb", methods=["GET", "HEAD"])
+async def nzb(release_id: str, request: Request) -> Response:
+    services: Services = request.app.state.services
+    params = request.query_params
+    profile = params.get("profile", "")
+    try:
+        expires = int(params.get("exp", ""))
+    except ValueError:
+        return error(101, "Invalid link", 403)
+    if not services.signer.verify(params.get("sig", ""), "nzb", release_id, profile, expires):
+        return error(101, "Invalid link", 403)
+    if expires < time.time():
+        return error(300, "Link expired", 410)
+    stored = services.engine.load(release_id)
+    if stored is None or services.registry.get(stored.release.provider) is None:
+        return error(300, "No such item", 404)
+    headers = {"Content-Disposition": f'attachment; filename="{_safe(arr_title(stored))}.nzb"'}
+    if request.method == "HEAD":  # un aperçu ne provoque jamais de remise
+        return Response(media_type="application/x-nzb", headers=headers)
+    if not services.settings.grab_supported:
+        return error(900, "Automated grab unavailable: RDT debrid provider has no DDL support", 503)
+    result = await services.resolver.qualify(
+        services.siblings(stored), frozenset({ResolutionState.HOSTER_LINK})
+    )
+    if not result.usable:
+        services.excluded.update(result.excluded)
+        return error(300, "Release currently unavailable", 410)
+    post = services.delivery.post_url(profile, release_id, services.settings.release_base)
+    services.delivery.expect(post, profile, release_id, arr_title(stored))
+    log.info("NZB de liaison émis (release %s)", release_id[:8])
+    return Response(build_nzb(stored, post), media_type="application/x-nzb", headers=headers)
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._+-]", "_", name)[:180] or "release"

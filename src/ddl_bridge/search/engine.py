@@ -1,0 +1,315 @@
+"""Moteur unique : interrogation fédérée, index local, cache et déduplication."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+import weakref
+from collections import Counter
+from dataclasses import dataclass, field
+
+from ddl_bridge.db.database import Database
+from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
+from ddl_bridge.parsing.text import normalize_title
+from ddl_bridge.profiles import Profile
+from ddl_bridge.providers.registry import Instance, ProviderRegistry
+from ddl_bridge.sdk import Release, SearchQuery
+from ddl_bridge.search.matching import reject_reason
+
+log = logging.getLogger("ddl_bridge.search")
+
+
+def release_identity(release: Release) -> str:
+    """Deux épisodes ou deux qualités d'une même page ont des identités distinctes."""
+    parts = (
+        release.provider,
+        release.ref,
+        release.season,
+        ",".join(map(str, release.episodes)),
+        release.resolution,
+        release.source,
+        release.video_codec,
+        release.hdr,
+        ",".join(sorted(release.languages)),
+    )
+    raw = "\x1f".join("" if p is None else str(p) for p in parts)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+@dataclass
+class Stored:
+    id: str
+    release: Release
+    media_title: str | None
+    first_seen: float
+
+    @property
+    def published(self) -> float:
+        """Date de publication connue, sinon date réelle de découverte."""
+        if self.release.published_at:
+            return self.release.published_at.timestamp()
+        return self.first_seen
+
+
+@dataclass
+class Group:
+    """Une version et ses alternatives chez d'autres fournisseurs."""
+
+    primary: Stored
+    alternates: list[Stored] = field(default_factory=list)
+
+    @property
+    def members(self) -> list[Stored]:
+        return [self.primary, *self.alternates]
+
+
+@dataclass
+class ProviderReport:
+    provider: str
+    ok: bool
+    found: int = 0
+    kept: int = 0
+    duration_ms: int = 0
+    error: str = ""
+    rejected: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class SearchResult:
+    groups: list[Group]
+    reports: list[ProviderReport] = field(default_factory=list)
+    cached: bool = False
+    partial: bool = False
+
+
+def group_releases(releases: list[Stored]) -> list[Group]:
+    groups: dict[tuple, Group] = {}
+    for item in releases:
+        r = item.release
+        key = (
+            r.type,
+            r.season,
+            r.episodes,
+            r.resolution,
+            r.source,
+            r.video_codec,
+            r.hdr,
+            tuple(sorted(r.languages)),
+            normalize_title(r.name),
+        )
+        if key in groups:
+            groups[key].alternates.append(item)
+        else:
+            groups[key] = Group(item)
+    return list(groups.values())
+
+
+def quality_order(group: Group) -> tuple:
+    r = group.primary.release
+    return (
+        r.season or 0,
+        r.episodes,
+        RESOLUTION_ORDER.get(r.resolution, 4),
+        SOURCE_ORDER.get(r.source or "", 99),
+        -(r.size or 0),
+    )
+
+
+class SearchEngine:
+    def __init__(
+        self,
+        db: Database,
+        registry: ProviderRegistry,
+        *,
+        budget: float = 8.0,
+        ttl_positive: int = 900,
+        ttl_negative: int = 120,
+        ttl_partial: int = 60,
+        rss_refresh: int = 900,
+    ) -> None:
+        self.db = db
+        self.registry = registry
+        self.budget = budget
+        self.ttl_positive = ttl_positive
+        self.ttl_negative = ttl_negative
+        self.ttl_partial = ttl_partial
+        self.rss_refresh = rss_refresh
+        self.last_reports: dict[str, ProviderReport] = {}
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    # -- index -----------------------------------------------------------
+
+    def store(self, release: Release, media_title: str | None = None) -> Stored:
+        identity = release_identity(release)
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO releases (id, provider, media_type, norm_title, year, imdb_id, tmdb_id, "
+            "season, payload, media_title, first_seen, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
+            "media_title = COALESCE(excluded.media_title, releases.media_title), "
+            "imdb_id = COALESCE(excluded.imdb_id, releases.imdb_id), "
+            "tmdb_id = COALESCE(excluded.tmdb_id, releases.tmdb_id), "
+            "last_seen = excluded.last_seen",
+            (
+                identity,
+                release.provider,
+                release.type,
+                normalize_title(release.title),
+                release.year,
+                release.imdb_id,
+                release.tmdb_id,
+                release.season,
+                release.model_dump_json(),
+                media_title,
+                now,
+                now,
+            ),
+        )
+        return self.load(identity)  # type: ignore[return-value]
+
+    def load(self, identity: str) -> Stored | None:
+        row = self.db.fetchone(
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
+            "WHERE id = ?",
+            (identity,),
+        )
+        return self._stored(row) if row else None
+
+    @staticmethod
+    def _stored(row) -> Stored:
+        release = Release.model_validate_json(row["payload"])
+        # Identifiants appris d'une recherche antérieure (jamais contradictoires).
+        updates = {
+            key: row[key]
+            for key in ("imdb_id", "tmdb_id")
+            if row[key] and not getattr(release, key)
+        }
+        if updates:
+            release = release.model_copy(update=updates)
+        return Stored(row["id"], release, row["media_title"], row["first_seen"])
+
+    # -- interrogation ---------------------------------------------------
+
+    async def _ask(self, instance: Instance, call) -> tuple[list[Release], ProviderReport]:
+        started = time.monotonic()
+        report = ProviderReport(instance.id, ok=True)
+        releases: list[Release] = []
+        try:
+            raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
+            releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
+        except TimeoutError:
+            report.ok, report.error = False, "delai_depasse"
+        except Exception as exc:
+            report.ok, report.error = False, type(exc).__name__
+            log.warning("fournisseur %s : %s (%s)", instance.id, type(exc).__name__, exc)
+        report.found = len(releases)
+        report.duration_ms = int((time.monotonic() - started) * 1000)
+        return releases, report
+
+    def _cache_get(self, profile: str, key: str) -> list[Stored] | None:
+        row = self.db.fetchone(
+            "SELECT release_ids FROM search_cache WHERE profile = ? AND key = ? AND expires_at > ?",
+            (profile, key, time.time()),
+        )
+        if not row:
+            return None
+        items = [self.load(i) for i in json.loads(row["release_ids"])]
+        return [
+            item
+            for item in items
+            if item is not None and self.registry.get(item.release.provider) is not None
+        ]
+
+    def _cache_put(self, profile: str, key: str, ids: list[str], ttl: int) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO search_cache (profile, key, release_ids, expires_at) "
+            "VALUES (?, ?, ?, ?)",
+            (profile, key, json.dumps(ids), time.time() + ttl),
+        )
+
+    async def search(self, profile: Profile, query: SearchQuery) -> SearchResult:
+        key = hashlib.sha256(query.model_dump_json().encode()).hexdigest()
+        lock_key = f"{profile.id}:{key}"
+        lock = self._locks.get(lock_key)
+        if lock is None:
+            self._locks[lock_key] = lock = asyncio.Lock()
+        async with lock:
+            cached = self._cache_get(profile.id, key)
+            if cached is not None:
+                return SearchResult(self._finalize(cached), cached=True)
+            instances = self.registry.enabled(profile.providers)
+            results = await asyncio.gather(
+                *(self._ask(i, lambda inst: inst.provider.search(query)) for i in instances)
+            )
+            kept: list[Stored] = []
+            reports = []
+            canonical = query.media.title if query.media else None
+            for releases, report in results:
+                rejected: Counter[str] = Counter()
+                for release in releases:
+                    reason = reject_reason(release, query)
+                    if reason is None and not profile.accepts(release):
+                        reason = "profil"
+                    if reason:
+                        rejected[reason] += 1
+                        continue
+                    # La requête par identifiant confirme l'œuvre.
+                    if query.media and query.media.imdb_id and not release.imdb_id:
+                        release = release.model_copy(update={"imdb_id": query.media.imdb_id})
+                    kept.append(self.store(release, canonical))
+                    report.kept += 1
+                report.rejected = dict(rejected)
+                reports.append(report)
+                self.last_reports[report.provider] = report
+            partial = any(not r.ok for r in reports)
+            ttl = self.ttl_positive if kept else self.ttl_negative
+            if partial:
+                ttl = min(ttl, self.ttl_partial)
+            self._cache_put(profile.id, key, list(dict.fromkeys(k.id for k in kept)), ttl)
+            return SearchResult(self._finalize(kept), reports, partial=partial)
+
+    @staticmethod
+    def _finalize(items: list[Stored]) -> list[Group]:
+        unique = list({item.id: item for item in items}.values())
+        groups = group_releases(unique)
+        groups.sort(key=quality_order)
+        return groups
+
+    # -- flux RSS --------------------------------------------------------
+
+    async def refresh_recent(self, limit: int = 100) -> None:
+        """Rafraîchissement incrémental borné ; pas d'aspiration."""
+        row = self.db.fetchone(
+            "SELECT value FROM kv WHERE key = 'rss' AND expires_at > ?", (time.time(),)
+        )
+        if row:
+            return
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES ('rss', '1', ?)",
+            (time.time() + self.rss_refresh,),
+        )
+        instances = [i for i in self.registry.enabled() if "recent" in i.manifest.capabilities]
+        results = await asyncio.gather(
+            *(self._ask(i, lambda inst: inst.provider.recent(limit)) for i in instances)
+        )
+        for releases, _report in results:
+            for release in releases[:limit]:
+                self.store(release)
+
+    async def recent(self, profile: Profile, limit: int = 500) -> list[Group]:
+        await self.refresh_recent()
+        rows = self.db.fetchall(
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
+            "ORDER BY first_seen DESC LIMIT ?",
+            (limit,),
+        )
+        allowed = {i.id for i in self.registry.enabled(profile.providers)}
+        items = [self._stored(row) for row in rows]
+        items = [i for i in items if i.release.provider in allowed and profile.accepts(i.release)]
+        groups = group_releases(items)
+        groups.sort(key=lambda g: (-g.primary.published, g.primary.id))
+        return groups

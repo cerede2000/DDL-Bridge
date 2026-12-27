@@ -1,0 +1,360 @@
+"""Pipeline de résolution : liens d'un fournisseur → états vérifiés."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import re
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from ddl_bridge.db.database import Database
+from ddl_bridge.net.http import (
+    DomainLimiter,
+    Fetched,
+    FetchError,
+    RateLimited,
+    SafeHttp,
+    TooManyRedirects,
+)
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+from ddl_bridge.providers.registry import Instance, ProviderRegistry
+from ddl_bridge.resolve.pages import analyze_page, is_hoster
+from ddl_bridge.resolve.renderer import BrowserRenderer
+from ddl_bridge.sdk import Candidate, Release, Resolution
+from ddl_bridge.sdk import ResolutionState as State
+from ddl_bridge.search.engine import Stored
+
+log = logging.getLogger("ddl_bridge.resolve")
+PROBE_BYTES = 1024
+PAGE_BYTES = 128 * 1024
+MAX_HOPS = 5
+MAX_PACKAGES = 6
+EXPIRY_MARGIN = 60
+_PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
+
+
+def _magic_is_video(body: bytes) -> bool:
+    return (
+        body[4:8] == b"ftyp"
+        or body.startswith(b"\x1a\x45\xdf\xa3")  # Matroska / WebM
+        or (body.startswith(b"RIFF") and body[8:11] == b"AVI")
+        or (len(body) > 188 and body[0] == 0x47 and body[188] == 0x47)  # MPEG-TS
+    )
+
+
+def _looks_like_html(response: Fetched) -> bool:
+    head = response.body[:256].lstrip().lower()
+    return response.content_type in ("text/html", "application/xhtml+xml") or head.startswith(
+        (b"<!doctype", b"<html", b"<head", b"<script")
+    )
+
+
+def _total_size(response: Fetched) -> int | None:
+    match = re.search(r"/(\d+)\s*$", response.headers.get("content-range", ""))
+    if match:
+        return int(match.group(1))
+    length = response.headers.get("content-length", "")
+    return int(length) if response.status == 200 and length.isdigit() else None
+
+
+@dataclass
+class Package:
+    member: Stored
+    name: str
+    candidates: list[Candidate]
+    resolutions: list[Resolution] = field(default_factory=list)
+
+
+@dataclass
+class Qualification:
+    packages: list[Package] = field(default_factory=list)  # conditionnements utilisables
+    excluded: Counter = field(default_factory=Counter)  # état → nombre de candidats
+
+    @property
+    def usable(self) -> bool:
+        return bool(self.packages)
+
+
+def split_packages(candidates: list[Candidate]) -> list[tuple[str, list[Candidate]]]:
+    packages: dict[str, list[Candidate]] = {}
+    for index, candidate in enumerate(candidates):
+        parted = candidate.part is not None or _PART_RE.search(urlsplit(candidate.url).path)
+        # Sans indication, chaque lien est un miroir indépendant.
+        name = candidate.package or (urlsplit(candidate.url).hostname if parted else f"#{index}")
+        packages.setdefault(name or f"#{index}", []).append(candidate)
+    return list(packages.items())
+
+
+def is_complete(candidates: list[Candidate]) -> bool:
+    """Une archive multipartie doit avoir toutes ses parties."""
+    numbers, totals = [], set()
+    for candidate in candidates:
+        number = candidate.part
+        if number is None:
+            match = _PART_RE.search(candidate.filename or urlsplit(candidate.url).path)
+            number = int(match.group(1)) if match else None
+        if number is not None:
+            numbers.append(number)
+        if candidate.parts_total:
+            totals.add(candidate.parts_total)
+    if not numbers and not totals:
+        return True
+    total = max(totals) if totals else max(numbers)
+    return set(numbers) >= set(range(1, total + 1))
+
+
+class Resolver:
+    def __init__(
+        self,
+        db: Database,
+        registry: ProviderRegistry,
+        limiter: DomainLimiter,
+        hosters: tuple[str, ...],
+        renderer: BrowserRenderer | None = None,
+        *,
+        ttl: int = 900,
+    ) -> None:
+        self.db = db
+        self.registry = registry
+        self.limiter = limiter
+        self.hosters = hosters
+        self.renderer = renderer
+        self.ttl = ttl
+        self._probes: dict[str, SafeHttp] = {}
+        self._links: dict[str, tuple[float, list[Candidate]]] = {}
+        self.stats: dict[str, Counter] = {}
+
+    async def close(self) -> None:
+        for client in self._probes.values():
+            await client.close()
+
+    def _probe_client(self, instance: Instance) -> SafeHttp:
+        client = self._probes.get(instance.id)
+        if client is None:
+            # Tout domaine public ; les adresses privées restent limitées aux
+            # exceptions explicites de l'instance.
+            policy = HostPolicy(None, instance.policy.private_hosts)
+            client = self._probes[instance.id] = SafeHttp(
+                policy, self.limiter, timeout=instance.timeout, max_attempts=1
+            )
+        return client
+
+    async def candidates(self, item: Stored, *, fresh: bool = False) -> list[Candidate]:
+        instance = self.registry.get(item.release.provider)
+        if instance is None:
+            return []
+        cached = self._links.get(item.id)
+        if cached and not fresh and cached[0] > time.monotonic():
+            return cached[1]
+        try:
+            links = await asyncio.wait_for(
+                instance.provider.get_links(item.release), instance.timeout
+            )
+        except Exception as exc:
+            log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
+            return []
+        if len(self._links) > 2000:
+            self._links.clear()
+        self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
+        return links
+
+    @staticmethod
+    def _key(candidate: Candidate) -> str:
+        return hashlib.sha256(candidate.url.encode()).hexdigest()[:32]
+
+    async def resolve(
+        self, item: Stored, candidate: Candidate, *, fresh: bool = False
+    ) -> Resolution:
+        key = self._key(candidate)
+        if not fresh:
+            row = self.db.fetchone(
+                "SELECT payload FROM resolutions WHERE release_id = ? AND link_key = ? "
+                "AND expires_at > ?",
+                (item.id, key, time.time()),
+            )
+            if row:
+                return Resolution.model_validate_json(row["payload"])
+        instance = self.registry.get(item.release.provider)
+        if instance is None:
+            return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
+        try:
+            result = await asyncio.wait_for(
+                self._resolve(instance, item.release, candidate), instance.timeout * 2
+            )
+        except TimeoutError:
+            result = Resolution(state=State.ERROR, detail="delai_depasse")
+        except RateLimited:
+            result = Resolution(state=State.RATE_LIMITED, detail="limite_de_debit")
+        except TooManyRedirects:
+            result = Resolution(state=State.ERROR, detail="trop_de_redirections")
+        except BlockedDestination:
+            result = Resolution(state=State.ERROR, detail="destination_interdite")
+        except FetchError:
+            result = Resolution(state=State.UNAVAILABLE, detail="erreur_reseau")
+        except Exception as exc:
+            log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
+            result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        self.stats.setdefault(instance.id, Counter())[result.state.value] += 1
+        ttl = self.ttl
+        if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS, State.HOSTER_LINK):
+            ttl = 60 if result.state in (State.ERROR, State.RATE_LIMITED) else 600
+        expires = time.time() + ttl
+        if result.expires_at:
+            expires = min(expires, result.expires_at - EXPIRY_MARGIN)
+        self.db.execute(
+            "INSERT OR REPLACE INTO resolutions (release_id, link_key, payload, expires_at) "
+            "VALUES (?, ?, ?, ?)",
+            (item.id, key, result.model_dump_json(), expires),
+        )
+        return result
+
+    async def _resolve(
+        self, instance: Instance, release: Release, candidate: Candidate
+    ) -> Resolution:
+        if candidate.expires_at and candidate.expires_at - EXPIRY_MARGIN <= time.time():
+            return Resolution(state=State.EXPIRED, detail="url_temporaire_expiree")
+        unwrapped = await instance.provider.resolve(release, candidate)
+        if isinstance(unwrapped, Resolution):
+            return unwrapped
+        return await self._follow(instance, unwrapped)
+
+    async def _follow(self, instance: Instance, candidate: Candidate) -> Resolution:
+        url, headers = candidate.url, dict(candidate.headers)
+        seen: set[str] = set()
+        rendered = False
+        client = self._probe_client(instance)
+        for _hop in range(MAX_HOPS + 1):
+            if is_hoster(url, self.hosters):
+                return Resolution(
+                    state=State.HOSTER_LINK,
+                    url=url,
+                    size=candidate.size,
+                    expires_at=candidate.expires_at,
+                )
+            if url in seen:
+                return Resolution(state=State.ERROR, detail="boucle")
+            seen.add(url)
+            client.clear_cookies()
+            response = await client.get(
+                url,
+                headers={**headers, "Range": f"bytes=0-{PROBE_BYTES - 1}"},
+                max_bytes=PROBE_BYTES,
+                truncate=True,
+            )
+            if response.status == 416:
+                response = await client.get(
+                    url, headers=headers, max_bytes=PROBE_BYTES, truncate=True
+                )
+            if response.url != url:
+                headers = {}  # jamais d'en-têtes secrets après un changement d'adresse
+                url = response.url
+                if is_hoster(url, self.hosters):
+                    continue
+            html = None
+            if _looks_like_html(response):
+                page = await client.get(url, headers=headers, max_bytes=PAGE_BYTES, truncate=True)
+                url, html = page.url, page.text()
+            verdict = analyze_page(html, url, self.hosters) if html is not None else None
+            if verdict and verdict.state == State.INTERACTION_REQUIRED:
+                return Resolution(state=verdict.state, detail=verdict.detail)
+            failure = self._status_failure(response.status)
+            if failure:
+                return Resolution(state=failure, detail=f"http_{response.status}")
+            if verdict is None:
+                return self._classify_media(response, url, candidate)
+            if verdict.follow:
+                if urlsplit(verdict.follow).netloc != urlsplit(url).netloc:
+                    headers = {}
+                url = verdict.follow
+                continue
+            if (
+                not rendered
+                and (verdict.needs_javascript or candidate.needs_render)
+                and instance.allow_render
+                and self.renderer is not None
+                and self.renderer.allows(url)
+            ):
+                rendered = True
+                result = await self.renderer.render(url)
+                if result is not None:
+                    after = analyze_page(result.html, result.url, self.hosters)
+                    if after.follow:
+                        url, headers = after.follow, {}
+                        continue
+                    return Resolution(state=after.state or State.EXTERNAL, detail=after.detail)
+            return Resolution(state=verdict.state or State.EXTERNAL, url=url, detail=verdict.detail)
+        return Resolution(state=State.ERROR, detail="trop_de_redirections")
+
+    @staticmethod
+    def _status_failure(status: int) -> State | None:
+        if status in (200, 206):
+            return None
+        return {
+            401: State.AUTH_REQUIRED,
+            403: State.AUTH_REQUIRED,
+            402: State.PREMIUM_REQUIRED,
+            404: State.UNAVAILABLE,
+            410: State.EXPIRED,
+            429: State.RATE_LIMITED,
+        }.get(status, State.UNAVAILABLE)
+
+    @staticmethod
+    def _classify_media(response: Fetched, url: str, candidate: Candidate) -> Resolution:
+        body, kind = response.body, response.content_type
+        common = {
+            "url": url,
+            "content_type": kind or None,
+            "expires_at": candidate.expires_at,
+            "needs_headers": bool(candidate.headers),
+        }
+        if "mpegurl" in kind or body.startswith(b"#EXTM3U"):
+            if body.startswith(b"#EXTM3U"):
+                return Resolution(state=State.PLAYABLE_HLS, **common)
+            return Resolution(state=State.ERROR, detail="playlist_invalide")
+        if body and (_magic_is_video(body) or kind.startswith("video/")):
+            return Resolution(
+                state=State.PLAYABLE_HTTP, size=_total_size(response) or candidate.size, **common
+            )
+        return Resolution(state=State.UNAVAILABLE, detail="contenu_non_video")
+
+    # -- versions ---------------------------------------------------------
+
+    async def qualify(
+        self, members: list[Stored], states: frozenset[State], *, fresh: bool = False
+    ) -> Qualification:
+        """Conditionnements complets dont tous les liens sont dans ``states``.
+
+        Les miroirs d'une même édition sont essayés l'un après l'autre ; une
+        partie manquante écarte le conditionnement entier.
+        """
+        result = Qualification()
+        for member in members:
+            links = await self.candidates(member, fresh=fresh)
+            refreshed = False
+            for name, candidates in split_packages(links)[:MAX_PACKAGES]:
+                if not is_complete(candidates):
+                    result.excluded["incomplet"] += len(candidates)
+                    continue
+                resolutions = []
+                for candidate in candidates:
+                    resolution = await self.resolve(member, candidate, fresh=fresh)
+                    if resolution.state == State.EXPIRED and not refreshed:
+                        refreshed = True  # une seule nouvelle tentative auprès de la source
+                        renewed = await self.candidates(member, fresh=True)
+                        for other in dict(split_packages(renewed)).get(name, []):
+                            if (other.part, other.filename) == (candidate.part, candidate.filename):
+                                candidate = other
+                                resolution = await self.resolve(member, other, fresh=True)
+                                break
+                    if resolution.state not in states:
+                        result.excluded[resolution.state.value] += 1
+                        resolutions = None
+                        break
+                    resolutions.append(resolution)
+                if resolutions:
+                    result.packages.append(Package(member, name, candidates, resolutions))
+        return result

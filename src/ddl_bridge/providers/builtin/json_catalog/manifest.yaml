@@ -1,0 +1,8 @@
+sdk_version: "1.0"
+id: json_catalog
+name: Catalogue JSON personnalisé
+version: 1.0.0
+entrypoint: provider:JsonCatalogProvider
+capabilities: [search, recent, links]
+timeout_seconds: 10
+description: Catalogue JSON local ou distant décrivant des releases et leurs liens.

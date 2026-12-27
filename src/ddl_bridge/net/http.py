@@ -1,0 +1,260 @@
+"""Client HTTP sortant : destinations vérifiées, lecture bornée, redirections
+contrôlées, limites par domaine, Retry-After et reprises limitées.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpcore
+import httpx
+
+from ddl_bridge import __version__
+from ddl_bridge.net.safety import BlockedDestination, GuardedBackend, HostPolicy
+
+USER_AGENT = f"ddl-bridge/{__version__}"
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_SAFE_CROSS_ORIGIN = frozenset({"accept", "accept-language", "user-agent", "range"})
+
+
+class FetchError(Exception):
+    """Échec réseau ; message sans URL ni secret."""
+
+
+class TooManyRedirects(FetchError):
+    pass
+
+
+class RateLimited(FetchError):
+    def __init__(self, retry_after: float) -> None:
+        super().__init__("limite de débit du site")
+        self.retry_after = retry_after
+
+
+class ResponseTooLarge(FetchError):
+    pass
+
+
+@dataclass
+class Fetched:
+    status: int
+    url: str
+    headers: httpx.Headers
+    body: bytes
+    truncated: bool = False
+
+    @property
+    def content_type(self) -> str:
+        return self.headers.get("content-type", "").split(";")[0].strip().lower()
+
+    def text(self) -> str:
+        return self.body.decode(self._charset(), errors="replace")
+
+    def _charset(self) -> str:
+        for part in self.headers.get("content-type", "").split(";")[1:]:
+            key, _, value = part.strip().partition("=")
+            if key.lower() == "charset" and value:
+                try:
+                    "".encode(value.strip('"'))
+                    return value.strip('"')
+                except LookupError:
+                    break
+        return "utf-8"
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    from email.utils import parsedate_to_datetime
+
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError):
+        return None
+
+
+class DomainLimiter:
+    """État partagé entre tous les clients : concurrence et pauses par domaine."""
+
+    def __init__(self, concurrency: int = 2) -> None:
+        self.concurrency = concurrency
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._cooldown: dict[str, float] = {}
+
+    def semaphore(self, host: str) -> asyncio.Semaphore:
+        return self._semaphores.setdefault(host, asyncio.Semaphore(self.concurrency))
+
+    def check(self, host: str) -> None:
+        remaining = self._cooldown.get(host, 0) - time.monotonic()
+        if remaining > 0:
+            raise RateLimited(remaining)
+
+    def pause(self, host: str, seconds: float) -> None:
+        self._cooldown[host] = time.monotonic() + min(seconds, 3600)
+
+
+class SafeHttp:
+    """Une instance par intégration : ses propres cookies et sa propre politique."""
+
+    def __init__(
+        self,
+        policy: HostPolicy,
+        limiter: DomainLimiter | None = None,
+        *,
+        timeout: float = 10.0,
+        max_redirects: int = 5,
+        max_attempts: int = 2,
+    ) -> None:
+        self.policy = policy
+        self.limiter = limiter or DomainLimiter()
+        self.max_redirects = max_redirects
+        self.max_attempts = max_attempts
+        transport = httpx.AsyncHTTPTransport(trust_env=False)
+        # Remplace le pool pour brancher la résolution vérifiée. La version
+        # de httpx est bornée et un test vérifie que le garde-fou s'applique.
+        transport._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(trust_env=False),
+            network_backend=GuardedBackend(policy),
+            max_connections=20,
+            keepalive_expiry=5.0,
+        )
+        self._client = httpx.AsyncClient(
+            transport=transport,
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+            headers={"User-Agent": USER_AGENT},
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    def clear_cookies(self) -> None:
+        self._client.cookies.clear()
+
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Any = None,
+        data: Any = None,
+        content: bytes | None = None,
+        max_bytes: int = 2 * 1024 * 1024,
+        truncate: bool = False,
+        follow_redirects: bool = True,
+    ) -> Fetched:
+        """``truncate=True`` coupe la lecture à ``max_bytes`` (sondes) ; sinon
+        un dépassement est une erreur. Rien n'est écrit sur disque.
+        """
+        current = url
+        current_headers = dict(headers or {})
+        visited: set[str] = set()
+        for _hop in range(self.max_redirects + 1):
+            result = await self._attempts(
+                method, current, current_headers, json_body, data, content, max_bytes, truncate
+            )
+            if not follow_redirects or result.status not in _REDIRECTS:
+                return result
+            location = result.headers.get("location")
+            if not location:
+                return result
+            visited.add(current)
+            target = urljoin(current, location)
+            if target in visited:
+                raise TooManyRedirects("boucle de redirection")
+            if _origin(target) != _origin(current):
+                current_headers = {
+                    k: v for k, v in current_headers.items() if k.lower() in _SAFE_CROSS_ORIGIN
+                }
+                if json_body is not None or data is not None or content is not None:
+                    raise BlockedDestination("redirection d'une écriture vers un autre site")
+            if result.status == 303 or (result.status in (301, 302) and method == "POST"):
+                method, json_body, data, content = "GET", None, None, None
+            current = target
+        raise TooManyRedirects("trop de redirections")
+
+    async def get(self, url: str, **kwargs: Any) -> Fetched:
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> Fetched:
+        return await self.request("POST", url, **kwargs)
+
+    async def _attempts(
+        self, method, url, headers, json_body, data, content, max_bytes, truncate
+    ) -> Fetched:
+        host = self.policy.check_url(url)
+        idempotent = method in ("GET", "HEAD", "PROPFIND")
+        attempts = self.max_attempts if idempotent else 1
+        for attempt in range(1, attempts + 1):
+            self.limiter.check(host)
+            try:
+                async with self.limiter.semaphore(host):
+                    result = await self._once(
+                        method, url, headers, json_body, data, content, max_bytes, truncate
+                    )
+            except (httpx.HTTPError, httpcore.ConnectError, OSError) as exc:
+                if attempt >= attempts:
+                    raise FetchError(f"erreur réseau ({type(exc).__name__})") from exc
+                await asyncio.sleep(_backoff(attempt))
+                continue
+            if result.status in (429, 503):
+                retry_after = parse_retry_after(result.headers.get("retry-after"))
+                if result.status == 429 or retry_after is not None:
+                    self.limiter.pause(host, retry_after if retry_after is not None else 30.0)
+            if result.status == 429:
+                return result
+            if result.status in (502, 503, 504) and attempt < attempts:
+                if parse_retry_after(result.headers.get("retry-after")) is None:
+                    await asyncio.sleep(_backoff(attempt))
+                    continue
+            return result
+        raise FetchError("tentatives épuisées")  # pragma: no cover
+
+    async def _once(
+        self, method, url, headers, json_body, data, content, max_bytes, truncate
+    ) -> Fetched:
+        request = self._client.build_request(
+            method, url, headers=headers, json=json_body, data=data, content=content
+        )
+        response = await self._client.send(request, stream=True)
+        try:
+            body = bytearray()
+            truncated = False
+            if method != "HEAD":
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > max_bytes or (truncate and len(body) >= max_bytes):
+                        if not truncate:
+                            raise ResponseTooLarge("réponse trop volumineuse")
+                        truncated = True
+                        del body[max_bytes:]
+                        break
+            return Fetched(response.status_code, url, response.headers, bytes(body), truncated)
+        finally:
+            await response.aclose()
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    default = 443 if parts.scheme == "https" else 80
+    return parts.scheme, (parts.hostname or "").lower(), parts.port or default
+
+
+def _backoff(attempt: int) -> float:
+    return min(2.0, 0.25 * 2**attempt) + random.random() * 0.25  # noqa: S311

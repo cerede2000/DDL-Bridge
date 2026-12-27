@@ -1,0 +1,10 @@
+sdk_version: "1.0"
+id: example_catalog
+name: Exemple externe — catalogue CSV
+version: 1.0.0
+entrypoint: provider:CsvCatalogProvider
+capabilities: [search, recent, links]
+domains: []
+timeout_seconds: 5
+dependencies: []
+description: Exemple complet d'un fournisseur chargé depuis /config/providers.
