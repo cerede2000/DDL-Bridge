@@ -3,7 +3,6 @@
 from xml.etree import ElementTree as ET
 
 from conftest import NS
-
 from ddl_bridge.testing import media_server
 
 SINTEL = "Sintel.2010.MULTi.VFF.1080p.WEB-DL.x264-DEMO"

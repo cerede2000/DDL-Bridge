@@ -179,7 +179,8 @@ class DeliveryService:
             "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?) "
             "ON CONFLICT(post_url) DO UPDATE SET state = 'pending', attempts = 0, "
             "next_attempt_at = excluded.next_attempt_at, deadline_at = excluded.deadline_at, "
-            "notified_at = NULL, detail = '', updated_at = excluded.updated_at "
+            "notified_at = NULL, detail = '', updated_at = excluded.updated_at, "
+            "post_attempted_at = NULL, torrent_id = NULL "
             "WHERE deliveries.state IN ('expired', 'failed', 'submitted')",
             (post_url, profile, release_id, title, now + 1, now + self.deadline, now, now),
         )

@@ -39,4 +39,4 @@ Renseigné par `lab/` (empreintes dans `docs/LAB.md`).
 ## Tests de contrat
 
 Les tests officiels `SabnzbdDdlTest` et `DirectDownloadHelperTest` sont traduits
-dans `tests/test_rdt_contract.py`.
+dans `tests/test_rdt.py`.

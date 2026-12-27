@@ -15,4 +15,6 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Écrire le lot 1 (voir `ROADMAP.md`).
+Lot 3 : tests de sécurité réseau et de résolution, fournisseurs externes,
+Dockerfile, Compose, CI, documentation. Puis banc réel (`lab/`), revue Opus et
+matrice de validation.
