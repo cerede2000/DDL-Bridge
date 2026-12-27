@@ -1,0 +1,67 @@
+# DDL Bridge FR. Voir docs/INSTALLATION.md.
+name: ddl-bridge
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 200
+
+services:
+  ddl-bridge:
+    <<: *hardening
+    image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
+    build: .
+    mem_limit: 512m
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Boucle locale par défaut : rien n'est exposé sur le réseau sans choix explicite.
+      - "${BRIDGE_BIND:-127.0.0.1}:${BRIDGE_HOST_PORT:-8787}:8787"
+    volumes:
+      - data:/data
+      - ${CONFIG_PATH:-./config}:/config:ro
+    networks: [default, browser]
+
+  # -- Profil « browser » : rendu JavaScript optionnel (docker compose --profile browser) --
+
+  egress:
+    <<: *hardening
+    profiles: [browser]
+    image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
+    build: .
+    command: [egress-proxy]
+    mem_limit: 128m
+    environment:
+      EGRESS_ALLOWED_HOSTS: ${FLARESOLVERR_ALLOWED_HOSTS:-}
+      EGRESS_PRIVATE_HOSTS: ${EGRESS_PRIVATE_HOSTS:-}
+      EGRESS_PORTS: ${EGRESS_PORTS:-80,443}
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 2)"]
+    networks: [default, browser]
+
+  flaresolverr:
+    profiles: [browser]
+    image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    shm_size: 256m
+    environment:
+      # Seule issue du navigateur : le proxy filtrant.
+      PROXY_URL: http://egress:3128
+      LOG_LEVEL: info
+    depends_on: [egress]
+    networks: [browser]
+
+volumes:
+  data:
+
+networks:
+  default: {}
+  browser:
+    internal: true

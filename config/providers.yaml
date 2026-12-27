@@ -1,0 +1,33 @@
+# Fournisseurs. Tous désactivés par défaut. Voir docs/PROVIDERS.md.
+providers:
+  - id: catalogue
+    type: json_catalog
+    enabled: false
+    config:
+      path: /config/catalogue.json
+
+  - id: archive
+    type: internet_archive
+    enabled: false
+    config:
+      require_open_license: true
+      max_items: 5
+
+  - id: serveur
+    type: http_index
+    enabled: false
+    # Obligatoire pour un serveur en adresse privée : nom ou IP exacts.
+    private_hosts: []
+    config:
+      base_url: https://fichiers.example.org/films/
+      mode: autoindex # ou webdav
+      # username: bridge
+      # password_file: /config/secrets/serveur
+
+  - id: distant
+    type: remote_http
+    enabled: false
+    private_hosts: []
+    config:
+      url: http://mon-fournisseur:8000
+      # token_file: /config/secrets/distant

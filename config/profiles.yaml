@@ -1,0 +1,8 @@
+# Profils de filtrage. « default » s'applique sans ce fichier ; un profil
+# « arr », s'il existe, s'applique aux réponses Newznab.
+profiles:
+  default: {}
+  arr:
+    require_french_audio: false
+    resolutions: []
+    max_size_gb: 0

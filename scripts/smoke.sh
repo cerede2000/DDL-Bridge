@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Essai de bout en bout de l'image avec le catalogue de démonstration.
+#   scripts/smoke.sh            (construit si besoin, puis nettoie)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export BRIDGE_HOST_PORT="${BRIDGE_HOST_PORT:-18787}" MEDIA_HOST_PORT="${MEDIA_HOST_PORT:-18788}"
+export CONFIG_PATH="${CONFIG_PATH:-./config}"
+compose=(docker compose -p ddl-bridge-smoke -f compose.yaml -f compose.test.yaml)
+trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1' EXIT
+
+"${compose[@]}" up -d --wait --wait-timeout 90
+base="http://127.0.0.1:${BRIDGE_HOST_PORT}"
+get() { curl --noproxy '*' -fsS "$@"; }
+
+get "$base/healthz" | grep -q '"ok"'
+get "$base/readyz" | grep -q ready
+keys="$("${compose[@]}" exec -T ddl-bridge ddl-bridge keys)"
+apikey="$(sed -n 's/^Clé Newznab (Prowlarr) : //p' <<<"$keys")"
+manifest="$(sed -n 's/^Manifeste Stremio      : //p' <<<"$keys")"
+token="$(awk -F/ '{print $(NF-1)}' <<<"$manifest")"
+
+get "$base/api?t=caps&apikey=$apikey" | grep -q '<caps>'
+results="$(get "$base/api?t=movie&imdbid=1727587&apikey=$apikey")"
+grep -q 'Sintel.2010' <<<"$results"
+get "$base/$token/manifest.json" | grep -q '"stream"'
+get "$base/$token/stream/movie/tt1727587.json" | grep -q 'Sintel.2010'
+
+# Le NZB de liaison ne contient aucun lien de média.
+nzb_url="$(grep -o '<enclosure url="[^"]*"' <<<"$results" | head -1 | cut -d'"' -f2 |
+  sed "s#http://ddl-bridge:8787#$base#; s/&amp;/\&/g")"
+nzb="$(get "$nzb_url")"
+grep -q 'x-ddl-post' <<<"$nzb"
+! grep -q '\.mp4' <<<"$nzb"
+
+logs="$("${compose[@]}" logs ddl-bridge)"
+! grep -qF "$apikey" <<<"$logs"
+! grep -qF "$token" <<<"$logs"
+! grep -qE ' (ERROR|Traceback)' <<<"$logs"
+echo "smoke : OK"

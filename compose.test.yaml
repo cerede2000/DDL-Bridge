@@ -1,0 +1,23 @@
+# Essai sans secret tiers : catalogue de démonstration et serveur de média local.
+#   docker compose -f compose.yaml -f compose.test.yaml up -d
+name: ddl-bridge-test
+
+services:
+  ddl-bridge:
+    environment:
+      DEMO: "true"
+      DEMO_MEDIA_URL: ${DEMO_MEDIA_URL:-http://media:8080}
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8787}
+    depends_on: [media]
+
+  media:
+    image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
+    build: .
+    entrypoint: [python, -m, ddl_bridge.testing.media_server, --port, "8080"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "${BRIDGE_BIND:-127.0.0.1}:${MEDIA_HOST_PORT:-8788}:8080"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]

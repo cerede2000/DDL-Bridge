@@ -64,7 +64,11 @@ def _reachable_by_player(services: Services, url: str) -> bool:
 
 
 def _size_text(size: int | None) -> str:
-    return f"{size / 1024**3:.2f} Go" if size else "taille inconnue"
+    if not size:
+        return "taille inconnue"
+    if size < 1024**3:
+        return f"{size / 1024**2:.0f} Mo" if size >= 1024**2 else "moins de 1 Mo"
+    return f"{size / 1024**3:.2f} Go"
 
 
 async def _stream(

@@ -45,7 +45,7 @@ class EgressProxy:
 
     async def _open(self, host: str, port: int):
         if any(host_matches(host, domain) for domain in CAPTCHA_DOMAINS):
-            raise BlockedDestination("service de vérification humaine")
+            raise BlockedDestination("domaine toujours refusé (CAPTCHA, Google)")
         if port not in self.ports:
             raise BlockedDestination("port non autorisé")
         url_host = f"[{host}]" if ":" in host else host
