@@ -15,6 +15,18 @@ from ddl_bridge.logging_setup import redact
 from ddl_bridge.services import Services
 
 log = logging.getLogger("ddl_bridge.access")
+# Tout autre premier segment est un jeton Stremio (ou une faute de frappe).
+_PUBLIC_ROOTS = frozenset(
+    {"", "api", "nzb", "play", "releases", "healthz", "readyz", "version"}
+    | {"diagnostics", "diagnostics.json"}
+)
+
+
+def loggable_path(path: str) -> str:
+    parts = path.split("/")
+    if len(parts) > 1 and parts[1] not in _PUBLIC_ROOTS:
+        parts[1] = "<jeton>"
+    return redact("/".join(parts))
 
 
 def create_app(services: Services) -> FastAPI:
@@ -54,7 +66,7 @@ def create_app(services: Services) -> FastAPI:
             log.info(
                 "%s %s %d %dms",
                 request.method,
-                redact(path),
+                loggable_path(request.scope["path"]),
                 response.status_code,
                 (time.monotonic() - started) * 1000,
             )

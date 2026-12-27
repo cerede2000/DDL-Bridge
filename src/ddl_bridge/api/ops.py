@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from ddl_bridge import __version__
 from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.security import same_secret
-from ddl_bridge.services import Services
+from ddl_bridge.services import Services, one_package_per_hoster
 
 router = APIRouter()
 
@@ -151,9 +151,9 @@ async def links(release_id: str, request: Request) -> Response:
     if item is None:
         return Response(status_code=404)
     result = await services.resolver.qualify(
-        services.siblings(item), frozenset({ResolutionState.HOSTER_LINK})
+        services.siblings(item, services.arr_profile), frozenset({ResolutionState.HOSTER_LINK})
     )
-    text = "\n".join(r.url for p in result.packages for r in p.resolutions if r.url)
+    text = "\n".join(one_package_per_hoster(result))
     return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 

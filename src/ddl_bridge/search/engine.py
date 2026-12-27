@@ -85,8 +85,14 @@ class SearchResult:
     partial: bool = False
 
 
+def _same_work(a: Release, b: Release) -> bool:
+    """Faux si l'année ou un identifiant connus des deux côtés diffèrent."""
+    pairs = ((a.year, b.year), (a.imdb_id, b.imdb_id), (a.tmdb_id, b.tmdb_id))
+    return all(x is None or y is None or x == y for x, y in pairs)
+
+
 def group_releases(releases: list[Stored]) -> list[Group]:
-    groups: dict[tuple, Group] = {}
+    groups: dict[tuple, list[Group]] = {}
     for item in releases:
         r = item.release
         key = (
@@ -100,11 +106,14 @@ def group_releases(releases: list[Stored]) -> list[Group]:
             tuple(sorted(r.languages)),
             normalize_title(r.name),
         )
-        if key in groups:
-            groups[key].alternates.append(item)
+        bucket = groups.setdefault(key, [])
+        for group in bucket:
+            if all(_same_work(r, member.release) for member in group.members):
+                group.alternates.append(item)
+                break
         else:
-            groups[key] = Group(item)
-    return list(groups.values())
+            bucket.append(Group(item))
+    return [group for bucket in groups.values() for group in bucket]
 
 
 def quality_order(group: Group) -> tuple:

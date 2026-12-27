@@ -16,13 +16,30 @@ from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile, load_profiles
 from ddl_bridge.providers.registry import ProviderRegistry
-from ddl_bridge.resolve.pipeline import Resolver
+from ddl_bridge.resolve.hosts import host_key
+from ddl_bridge.resolve.pipeline import Qualification, Resolver
 from ddl_bridge.resolve.renderer import FlareSolverrRenderer
 from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.search.engine import SearchEngine, Stored, group_releases
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
 
 log = logging.getLogger("ddl_bridge")
+
+
+def one_package_per_hoster(result: Qualification) -> list[str]:
+    """RDT télécharge tous les liens de l'hébergeur retenu : un seul
+    conditionnement par hébergeur, les autres hébergeurs servant de miroirs.
+    """
+    links: list[str] = []
+    used: set[str] = set()
+    for package in result.packages:
+        urls = [r.url for r in package.resolutions if r.url]
+        hosts = {host_key(url) for url in urls}
+        if hosts & used:
+            continue
+        used |= hosts
+        links += urls
+    return list(dict.fromkeys(links))
 
 
 class Services:
@@ -117,29 +134,36 @@ class Services:
             return None
         return self.profiles.get(name) or (self.profiles["default"] if name == "default" else None)
 
-    def siblings(self, item: Stored) -> list[Stored]:
+    def siblings(self, item: Stored, profile: Profile) -> list[Stored]:
         """La release et ses éditions identiques chez d'autres fournisseurs."""
         rows = self.db.fetchall(
             "SELECT id FROM releases WHERE media_type = ? AND norm_title = "
             "(SELECT norm_title FROM releases WHERE id = ?) AND season IS ? LIMIT 200",
             (item.release.type, item.id, item.release.season),
         )
-        stored = [s for row in rows if (s := self.engine.load(row["id"]))]
+        allowed = {i.id for i in self.registry.enabled(profile.providers)}
+        stored = [
+            s
+            for row in rows
+            if (s := self.engine.load(row["id"]))
+            and (s.id == item.id or (s.release.provider in allowed and profile.accepts(s.release)))
+        ]
         stored.sort(key=lambda s: s.id != item.id)  # la release demandée reste principale
         for group in group_releases(stored):
             if group.primary.id == item.id:
                 return group.members
         return [item]
 
-    async def links_for(self, release_id: str) -> tuple[list[str], str]:
+    async def links_for(self, release_id: str, profile_id: str) -> tuple[list[str], str]:
         """Liens d'hébergeur revérifiés au moment de la remise."""
         item = self.engine.load(release_id)
         if item is None:
             return [], "release_inconnue"
+        profile = self.profiles.get(profile_id) or self.profiles["default"]
         result = await self.resolver.qualify(
-            self.siblings(item), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
+            self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
         )
-        links = list(dict.fromkeys(r.url for p in result.packages for r in p.resolutions if r.url))
+        links = one_package_per_hoster(result)
         if links:
             return links, ""
         reason = result.excluded.most_common(1)

@@ -15,6 +15,6 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Lot 3 : tests de sécurité réseau et de résolution, fournisseurs externes,
-Dockerfile, Compose, CI, documentation. Puis banc réel (`lab/`), revue Opus et
-matrice de validation.
+Publier l'image de test (`git tag v0.1.0-rc1`, workflow `publish.yml`), puis
+traiter les retours d'essai. Publication du code :
+https://github.com/cerede2000/DDL-Bridge (branche `main`).

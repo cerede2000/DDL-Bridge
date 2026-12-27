@@ -123,10 +123,11 @@ class Delivery:
     post_attempted_at: float | None
     notified_at: float | None
     detail: str
+    post_attempts: int
 
 
-# (release_id) → liens d'hébergeur à jour, ou raison de l'échec.
-LinkSource = Callable[[str], Awaitable[tuple[list[str], str]]]
+# (release_id, profil) → liens d'hébergeur à jour, ou raison de l'échec.
+LinkSource = Callable[[str, str], Awaitable[tuple[list[str], str]]]
 Notifier = Callable[[str], Awaitable[None]]
 
 
@@ -170,8 +171,8 @@ class DeliveryService:
         return url
 
     def expect(self, post_url: str, profile: str, release_id: str, title: str) -> None:
-        """Note qu'un NZB a été émis. Un nouveau grab réarme un essai terminé sans
-        succès, jamais une remise déjà faite ou en cours.
+        """Note qu'un NZB a été émis. Un nouveau grab réarme une remise terminée
+        (la tâche RDT est relue avant tout envoi) et prolonge une remise en cours.
         """
         now = time.time()
         self.db.execute(
@@ -181,9 +182,14 @@ class DeliveryService:
             "ON CONFLICT(post_url) DO UPDATE SET state = 'pending', attempts = 0, "
             "next_attempt_at = excluded.next_attempt_at, deadline_at = excluded.deadline_at, "
             "notified_at = NULL, detail = '', updated_at = excluded.updated_at, "
-            "post_attempted_at = NULL, torrent_id = NULL "
+            "post_attempted_at = NULL, torrent_id = NULL, post_attempts = 0 "
             "WHERE deliveries.state IN ('expired', 'failed', 'submitted')",
             (post_url, profile, release_id, title, now + 1, now + self.deadline, now, now),
+        )
+        self.db.execute(
+            "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0 "
+            "WHERE post_url = ? AND state IN (?, ?, ?)",
+            (now + self.deadline, now + 1, post_url, *OPEN_STATES),
         )
 
     def get(self, post_url: str) -> Delivery | None:
@@ -287,18 +293,20 @@ class DeliveryService:
         if delivery.state == "pending":
             self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
 
-        links, reason = await self.links_for(delivery.release_id)
+        links, reason = await self.links_for(delivery.release_id, delivery.profile)
         if not links:
             await self._waiting_user(delivery, reason or "aucun_lien")
             return
-        row = self.db.fetchone(
-            "SELECT attempts FROM deliveries WHERE post_url = ?", (delivery.post_url,)
-        )
-        if delivery.post_attempted_at and row and row["attempts"] >= MAX_POST_ATTEMPTS:
+        if delivery.post_attempts >= MAX_POST_ATTEMPTS:
             self._update(delivery.post_url, state="failed", detail="envois_epuises")
             return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
-        self._update(delivery.post_url, post_attempted_at=time.time(), torrent_id=item.torrent_id)
+        self._update(
+            delivery.post_url,
+            post_attempted_at=time.time(),
+            post_attempts=delivery.post_attempts + 1,
+            torrent_id=item.torrent_id,
+        )
         try:
             status, message = await self.client.add_links(item.torrent_id, links)  # type: ignore[union-attr]
         except FetchError:

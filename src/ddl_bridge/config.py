@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SECRET_NAMES = (
     "NEWZNAB_API_KEY",
@@ -33,6 +33,9 @@ def _csv(value: object) -> object:
 
 
 class Settings(BaseModel):
+    # Une erreur de configuration ne doit pas recopier un secret dans le journal.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     data_dir: Path = Path("/data")
     config_dir: Path = Path("/config")
     bind_host: str = "0.0.0.0"  # noqa: S104 - dans le conteneur ; l'hôte limite l'exposition

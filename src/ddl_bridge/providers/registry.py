@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -98,6 +98,13 @@ class ProviderRegistry:
                 if conf.id in self.instances:
                     raise ValueError("identifiant en double")
                 self.instances[conf.id] = self._build(conf, config_dir)
+            except ValidationError as exc:
+                # Champ et type seulement : la valeur peut être un secret.
+                fields = "; ".join(
+                    f"{'.'.join(map(str, e['loc']))} ({e['type']})" for e in exc.errors()
+                )
+                self.errors[name] = f"ValidationError: {fields}"
+                log.error("fournisseur %s non chargé (configuration)", name)
             except Exception as exc:
                 self.errors[name] = f"{type(exc).__name__}: {exc}"
                 log.error("fournisseur %s non chargé (%s)", name, type(exc).__name__)

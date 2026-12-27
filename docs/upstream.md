@@ -34,7 +34,7 @@ branche `integration` du fork ne convient pas.
 
 ## Images utilisées sur le banc
 
-Renseigné par `lab/` (empreintes dans `docs/LAB.md`).
+Voir `lab/compose.yaml` (empreintes) et `docs/LAB.md` (versions).
 
 ## Tests de contrat
 

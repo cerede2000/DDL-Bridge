@@ -8,16 +8,17 @@ import asyncio
 import json
 import random
 import time
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpcore
 import httpx
 
 from ddl_bridge import __version__
-from ddl_bridge.net.safety import BlockedDestination, GuardedBackend, HostPolicy
+from ddl_bridge.net.safety import BlockedDestination, GuardedBackend, HostPolicy, origin
 
 USER_AGENT = f"ddl-bridge/{__version__}"
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
@@ -137,7 +138,8 @@ class SafeHttp:
             timeout=timeout,
             follow_redirects=False,
             trust_env=False,
-            headers={"User-Agent": USER_AGENT},
+            # Pas de compression : la limite de taille porte sur ce qui est reçu.
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
         )
 
     async def close(self) -> None:
@@ -178,7 +180,7 @@ class SafeHttp:
             target = urljoin(current, location)
             if target in visited:
                 raise TooManyRedirects("boucle de redirection")
-            if _origin(target) != _origin(current):
+            if origin(target) != origin(current):
                 current_headers = {
                     k: v for k, v in current_headers.items() if k.lower() in _SAFE_CROSS_ORIGIN
                 }
@@ -234,26 +236,39 @@ class SafeHttp:
         )
         response = await self._client.send(request, stream=True)
         try:
-            body = bytearray()
-            truncated = False
+            body, truncated = bytearray(), False
             if method != "HEAD":
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > max_bytes or (truncate and len(body) >= max_bytes):
-                        if not truncate:
-                            raise ResponseTooLarge("réponse trop volumineuse")
-                        truncated = True
-                        del body[max_bytes:]
-                        break
+                body, truncated = await _read(response, max_bytes, truncate)
             return Fetched(response.status_code, url, response.headers, bytes(body), truncated)
         finally:
             await response.aclose()
 
 
-def _origin(url: str) -> tuple[str, str, int | None]:
-    parts = urlsplit(url)
-    default = 443 if parts.scheme == "https" else 80
-    return parts.scheme, (parts.hostname or "").lower(), parts.port or default
+async def _read(response: httpx.Response, max_bytes: int, truncate: bool) -> tuple[bytearray, bool]:
+    """Lecture bornée. Un serveur qui compresse malgré tout n'a droit qu'à une
+    couche gzip ou deflate, décompressée sans jamais dépasser la limite.
+    """
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in ("", "identity", "gzip", "deflate"):
+        raise FetchError("encodage de réponse non pris en charge")
+    inflate = zlib.decompressobj(47) if encoding in ("gzip", "deflate") else None
+    body, received = bytearray(), 0
+    async for chunk in response.aiter_raw():
+        received += len(chunk)
+        if inflate is not None:
+            if received > 2 * max_bytes + 65536:
+                raise ResponseTooLarge("réponse trop volumineuse")
+            try:
+                chunk = inflate.decompress(chunk, max_bytes + 1 - len(body))
+            except zlib.error as exc:
+                raise FetchError("réponse compressée invalide") from exc
+        body.extend(chunk)
+        if len(body) > max_bytes or (truncate and len(body) >= max_bytes):
+            if not truncate:
+                raise ResponseTooLarge("réponse trop volumineuse")
+            del body[max_bytes:]
+            return body, True
+    return body, False
 
 
 def _backoff(attempt: int) -> float:

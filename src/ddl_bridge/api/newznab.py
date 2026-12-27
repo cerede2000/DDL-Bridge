@@ -316,7 +316,8 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not services.settings.grab_supported:
         return error(900, "Automated grab unavailable: RDT debrid provider has no DDL support", 503)
     result = await services.resolver.qualify(
-        services.siblings(stored), frozenset({ResolutionState.HOSTER_LINK})
+        services.siblings(stored, services.profiles.get(profile) or services.arr_profile),
+        frozenset({ResolutionState.HOSTER_LINK}),
     )
     if not result.usable:
         services.excluded.update(result.excluded)

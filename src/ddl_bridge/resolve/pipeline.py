@@ -20,7 +20,7 @@ from ddl_bridge.net.http import (
     SafeHttp,
     TooManyRedirects,
 )
-from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
 from ddl_bridge.resolve.renderer import BrowserRenderer
@@ -35,6 +35,20 @@ MAX_HOPS = 5
 MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
+
+
+def _file_name(candidate: Candidate) -> str:
+    return candidate.filename or urlsplit(candidate.url).path.rsplit("/", 1)[-1]
+
+
+def part_number(candidate: Candidate) -> int | None:
+    """Champ explicite, sinon ``.partN.rar`` dans le nom de fichier ou l'URL."""
+    if candidate.part is not None:
+        return candidate.part
+    for name in (candidate.filename or "", urlsplit(candidate.url).path):
+        if match := _PART_RE.search(name):
+            return int(match.group(1))
+    return None
 
 
 def _magic_is_video(body: bytes) -> bool:
@@ -82,25 +96,22 @@ class Qualification:
 def split_packages(candidates: list[Candidate]) -> list[tuple[str, list[Candidate]]]:
     packages: dict[str, list[Candidate]] = {}
     for index, candidate in enumerate(candidates):
-        parted = candidate.part is not None or _PART_RE.search(urlsplit(candidate.url).path)
+        name = candidate.package
+        if not name and part_number(candidate) is not None:
+            # Les parties d'une même archive chez un même hébergeur.
+            stem = _file_name(candidate)
+            stem = _PART_RE.sub("", stem) if _PART_RE.search(stem) else ""
+            name = f"{urlsplit(candidate.url).hostname}/{stem}"
         # Sans indication, chaque lien est un miroir indépendant.
-        name = candidate.package or (urlsplit(candidate.url).hostname if parted else f"#{index}")
-        packages.setdefault(name or f"#{index}", []).append(candidate)
+        name = name or f"#{index}"
+        packages.setdefault(name, []).append(candidate)
     return list(packages.items())
 
 
 def is_complete(candidates: list[Candidate]) -> bool:
     """Une archive multipartie doit avoir toutes ses parties."""
-    numbers, totals = [], set()
-    for candidate in candidates:
-        number = candidate.part
-        if number is None:
-            match = _PART_RE.search(candidate.filename or urlsplit(candidate.url).path)
-            number = int(match.group(1)) if match else None
-        if number is not None:
-            numbers.append(number)
-        if candidate.parts_total:
-            totals.add(candidate.parts_total)
+    numbers = [n for c in candidates if (n := part_number(c)) is not None]
+    totals = {c.parts_total for c in candidates if c.parts_total}
     if not numbers and not totals:
         return True
     total = max(totals) if totals else max(numbers)
@@ -250,13 +261,16 @@ class Resolver:
                     url, headers=headers, max_bytes=PROBE_BYTES, truncate=True
                 )
             if response.url != url:
-                headers = {}  # jamais d'en-têtes secrets après un changement d'adresse
+                if origin(response.url) != origin(url):
+                    headers = {}  # jamais d'en-têtes secrets vers une autre origine
                 url = response.url
                 if is_hoster(url, self.hosters):
                     continue
             html = None
             if _looks_like_html(response):
                 page = await client.get(url, headers=headers, max_bytes=PAGE_BYTES, truncate=True)
+                if origin(page.url) != origin(url):
+                    headers = {}
                 url, html = page.url, page.text()
             verdict = analyze_page(html, url, self.hosters) if html is not None else None
             if verdict and verdict.state == State.INTERACTION_REQUIRED:
@@ -265,9 +279,9 @@ class Resolver:
             if failure:
                 return Resolution(state=failure, detail=f"http_{response.status}")
             if verdict is None:
-                return self._classify_media(response, url, candidate)
+                return self._classify_media(response, url, candidate, bool(headers))
             if verdict.follow:
-                if urlsplit(verdict.follow).netloc != urlsplit(url).netloc:
+                if origin(verdict.follow) != origin(url):
                     headers = {}
                 url = verdict.follow
                 continue
@@ -303,14 +317,16 @@ class Resolver:
         }.get(status, State.UNAVAILABLE)
 
     @staticmethod
-    def _classify_media(response: Fetched, url: str, candidate: Candidate) -> Resolution:
+    def _classify_media(
+        response: Fetched, url: str, candidate: Candidate, needs_headers: bool
+    ) -> Resolution:
         body, kind = response.body, response.content_type
         media = Resolution(
             state=State.PLAYABLE_HTTP,
             url=url,
             content_type=kind or None,
             expires_at=candidate.expires_at,
-            needs_headers=bool(candidate.headers),
+            needs_headers=needs_headers,
         )
         if "mpegurl" in kind or body.startswith(b"#EXTM3U"):
             if body.startswith(b"#EXTM3U"):
