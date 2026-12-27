@@ -25,10 +25,11 @@ flowchart LR
   S -- lecture directe --> H[(Hébergeur ou serveur de fichiers)]
 ```
 
-## Essai en deux commandes, sans aucun secret tiers
+## Essai rapide, sans aucun secret tiers
 
 ```bash
 git clone https://github.com/cerede2000/DDL-Bridge && cd DDL-Bridge
+docker compose pull
 docker compose -f compose.yaml -f compose.test.yaml up -d
 docker compose -f compose.yaml -f compose.test.yaml exec ddl-bridge ddl-bridge keys
 ```

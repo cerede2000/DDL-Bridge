@@ -7,5 +7,5 @@
 - [x] Lot 3 : extensions, Docker, CI, documentation
 - [x] Banc réel Prowlarr/Sonarr/Radarr/RDT/AIOStreams
 - [x] Revue de sécurité (Opus) et corrections
-- [ ] Image de test publiée sur GHCR
+- [x] Image de test publiée : `ghcr.io/cerede2000/ddl-bridge-fr:test`
 - [ ] Retours de l'essai par l'utilisateur
