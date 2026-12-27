@@ -117,7 +117,7 @@ async def _stream(
     }
 
 
-def _matches_episode(candidate: Candidate, season: int, episode: int) -> bool:
+def _matches_episode(candidate: Candidate, season: int | None, episode: int | None) -> bool:
     parsed = parse_release(candidate.filename or urlsplit(candidate.url).path.rsplit("/", 1)[-1])
     return parsed.season == season and episode in parsed.episodes
 
@@ -189,6 +189,10 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
             if fresh and candidate.filename != unquote(filename):
                 continue  # URL renouvelée : même fichier exigé
             resolution = await services.resolver.resolve(item, candidate)
-            if resolution.state in PLAYABLE_STATES and not resolution.needs_headers:
+            if (
+                resolution.url
+                and resolution.state in PLAYABLE_STATES
+                and not resolution.needs_headers
+            ):
                 return RedirectResponse(resolution.url, status_code=302)
     return Response(status_code=404)

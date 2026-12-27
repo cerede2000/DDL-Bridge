@@ -1,4 +1,5 @@
-"""Ligne de commande : ``serve`` (défaut), ``token``, ``keys``, ``check``."""
+"""Ligne de commande : ``serve`` (défaut), ``token``, ``keys``, ``check``,
+``egress-proxy`` (sortie du navigateur optionnel)."""
 
 from __future__ import annotations
 
@@ -60,6 +61,25 @@ async def _check(settings: Settings) -> int:
     return 1 if failures else 0
 
 
+def _csv(value: str) -> tuple[str, ...]:
+    return tuple(part.strip().lower() for part in value.split(",") if part.strip())
+
+
+async def _egress(env) -> None:
+    from ddl_bridge.net.egress import EgressProxy
+    from ddl_bridge.net.safety import HostPolicy
+
+    allowed = env.get("EGRESS_ALLOWED_HOSTS") or env.get("FLARESOLVERR_ALLOWED_HOSTS", "")
+    policy = HostPolicy(_csv(allowed), frozenset(_csv(env.get("EGRESS_PRIVATE_HOSTS", ""))))
+    ports = frozenset(int(p) for p in _csv(env.get("EGRESS_PORTS", "80,443")))
+    server = await EgressProxy(policy, ports).serve(
+        "0.0.0.0",  # noqa: S104 - réseau interne dédié
+        int(env.get("EGRESS_PORT", "3128")),
+    )
+    async with server:
+        await server.serve_forever()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ddl-bridge")
     commands = parser.add_subparsers(dest="command")
@@ -67,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("keys", help="affiche les clés (à ne pas copier dans un journal)")
     commands.add_parser("check", help="vérifie la configuration des fournisseurs")
     commands.add_parser("healthcheck", help="interroge /healthz en local")
+    commands.add_parser("egress-proxy", help="proxy filtrant du navigateur optionnel")
     token = commands.add_parser("token", help="gère les jetons Stremio")
     token.add_argument("action", choices=("list", "add", "revoke"))
     token.add_argument("value", nargs="?", help="profil (add) ou identifiant (revoke)")
@@ -80,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if reply.status == 200 else 1
         except OSError:
             return 1
+
+    if args.command == "egress-proxy":
+        configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
+        asyncio.run(_egress(os.environ))
+        return 0
 
     settings = load_settings()
     configure_logging(settings.log_level)

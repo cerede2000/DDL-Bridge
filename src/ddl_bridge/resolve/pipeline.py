@@ -305,20 +305,19 @@ class Resolver:
     @staticmethod
     def _classify_media(response: Fetched, url: str, candidate: Candidate) -> Resolution:
         body, kind = response.body, response.content_type
-        common = {
-            "url": url,
-            "content_type": kind or None,
-            "expires_at": candidate.expires_at,
-            "needs_headers": bool(candidate.headers),
-        }
+        media = Resolution(
+            state=State.PLAYABLE_HTTP,
+            url=url,
+            content_type=kind or None,
+            expires_at=candidate.expires_at,
+            needs_headers=bool(candidate.headers),
+        )
         if "mpegurl" in kind or body.startswith(b"#EXTM3U"):
             if body.startswith(b"#EXTM3U"):
-                return Resolution(state=State.PLAYABLE_HLS, **common)
+                return media.model_copy(update={"state": State.PLAYABLE_HLS})
             return Resolution(state=State.ERROR, detail="playlist_invalide")
         if body and (_magic_is_video(body) or kind.startswith("video/")):
-            return Resolution(
-                state=State.PLAYABLE_HTTP, size=_total_size(response) or candidate.size, **common
-            )
+            return media.model_copy(update={"size": _total_size(response) or candidate.size})
         return Resolution(state=State.UNAVAILABLE, detail="contenu_non_video")
 
     # -- versions ---------------------------------------------------------
@@ -339,7 +338,8 @@ class Resolver:
                 if not is_complete(candidates):
                     result.excluded["incomplet"] += len(candidates)
                     continue
-                resolutions = []
+                resolutions: list[Resolution] = []
+                complete = True
                 for candidate in candidates:
                     resolution = await self.resolve(member, candidate, fresh=fresh)
                     if resolution.state == State.EXPIRED and not refreshed:
@@ -352,9 +352,9 @@ class Resolver:
                                 break
                     if resolution.state not in states:
                         result.excluded[resolution.state.value] += 1
-                        resolutions = None
+                        complete = False
                         break
                     resolutions.append(resolution)
-                if resolutions:
+                if complete and resolutions:
                     result.packages.append(Package(member, name, candidates, resolutions))
         return result

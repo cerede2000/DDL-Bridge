@@ -1,8 +1,9 @@
 # DDL Bridge FR
 
 Service Docker d'indexation, de recherche fédérée et de fourniture de liens DDL.
-Cahier des charges de référence : `docs/CAHIER-DES-CHARGES.md` (remplace toute
-spécification antérieure).
+Cahier des charges de référence : document privé, hors du dépôt public
+(`/mnt/project-files/ddl-bridge-fr/Prompt-Claude-DDL-Bridge.md` sur la machine
+de développement). Il remplace toute spécification antérieure.
 
 ## Invariants (ne jamais les casser)
 

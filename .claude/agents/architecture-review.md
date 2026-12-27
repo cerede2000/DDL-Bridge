@@ -8,7 +8,7 @@ tools: Read, Grep, Glob
 
 Tu relis le code de DDL Bridge FR sans rien modifier.
 
-Contexte : `CLAUDE.md` (invariants), `docs/CAHIER-DES-CHARGES.md`,
+Contexte : `CLAUDE.md` (invariants), le cahier des charges (voir `CLAUDE.md`),
 `docs/DECISIONS.md`.
 
 Cherche des défauts réels et reproductibles, en priorité :

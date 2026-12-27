@@ -290,10 +290,10 @@ class DeliveryService:
         if not links:
             await self._waiting_user(delivery, reason or "aucun_lien")
             return
-        attempts = self.db.fetchone(
+        row = self.db.fetchone(
             "SELECT attempts FROM deliveries WHERE post_url = ?", (delivery.post_url,)
-        )["attempts"]
-        if delivery.post_attempted_at and attempts >= MAX_POST_ATTEMPTS:
+        )
+        if delivery.post_attempted_at and row and row["attempts"] >= MAX_POST_ATTEMPTS:
             self._update(delivery.post_url, state="failed", detail="envois_epuises")
             return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.

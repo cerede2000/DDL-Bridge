@@ -49,7 +49,7 @@ select = ["E", "F", "W", "I", "UP", "B", "S", "ASYNC", "SIM", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003", "S101", "SIM102", "SIM105", "SIM108", "B027", "ASYNC109"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "B"]
+"tests/**" = ["RUF012", "S", "B"]
 "src/ddl_bridge/testing/**" = ["S"]
 
 [tool.mypy]
