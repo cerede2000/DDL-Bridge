@@ -10,7 +10,7 @@ cd DDL-Bridge
 cp .env.example .env
 ```
 
-L'image est `ghcr.io/cerede2000/ddl-bridge-fr`. Si le paquet GitHub est privé,
+L'image est `ghcr.io/cerede2000/ddl-bridge-fr` (`:test` pour la version d'essai). Si le paquet GitHub est privé,
 s'identifier d'abord avec un jeton `read:packages` :
 `docker login ghcr.io -u <compte>`. Sans accès au paquet,
 `docker compose up -d --build` construit l'image sur place.

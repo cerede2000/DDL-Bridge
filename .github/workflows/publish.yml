@@ -1,10 +1,13 @@
-# Publication de l'image, à la demande uniquement : lancement manuel ou étiquette.
+# Publication de l'image, à la demande uniquement : lancement manuel, étiquette
+# de version ou envoi sur une branche publish/….
+#   publish/test → :test et :sha-xxxxxxx
 #   v1.2.3 → :1.2.3 et :latest     v1.2.3-rc1 → :1.2.3-rc1 et :test
 name: Publication de l'image
 
 on:
   workflow_dispatch:
   push:
+    branches: ["publish/**"]
     tags: ["v*"]
 
 permissions:

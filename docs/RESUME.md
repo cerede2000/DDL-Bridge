@@ -15,6 +15,6 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Publier l'image de test (`git tag v0.1.0-rc1`, workflow `publish.yml`), puis
-traiter les retours d'essai. Publication du code :
+Publier l'image de test (`git push origin main:publish/test`, workflow
+`publish.yml`), puis traiter les retours d'essai. Publication du code :
 https://github.com/cerede2000/DDL-Bridge (branche `main`).
