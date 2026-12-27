@@ -1,0 +1,49 @@
+# DDL Bridge FR
+
+Service Docker d'indexation, de recherche fédérée et de fourniture de liens DDL.
+Cahier des charges de référence : `docs/CAHIER-DES-CHARGES.md` (remplace toute
+spécification antérieure).
+
+## Invariants (ne jamais les casser)
+
+1. Un seul moteur de recherche (`src/ddl_bridge/search`), deux sorties
+   indépendantes : `api/stremio.py` et `api/newznab.py`.
+2. Prowlarr est obligatoire pour les Arr. Le bridge n'est jamais configuré
+   directement dans Sonarr ou Radarr.
+3. Stremio est indépendant : aucune lecture ne passe par Prowlarr ou RDT.
+4. RDT Client est le seul gestionnaire de téléchargement DDL.
+5. Le bridge ne transfère aucun média : pas de téléchargement, pas de proxy,
+   pas de transcodage, pas de stockage de film. Seulement métadonnées, petits
+   NZB de liaison, redirections contrôlées et sondes bornées.
+6. Aucune automatisation de CAPTCHA ou de contrôle d'accès :
+   `interaction_required`.
+7. Cache exclusivement local (SQLite). Pas de cache tiers ni de télémétrie.
+8. Rien n'est publié (GitHub, GHCR) et aucun service existant n'est touché sans
+   autorisation explicite.
+
+## Commandes
+
+```bash
+uv sync                                   # dépendances verrouillées (Python 3.12)
+uv run pytest -q                          # tests
+uv run ruff check . && uv run ruff format --check .
+uv run mypy src
+docker compose config -q                  # validation Compose
+lab/run_lab.sh                            # banc Prowlarr/Arr/RDT jetable
+```
+
+## Méthode
+
+- Développement courant : Sonnet (effort high). Difficulté d'identité RDT,
+  sécurité, ou deux échecs reproductibles : sous-agent
+  `.claude/agents/architecture-review.md` (Opus, lecture seule).
+- Après chaque lot : tests, `docs/PROGRESS.md`, `docs/RESUME.md`, commit local,
+  puis bundle (voir `docs/RESUME.md`).
+- Secrets : jamais dans Git ni dans les logs. Variables `_FILE`.
+
+## Compact Instructions
+
+Lors d'un résumé de contexte, conserver : les invariants ci-dessus, le lot en
+cours et le prochain geste de `docs/RESUME.md`, les tests qui échouent et leur
+cause, les décisions de `docs/DECISIONS.md`. Après reprise : `git status`,
+`git log --oneline`, lire `docs/RESUME.md` puis `docs/PROGRESS.md`.
