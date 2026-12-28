@@ -56,6 +56,7 @@ class Release(BaseModel):
     ref: str
     name: str  # nom de release tel que publié
     title: str  # titre de l'œuvre tel que publié
+    aliases: tuple[str, ...] = ()  # autres titres connus de la source (original, traduit)
     type: MediaType
     year: int | None = None
     imdb_id: str | None = None

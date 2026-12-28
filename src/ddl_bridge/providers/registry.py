@@ -79,6 +79,15 @@ def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Prov
     return cls
 
 
+def _secrets_digest(conf: InstanceConfig) -> str:
+    """Empreinte des fichiers de secrets désignés : les changer change les droits."""
+    digests = []
+    for key, value in sorted(conf.config.items()):
+        if key.endswith("_file") and value and Path(str(value)).is_file():
+            digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+    return "".join(digests)
+
+
 class ProviderRegistry:
     def __init__(self, limiter: DomainLimiter) -> None:
         self.limiter = limiter
@@ -139,7 +148,7 @@ class ProviderRegistry:
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )
         fingerprint = hashlib.sha256(
-            f"{conf.model_dump_json()}{manifest.model_dump_json()}".encode()
+            f"{conf.model_dump_json()}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
         ).hexdigest()
         return Instance(
             conf.id,

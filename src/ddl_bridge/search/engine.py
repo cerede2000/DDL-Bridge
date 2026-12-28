@@ -16,12 +16,11 @@ from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.sdk import Release, SearchQuery, release_identity
+from ddl_bridge.sdk import Release, SearchQuery, release_identity, substituted
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
 CACHE_FORMAT = 2  # à incrémenter quand l'identité ou le filtrage changent
-SIZE_TOLERANCE = 0.05  # écart admis entre deux miroirs (arrondis d'affichage)
 
 
 @dataclass
@@ -30,6 +29,8 @@ class Stored:
     release: Release
     media_title: str | None
     first_seen: float
+    size_ref: int | None = None  # taille vue en premier : elle fait foi
+    superseded: bool = False  # la source a changé de fichier depuis
 
     @property
     def published(self) -> float:
@@ -74,7 +75,7 @@ def _same_work(a: Release, b: Release) -> bool:
     """Faux si l'année, un identifiant ou la taille connus des deux côtés
     diffèrent : ce ne sont alors pas des miroirs d'un même fichier.
     """
-    if a.size and b.size and abs(a.size - b.size) > SIZE_TOLERANCE * max(a.size, b.size):
+    if substituted(a.size, b.size):
         return False
     pairs = ((a.year, b.year), (a.imdb_id, b.imdb_id), (a.tmdb_id, b.tmdb_id))
     return all(x is None or y is None or x == y for x, y in pairs)
@@ -126,6 +127,17 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
     return kept, len(releases) - len(kept)
 
 
+def supersede(db: Database, release_id: str) -> None:
+    """La source a changé de fichier : cette release ne désigne plus rien.
+
+    Les recherches en cache sont oubliées pour que la suivante interroge la source.
+    """
+    db.execute("UPDATE releases SET superseded = 1 WHERE id = ?", (release_id,))
+    db.execute("DELETE FROM observed WHERE release_id = ?", (release_id,))
+    db.execute("DELETE FROM search_cache")
+    log.warning("release %s : fichier substitué par la source", release_id[:8])
+
+
 def quality_order(group: Group) -> tuple:
     r = group.primary.release
     return (
@@ -163,17 +175,19 @@ class SearchEngine:
     # -- index -----------------------------------------------------------
 
     def store(self, release: Release, media_title: str | None = None) -> Stored:
-        identity = release_identity(release)
+        base = release_identity(release)
+        identity, revision = self._revision(base, release.size)
         now = time.time()
         self.db.execute(
             "INSERT INTO releases (id, provider, media_type, norm_title, year, imdb_id, tmdb_id, "
-            "season, payload, media_title, first_seen, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "season, payload, media_title, first_seen, last_seen, base_id, revision, size_ref) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
             "media_title = COALESCE(excluded.media_title, releases.media_title), "
             "imdb_id = COALESCE(excluded.imdb_id, releases.imdb_id), "
             "tmdb_id = COALESCE(excluded.tmdb_id, releases.tmdb_id), "
-            "last_seen = excluded.last_seen",
+            "size_ref = COALESCE(releases.size_ref, excluded.size_ref), "
+            "base_id = excluded.base_id, last_seen = excluded.last_seen",
             (
                 identity,
                 release.provider,
@@ -187,14 +201,38 @@ class SearchEngine:
                 media_title,
                 now,
                 now,
+                base,
+                revision,
+                release.size,
             ),
         )
         return self.load(identity)  # type: ignore[return-value]
 
+    def _revision(self, base: str, size: int | None) -> tuple[str, int]:
+        """L'identifiant courant de cette édition : le même tant que le fichier
+        ne change pas, un nouveau après une substitution. Un identifiant retiré
+        ne reprend jamais vie.
+        """
+        rows = self.db.fetchall(
+            "SELECT id, revision, size_ref, superseded FROM releases "
+            "WHERE base_id = ? OR id = ? ORDER BY revision DESC",
+            (base, base),
+        )
+        for row in rows:
+            if row["superseded"]:
+                continue
+            if not substituted(row["size_ref"], size):
+                return row["id"], row["revision"]
+            supersede(self.db, row["id"])
+        if not rows:
+            return base, 0
+        revision = rows[0]["revision"] + 1
+        return hashlib.sha256(f"{base}\x1f{revision}".encode()).hexdigest()[:32], revision
+
     def load(self, identity: str) -> Stored | None:
         row = self.db.fetchone(
-            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
-            "WHERE id = ?",
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id, size_ref, superseded "
+            "FROM releases WHERE id = ?",
             (identity,),
         )
         return self._stored(row) if row else None
@@ -210,7 +248,14 @@ class SearchEngine:
         }
         if updates:
             release = release.model_copy(update=updates)
-        return Stored(row["id"], release, row["media_title"], row["first_seen"])
+        return Stored(
+            row["id"],
+            release,
+            row["media_title"],
+            row["first_seen"],
+            row["size_ref"],
+            bool(row["superseded"]),
+        )
 
     # -- interrogation ---------------------------------------------------
 
@@ -251,9 +296,13 @@ class SearchEngine:
         )
 
     def admits(self, profile: Profile, item: Stored) -> bool:
-        """Filtres actuels : profil et fournisseurs qui lui sont ouverts."""
+        """Release toujours valable, au regard du profil et de ses fournisseurs."""
         allowed = {i.id for i in self.registry.enabled(profile.providers)}
-        return item.release.provider in allowed and profile.accepts(item.release)
+        return (
+            not item.superseded
+            and item.release.provider in allowed
+            and profile.accepts(item.release)
+        )
 
     def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
@@ -335,8 +384,8 @@ class SearchEngine:
     async def recent(self, profile: Profile, limit: int = 500) -> list[Group]:
         await self.refresh_recent()
         rows = self.db.fetchall(
-            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
-            "ORDER BY first_seen DESC LIMIT ?",
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id, size_ref, superseded "
+            "FROM releases WHERE superseded = 0 ORDER BY first_seen DESC LIMIT ?",
             (limit,),
         )
         items = [i for i in map(self._stored, rows) if self.admits(profile, i)]

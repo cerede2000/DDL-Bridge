@@ -10,7 +10,12 @@ from ddl_bridge.sdk.contracts import (
     ResolutionState,
     SearchQuery,
 )
-from ddl_bridge.sdk.identity import contradiction, edition_key, release_identity
+from ddl_bridge.sdk.identity import (
+    contradiction,
+    edition_key,
+    release_identity,
+    substituted,
+)
 from ddl_bridge.sdk.manifest import SDK_VERSION, ProviderManifest
 from ddl_bridge.sdk.provider import HealthStatus, Provider, ProviderContext, ProviderError
 
@@ -32,4 +37,5 @@ __all__ = [
     "contradiction",
     "edition_key",
     "release_identity",
+    "substituted",
 ]

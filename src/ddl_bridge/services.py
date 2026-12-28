@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from collections import Counter
@@ -17,7 +19,7 @@ from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile, load_profiles
 from ddl_bridge.providers.registry import ProviderRegistry
 from ddl_bridge.resolve.hosts import host_key
-from ddl_bridge.resolve.pipeline import Qualification, Resolver
+from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
 from ddl_bridge.resolve.renderer import FlareSolverrRenderer
 from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.search.engine import SearchEngine, Stored, group_releases
@@ -40,6 +42,18 @@ def one_package_per_hoster(result: Qualification) -> list[str]:
         used |= hosts
         links += urls
     return list(dict.fromkeys(links))
+
+
+def _resolution_settings(settings: Settings) -> str:
+    """Réglages globaux qui peuvent changer un verdict de résolution."""
+    renderer = (
+        settings.flaresolverr_enabled,
+        settings.flaresolverr_url,
+        settings.flaresolverr_allowed_hosts,
+    )
+    mediaflow = (settings.mediaflow_url, settings.mediaflow_api_password)
+    raw = json.dumps([settings.rdt_supported_hosters, renderer, mediaflow])
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 class Services:
@@ -82,6 +96,8 @@ class Services:
             settings.rdt_supported_hosters,
             self.renderer,
             ttl=settings.cache_ttl_positive,
+            settings_key=_resolution_settings(settings),
+            titles=self.known_titles,
         )
         self.metadata = MetadataResolver(
             self.db,
@@ -124,6 +140,14 @@ class Services:
         self._tasks: list[asyncio.Task] = []
         self.started_at = time.time()
 
+    async def known_titles(self, item: Stored) -> tuple[str, ...]:
+        """Titres original et traduits de l'œuvre, si son identifiant est connu."""
+        release = item.release
+        if not (release.imdb_id or release.tmdb_id):
+            return ()
+        media = await self.metadata.resolve(release.type, release.imdb_id, release.tmdb_id)
+        return media.all_titles()
+
     @property
     def arr_profile(self) -> Profile:
         return self.profiles.get("arr") or self.profiles["default"]
@@ -161,12 +185,20 @@ class Services:
         item = self.engine.load(release_id)
         if item is None:
             return [], "release_inconnue"
-        profile = self.profiles.get(profile_id) or self.profiles["default"]
+        # Jamais de repli : d'autres filtres que ceux choisis ne s'appliquent pas.
+        profile = self.profiles.get(profile_id)
+        if profile is None:
+            return [], "profil_supprime"
+        if item.superseded:
+            return [], SUBSTITUTED
         if not self.engine.admits(profile, item):
             return [], "hors_profil"
         result = await self.resolver.qualify(
             self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
         )
+        current = self.engine.load(release_id)
+        if current is None or current.superseded:  # constaté pendant la vérification
+            return [], SUBSTITUTED
         links = one_package_per_hoster(result)
         if links:
             return links, ""

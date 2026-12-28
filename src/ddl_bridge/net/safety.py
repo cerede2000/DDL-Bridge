@@ -113,6 +113,18 @@ class HostPolicy:
                 raise BlockedDestination("adresse réseau interdite")
         return addresses
 
+    async def check_destination(self, url: str, timeout: float = 5.0) -> None:
+        """Contrôle complet d'une URL à rendre sans la télécharger : adresse
+        actuelle du nom comprise.
+        """
+        host = self.check_url(url)
+        port = origin(url)[2] or 443
+        try:
+            addresses = await asyncio.wait_for(resolve_host(host, port), timeout)
+        except (OSError, TimeoutError) as exc:
+            raise BlockedDestination("résolution DNS impossible") from exc
+        self.check_ips(host, addresses)
+
 
 async def resolve_host(host: str, port: int) -> list[str]:
     loop = asyncio.get_running_loop()

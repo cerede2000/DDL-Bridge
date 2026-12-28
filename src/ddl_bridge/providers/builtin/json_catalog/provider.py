@@ -18,6 +18,7 @@ from ddl_bridge.sdk import (
     Release,
     SearchQuery,
     edition_key,
+    substituted,
 )
 
 MAX_CATALOG_BYTES = 10 * 1024 * 1024
@@ -70,6 +71,7 @@ class JsonCatalogProvider(Provider):
                     str(entry["name"]),
                     title=entry.get("title"),
                     type=entry.get("type"),
+                    aliases=tuple(entry.get("aliases") or ()),
                     year=entry.get("year"),
                     imdb_id=entry.get("imdb_id"),
                     tmdb_id=entry.get("tmdb_id"),
@@ -132,6 +134,14 @@ class JsonCatalogProvider(Provider):
         )
         return ordered[:limit]
 
-    async def get_links(self, release: Release) -> list[Candidate]:
+    async def details(self, release: Release) -> Release:
+        """L'entrée telle que le catalogue la décrit maintenant."""
         await self._load()
+        wanted = (release.ref, edition_key(release))
+        return next((r for r in self._releases if (r.ref, edition_key(r)) == wanted), release)
+
+    async def get_links(self, release: Release) -> list[Candidate]:
+        current = await self.details(release)
+        if substituted(release.size, current.size):
+            return []  # même référence, autre fichier : une nouvelle recherche est due
         return list(self._links.get((release.ref, edition_key(release)), []))

@@ -88,9 +88,7 @@ async def test_changed_headers_are_checked_again(bridge_factory, tmp_path, media
         {"flaresolverr_enabled": True, "flaresolverr_allowed_hosts": ("example.org",)},
     ],
 )
-async def test_resolution_settings_change_is_checked_again(
-    bridge_factory, tmp_path, media, change
-):
+async def test_resolution_settings_change_is_checked_again(bridge_factory, tmp_path, media, change):
     entry = film([playable(f"{media}/media/film.mp4")])
     first = await bridge_factory([catalog_provider(tmp_path, [entry])])
     assert await usable(first)
