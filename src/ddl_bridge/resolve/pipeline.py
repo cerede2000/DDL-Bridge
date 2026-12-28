@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.db.database import Database
 from ddl_bridge.net.http import (
@@ -21,12 +23,13 @@ from ddl_bridge.net.http import (
     TooManyRedirects,
 )
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
+from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
 from ddl_bridge.resolve.renderer import BrowserRenderer
-from ddl_bridge.sdk import Candidate, Release, Resolution
+from ddl_bridge.sdk import Candidate, Release, Resolution, contradiction, substituted
 from ddl_bridge.sdk import ResolutionState as State
-from ddl_bridge.search.engine import Stored
+from ddl_bridge.search.engine import Stored, supersede
 
 log = logging.getLogger("ddl_bridge.resolve")
 PROBE_BYTES = 1024
@@ -34,6 +37,12 @@ PAGE_BYTES = 128 * 1024
 MAX_HOPS = 5
 MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
+FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
+PAUSE_SECONDS = 30
+RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
+SUBSTITUTED = "fichier_substitue"
+# Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
+DECLARED_TOLERANCE = 0.12
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
 
 
@@ -49,6 +58,38 @@ def part_number(candidate: Candidate) -> int | None:
         if match := _PART_RE.search(name):
             return int(match.group(1))
     return None
+
+
+def _episode_marker(candidate: Candidate) -> str:
+    parsed = parse_release(_file_name(candidate))
+    return f"{parsed.season}:{parsed.episodes}"
+
+
+def _link_slot(candidate: Candidate) -> str:
+    """Ce qu'un lien remplace d'une réponse à l'autre : même hébergeur, même
+    conditionnement, même épisode, même partie."""
+    host = urlsplit(candidate.url).hostname
+    marker, part = _episode_marker(candidate), part_number(candidate)
+    return f"lien:{host}|{candidate.package}|{marker}|{part}"
+
+
+def _probe_slot(candidate: Candidate) -> str:
+    """Le fichier qu'une sonde mesure, quelle que soit son adresse du moment."""
+    marker, part = _episode_marker(candidate), part_number(candidate)
+    return f"sonde:{candidate.package}|{marker}|{part}|{candidate.filename or ''}"
+
+
+def _repeated(slots: list[str]) -> set[str]:
+    return {slot for slot, count in Counter(slots).items() if count > 1}
+
+
+def _one_episode(release: Release) -> bool:
+    """La taille annoncée est celle d'un seul fichier, pas d'un ensemble."""
+    return release.type == "movie" or len(release.episodes) == 1
+
+
+def _expired(expires_at: float | None) -> bool:
+    return expires_at is not None and expires_at - EXPIRY_MARGIN <= time.time()
 
 
 def _magic_is_video(body: bytes) -> bool:
@@ -87,6 +128,11 @@ class Package:
 class Qualification:
     packages: list[Package] = field(default_factory=list)  # conditionnements utilisables
     excluded: Counter = field(default_factory=Counter)  # état → nombre de candidats
+    work: set[str] = field(default_factory=set)  # ce qui a dû être vérifié à nouveau
+
+    @property
+    def fresh(self) -> bool:
+        return bool(self.work)
 
     @property
     def usable(self) -> bool:
@@ -128,6 +174,8 @@ class Resolver:
         renderer: BrowserRenderer | None = None,
         *,
         ttl: int = 900,
+        settings_key: str = "",
+        titles: Callable[[Stored], Awaitable[tuple[str, ...]]] | None = None,
     ) -> None:
         self.db = db
         self.registry = registry
@@ -135,8 +183,11 @@ class Resolver:
         self.hosters = hosters
         self.renderer = renderer
         self.ttl = ttl
+        self.settings_key = settings_key  # réglages globaux qui changent un verdict
+        self.titles = titles  # titres connus d'une œuvre, demandés au besoin
         self._probes: dict[str, SafeHttp] = {}
         self._links: dict[str, tuple[float, list[Candidate]]] = {}
+        self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self.stats: dict[str, Counter] = {}
 
     async def close(self) -> None:
@@ -154,33 +205,166 @@ class Resolver:
             )
         return client
 
-    async def candidates(self, item: Stored, *, fresh: bool = False) -> list[Candidate]:
+    async def candidates(
+        self, item: Stored, *, fresh: bool = False, work: set[str] | None = None
+    ) -> list[Candidate]:
         instance = self.registry.get(item.release.provider)
-        if instance is None:
+        if instance is None or item.superseded:
             return []
         cached = self._links.get(item.id)
         if cached and not fresh and cached[0] > time.monotonic():
             return cached[1]
+        failures, resume_at = self._failures.get(instance.id, (0, 0.0))
+        if not fresh and resume_at > time.monotonic():
+            return []  # source en panne : ne rien dépenser pour elle
+        if work is not None:
+            work.add(item.id)
         try:
+            current = await asyncio.wait_for(
+                instance.provider.details(item.release), instance.timeout
+            )
             links = await asyncio.wait_for(
                 instance.provider.get_links(item.release), instance.timeout
             )
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
+            pause = PAUSE_SECONDS if failures + 1 >= FAILURES_BEFORE_PAUSE else 0
+            self._failures[instance.id] = (failures + 1, time.monotonic() + pause)
             return []
+        self._failures.pop(instance.id, None)
+        links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
-        self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
+        if not item.superseded:  # une liste vide aussi remplace l'ancienne
+            self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
         return links
+
+    def _retire(self, item: Stored) -> None:
+        item.superseded = True
+        self._links.pop(item.id, None)
+        supersede(self.db, item.id)
+
+    def _never_compare(self, item: Stored, slots: set[str]) -> None:
+        """Deux fichiers au même emplacement : leurs tailles ne prouvent rien, ni
+        maintenant ni quand l'un d'eux disparaîtra."""
+        for slot in slots:
+            self.db.execute(
+                "INSERT OR REPLACE INTO observed (release_id, slot, size) VALUES (?, ?, 0)",
+                (item.id, slot),
+            )
+
+    def _changed_size(self, item: Stored, slot: str, size: int | None) -> bool:
+        """Compare à la taille constatée la première fois au même endroit."""
+        if not size:
+            return False
+        row = self.db.fetchone(
+            "SELECT size FROM observed WHERE release_id = ? AND slot = ?", (item.id, slot)
+        )
+        if row:
+            return substituted(row["size"], size)
+        self.db.execute(
+            "INSERT OR IGNORE INTO observed (release_id, slot, size) VALUES (?, ?, ?)",
+            (item.id, slot, size),
+        )
+        return False
+
+    def _unchanged(self, item: Stored, current: Release, links: list[Candidate]) -> list[Candidate]:
+        """Les liens qui mènent encore au fichier de cette release ; aucun si la
+        source l'a remplacé, et la release est alors retirée.
+
+        L'URL n'entre pas en compte : un lien temporaire se renouvelle, un miroir
+        se remplace. Seule une taille nettement différente fait écarter. Ce qui ne
+        peut pas être apparié sans doute d'une réponse à l'autre n'est pas comparé.
+        """
+        if substituted(item.size_ref, current.size):
+            self._retire(item)
+            return []
+        for slot_of in (_link_slot, _probe_slot):
+            self._never_compare(item, _repeated([slot_of(c) for c in links]))
+        kept: list[Candidate] = []
+        dropped = False
+        for _name, package in split_packages(links):
+            changed = False
+            for link in package:
+                if self._changed_size(item, _link_slot(link), link.size):
+                    changed = True
+            sizes = [link.size for link in package]
+            if _one_episode(item.release) and all(sizes) and is_complete(package):
+                total = sum(sizes)  # type: ignore[arg-type]
+                changed |= substituted(item.size_ref, total, DECLARED_TOLERANCE)
+            if changed:
+                dropped = True
+            else:
+                kept += package
+        # Un pack dont un fichier change n'est plus le même pack.
+        if dropped and (not kept or not _one_episode(item.release)):
+            self._retire(item)
+            return []
+        return kept
 
     @staticmethod
     def _key(candidate: Candidate) -> str:
         return hashlib.sha256(candidate.url.encode()).hexdigest()[:32]
 
+    def _cache_key(self, instance: Instance, candidate: Candidate) -> str:
+        """Tout ce dont dépend un verdict : lien, en-têtes, fournisseur et sa
+        politique réseau, réglages de résolution. Rien n'en est lisible en base.
+        """
+        raw = json.dumps(
+            [
+                RESOLUTION_FORMAT,
+                instance.fingerprint,
+                self.settings_key,
+                candidate.url,
+                sorted(candidate.headers.items()),
+                candidate.filename,
+                candidate.size,
+                candidate.needs_render,
+                candidate.expires_at,
+            ]
+        )
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    async def _other_edition(self, item: Stored, name: str) -> Resolution | None:
+        local = (item.media_title,) if item.media_title else ()
+        found = contradiction(item.release, unquote(name), local)
+        if found == "titre" and self.titles is not None:
+            # Titre traduit ou original : les autres titres ne sont demandés qu'ici.
+            found = contradiction(item.release, unquote(name), (*local, *await self.titles(item)))
+        if not found:
+            return None
+        return Resolution(state=State.ERROR, detail=f"edition_divergente_{found}")
+
+    async def _still_allowed(self, instance: Instance, result: Resolution) -> bool:
+        """Un résultat en cache repasse les contrôles de destination."""
+        if not result.url:
+            return True
+        policy = self._probe_client(instance).policy
+        try:
+            if result.state == State.HOSTER_LINK:
+                policy.check_url(result.url)
+                return is_hoster(result.url, self.hosters)
+            await policy.check_destination(result.url)
+        except BlockedDestination:
+            return False
+        return True
+
     async def resolve(
-        self, item: Stored, candidate: Candidate, *, fresh: bool = False
+        self,
+        item: Stored,
+        candidate: Candidate,
+        *,
+        fresh: bool = False,
+        work: set[str] | None = None,
     ) -> Resolution:
-        key = self._key(candidate)
+        if item.superseded:
+            return Resolution(state=State.ERROR, detail=SUBSTITUTED)
+        if refused := await self._other_edition(item, _file_name(candidate)):
+            return refused
+        instance = self.registry.get(item.release.provider)
+        if instance is None:
+            return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
+        key = self._cache_key(instance, candidate)
         if not fresh:
             row = self.db.fetchone(
                 "SELECT payload FROM resolutions WHERE release_id = ? AND link_key = ? "
@@ -188,10 +372,18 @@ class Resolver:
                 (item.id, key, time.time()),
             )
             if row:
-                return Resolution.model_validate_json(row["payload"])
-        instance = self.registry.get(item.release.provider)
-        if instance is None:
-            return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
+                cached = Resolution.model_validate_json(row["payload"])
+                stale = cached.state != State.EXPIRED and (
+                    _expired(candidate.expires_at) or _expired(cached.expires_at)
+                )
+                if not stale and await self._still_allowed(instance, cached):
+                    return cached
+                self.db.execute(
+                    "DELETE FROM resolutions WHERE release_id = ? AND link_key = ?",
+                    (item.id, key),
+                )
+        if work is not None:
+            work.add(key)
         try:
             result = await asyncio.wait_for(
                 self._resolve(instance, item.release, candidate), instance.timeout * 2
@@ -209,6 +401,17 @@ class Resolver:
         except Exception as exc:
             log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
             result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        if result.url:  # la destination peut révéler un autre fichier
+            path = urlsplit(result.url).path.rsplit("/", 1)[-1]
+            result = await self._other_edition(item, path) or result
+        if result.url and candidate.expires_at:  # le lien borne tout verdict sur lui
+            expiry = min(candidate.expires_at, result.expires_at or candidate.expires_at)
+            result = result.model_copy(update={"expires_at": expiry})
+        if result.state == State.PLAYABLE_HTTP and self._changed_size(
+            item, _probe_slot(candidate), result.size
+        ):
+            self._retire(item)
+            return Resolution(state=State.ERROR, detail=SUBSTITUTED)
         self.stats.setdefault(instance.id, Counter())[result.state.value] += 1
         ttl = self.ttl
         if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS, State.HOSTER_LINK):
@@ -226,7 +429,7 @@ class Resolver:
     async def _resolve(
         self, instance: Instance, release: Release, candidate: Candidate
     ) -> Resolution:
-        if candidate.expires_at and candidate.expires_at - EXPIRY_MARGIN <= time.time():
+        if _expired(candidate.expires_at):
             return Resolution(state=State.EXPIRED, detail="url_temporaire_expiree")
         unwrapped = await instance.provider.resolve(release, candidate)
         if isinstance(unwrapped, Resolution):
@@ -348,29 +551,45 @@ class Resolver:
         """
         result = Qualification()
         for member in members:
-            links = await self.candidates(member, fresh=fresh)
-            refreshed = False
-            for name, candidates in split_packages(links)[:MAX_PACKAGES]:
-                if not is_complete(candidates):
-                    result.excluded["incomplet"] += len(candidates)
-                    continue
-                resolutions: list[Resolution] = []
-                complete = True
-                for candidate in candidates:
-                    resolution = await self.resolve(member, candidate, fresh=fresh)
-                    if resolution.state == State.EXPIRED and not refreshed:
-                        refreshed = True  # une seule nouvelle tentative auprès de la source
-                        renewed = await self.candidates(member, fresh=True)
-                        for other in dict(split_packages(renewed)).get(name, []):
-                            if (other.part, other.filename) == (candidate.part, candidate.filename):
-                                candidate = other
-                                resolution = await self.resolve(member, other, fresh=True)
-                                break
-                    if resolution.state not in states:
-                        result.excluded[resolution.state.value] += 1
-                        complete = False
-                        break
-                    resolutions.append(resolution)
-                if complete and resolutions:
-                    result.packages.append(Package(member, name, candidates, resolutions))
+            try:
+                await self._qualify_member(member, states, fresh, result)
+            except Exception as exc:  # une source défaillante n'emporte pas les autres
+                log.warning("release %s écartée (%s)", member.id[:8], type(exc).__name__)
+                result.excluded["erreur"] += 1
+        # Retirée pendant la vérification : plus rien d'elle n'est utilisable.
+        result.packages = [p for p in result.packages if not p.member.superseded]
         return result
+
+    async def _qualify_member(
+        self, member: Stored, states: frozenset[State], fresh: bool, result: Qualification
+    ) -> None:
+        links = await self.candidates(member, fresh=fresh, work=result.work)
+        refreshed = False
+        for name, candidates in split_packages(links)[:MAX_PACKAGES]:
+            if not is_complete(candidates):
+                result.excluded["incomplet"] += len(candidates)
+                continue
+            resolutions: list[Resolution] = []
+            complete = True
+            for candidate in candidates:
+                attempt: set[str] = set()
+                resolution = await self.resolve(member, candidate, fresh=fresh, work=attempt)
+                result.work |= attempt
+                # Un verdict « expiré » déjà en cache ne rappelle pas la source.
+                if resolution.state == State.EXPIRED and attempt and not refreshed:
+                    refreshed = True  # une seule nouvelle tentative auprès de la source
+                    renewed = await self.candidates(member, fresh=True, work=result.work)
+                    for other in dict(split_packages(renewed)).get(name, []):
+                        if (other.part, other.filename) == (candidate.part, candidate.filename):
+                            candidate = other
+                            resolution = await self.resolve(
+                                member, other, fresh=True, work=result.work
+                            )
+                            break
+                if resolution.state not in states:
+                    result.excluded[resolution.state.value] += 1
+                    complete = False
+                    break
+                resolutions.append(resolution)
+            if complete and resolutions:
+                result.packages.append(Package(member, name, candidates, resolutions))

@@ -58,4 +58,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src
 scripts/smoke.sh   # construit l'image et fait un essai de bout en bout
 ```
 
-Code tiers : [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## Licence
+
+Tous droits réservés : voir [LICENSE](LICENSE). Aucune licence de réutilisation
+n'est accordée pour l'instant. Les composants tiers gardent les leurs :
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

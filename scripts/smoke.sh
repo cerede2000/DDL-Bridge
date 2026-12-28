@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Essai de bout en bout de l'image avec le catalogue de démonstration.
-#   scripts/smoke.sh            (construit si besoin, puis nettoie)
+#   scripts/smoke.sh            (construit les sources présentes, puis nettoie)
+#   DDL_BRIDGE_IMAGE=… scripts/smoke.sh   (essaie une image déjà construite)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,10 +10,23 @@ export CONFIG_PATH="${CONFIG_PATH:-./config}"
 compose=(docker compose -p ddl-bridge-smoke -f compose.yaml -f compose.test.yaml)
 trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1' EXIT
 
+# Sans image imposée, on construit : sinon Compose tirerait l'image publiée et
+# l'essai porterait sur elle au lieu des sources.
+if [ -z "${DDL_BRIDGE_IMAGE:-}" ]; then
+  export DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke
+  REVISION="$(git rev-parse HEAD)"
+  export REVISION
+  "${compose[@]}" build ddl-bridge
+  label="$(docker image inspect "$DDL_BRIDGE_IMAGE" \
+    --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+  [ "$label" = "$REVISION" ]
+fi
+
 "${compose[@]}" up -d --wait --wait-timeout 90
 base="http://127.0.0.1:${BRIDGE_HOST_PORT}"
 get() { curl --noproxy '*' -fsS "$@"; }
 
+"${compose[@]}" exec -T ddl-bridge test -s /app/LICENSE -a -s /app/THIRD_PARTY_NOTICES.md
 get "$base/healthz" | grep -q '"ok"'
 get "$base/readyz" | grep -q ready
 keys="$("${compose[@]}" exec -T ddl-bridge ddl-bridge keys)"

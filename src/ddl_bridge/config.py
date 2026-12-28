@@ -59,7 +59,8 @@ class Settings(BaseModel):
     cache_ttl_partial: int = 60
     rss_refresh_seconds: int = 900
     nzb_link_ttl_seconds: int = 14 * 86400
-    max_qualify: int = 40
+    max_qualify: int = 40  # vérifications nouvelles par page, en plus de sa taille
+    qualify_budget_seconds: float = Field(20.0, gt=0, le=80)
     domain_concurrency: int = 2
 
     tmdb_api_key: str = ""

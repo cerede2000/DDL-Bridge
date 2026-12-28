@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -112,22 +115,48 @@ def caps(services: Services) -> Response:
     return _xml(root)
 
 
-def _number(value: str | None, prefix: str) -> int | None:
-    if not value:
+def _digits(value: str | None, pattern: str) -> int | None:
+    """None si absent ; ValueError (« Incorrect parameter ») si mal formé."""
+    text = (value or "").strip()
+    if not text:
         return None
-    match = re.fullmatch(rf"{prefix}?(\d{{1,4}})", value.strip(), re.IGNORECASE)
+    match = re.fullmatch(pattern, text)
     if not match:
-        raise ValueError(value)
+        raise ValueError("paramètre numérique invalide")
     return int(match.group(1))
+
+
+def _imdb_id(value: str | None) -> str | None:
+    if not (value or "").strip():
+        return None
+    identifier = normalize_imdb(value)
+    if identifier is None:
+        raise ValueError("identifiant IMDb invalide")
+    return identifier
+
+
+def _tmdb_id(value: str | None) -> int | None:
+    identifier = _digits(value, r"([0-9]{1,9})")
+    if identifier == 0:
+        raise ValueError("identifiant TMDB invalide")
+    return identifier
+
+
+def _season(value: str | None) -> int | None:
+    return _digits(value, r"[Ss]?([0-9]{1,4})")
+
+
+def _episode(value: str | None) -> int | None:
+    return _digits(value, r"[Ee]?([0-9]{1,4})")
 
 
 async def build_query(services: Services, mode: str, params) -> SearchQuery | None:
     """None : flux des nouveautés (aucun critère)."""
     text = (params.get("q") or "").strip()[:200] or None
-    imdb = normalize_imdb(params.get("imdbid"))
-    tmdb = _number(params.get("tmdbid"), "")
-    season = _number(params.get("season"), "s")
-    episode = _number(params.get("ep"), "e")
+    imdb = _imdb_id(params.get("imdbid"))
+    tmdb = _tmdb_id(params.get("tmdbid"))
+    season = _season(params.get("season"))
+    episode = _episode(params.get("ep"))
     if not (text or imdb or tmdb or season is not None):
         return None
     media_type = {"movie": MediaType.MOVIE, "tvsearch": MediaType.SERIES}.get(mode)
@@ -170,24 +199,77 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 
 async def usable_groups(
-    services: Services, groups: list[Group], needed: int
+    services: Services, groups: list[Group], offset: int, limit: int, pages: str
 ) -> tuple[list[Group], int]:
-    """Versions remettables à RDT, dans l'ordre, avec une résolution bornée."""
+    """La page demandée, faite de versions remettables à RDT, et le total annoncé.
+
+    Seules les vérifications nouvelles (appel à la source ou sonde) entament le
+    budget : les verdicts en cache sont gratuits. Une page arrêtée par le budget
+    ou le délai est plus courte ; la suivante reprend à la version où elle s'est
+    arrêtée, pour n'en sauter aucune.
+    """
+    start = _resume_at(services, groups, pages, offset)
+    skip = offset if start is None else 0
+    needed = skip + limit
+    budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
+    deadline = time.monotonic() + services.settings.qualify_budget_seconds
     usable: list[Group] = []
-    examined = 0
-    for group in groups:
-        if len(usable) >= needed or examined >= services.settings.max_qualify:
+    position = start or 0
+    spent = 0
+    while position < len(groups) and len(usable) < needed and spent < budget:
+        remaining_time = deadline - time.monotonic()
+        if remaining_time <= 0:
             break
-        examined += 1
-        result = await services.resolver.qualify(
-            group.members, frozenset({ResolutionState.HOSTER_LINK})
-        )
+        group = groups[position]
+        try:
+            result = await asyncio.wait_for(
+                services.resolver.qualify(group.members, frozenset({ResolutionState.HOSTER_LINK})),
+                remaining_time,
+            )
+        except TimeoutError:
+            break
+        position += 1
+        spent += result.fresh
         if result.usable:
             usable.append(group)
         else:
             services.excluded.update(result.excluded)
-    remaining = len(groups) - examined
-    return usable, len(usable) + (remaining if examined < services.settings.max_qualify else 0)
+    page = usable[skip : skip + limit]
+    remaining = len(groups) - position
+    total = (offset - skip) + len(usable) + remaining
+    if remaining and len(page) < limit:
+        total = offset + limit + remaining  # page partielle : la suite existe
+    if position:
+        for next_offset in {offset + limit, offset + len(page)} - {offset}:
+            services.db.execute(
+                "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
+                (
+                    f"page:{pages}:{next_offset}",
+                    groups[position - 1].primary.id,
+                    time.time() + services.settings.cache_ttl_positive,
+                ),
+            )
+    return page, total
+
+
+def _resume_at(services: Services, groups: list[Group], pages: str, offset: int) -> int | None:
+    """Position suivant la dernière version examinée pour la page précédente."""
+    if not offset:
+        return None
+    row = services.db.fetchone(
+        "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
+        (f"page:{pages}:{offset}", time.time()),
+    )
+    if not row:
+        return None
+    return next((i + 1 for i, g in enumerate(groups) if g.primary.id == row["value"]), None)
+
+
+def _pages_key(services: Services, mode: str, params, limit: int) -> str:
+    """Une même recherche, sous les mêmes filtres, partage ses reprises de page."""
+    criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
+    raw = json.dumps([services.engine.fingerprint(services.arr_profile), mode, limit, *criteria])
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
@@ -248,7 +330,8 @@ async def search(services: Services, mode: str, params) -> Response:
     else:
         groups = (await services.engine.search(profile, query)).groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    usable, total = await usable_groups(services, groups, offset + limit)
+    pages = _pages_key(services, mode, params, limit)
+    page, total = await usable_groups(services, groups, offset, limit, pages)
 
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
@@ -256,7 +339,7 @@ async def search(services: Services, mode: str, params) -> Response:
     ET.SubElement(channel, "description").text = "Index DDL local"
     ET.SubElement(channel, "link").text = services.settings.internal_url
     ET.SubElement(channel, f"{{{NEWZNAB_NS}}}response", offset=str(offset), total=str(total))
-    for group in usable[offset : offset + limit]:
+    for group in page:
         _item(services, channel, group.primary)
     return _xml(rss, "application/rss+xml")
 
@@ -308,7 +391,8 @@ async def nzb(release_id: str, request: Request) -> Response:
     if expires < time.time():
         return error(300, "Link expired", 410)
     stored = services.engine.load(release_id)
-    if stored is None or services.registry.get(stored.release.provider) is None:
+    wanted = services.profiles.get(profile)  # profil supprimé : lien mort
+    if stored is None or wanted is None or not services.engine.admits(wanted, stored):
         return error(300, "No such item", 404)
     headers = {"Content-Disposition": f'attachment; filename="{_safe(arr_title(stored))}.nzb"'}
     if request.method == "HEAD":  # un aperçu ne provoque jamais de remise
@@ -316,11 +400,13 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not services.settings.grab_supported:
         return error(900, "Automated grab unavailable: RDT debrid provider has no DDL support", 503)
     result = await services.resolver.qualify(
-        services.siblings(stored, services.profiles.get(profile) or services.arr_profile),
+        services.siblings(stored, wanted),
         frozenset({ResolutionState.HOSTER_LINK}),
     )
     if not result.usable:
         services.excluded.update(result.excluded)
+        return error(300, "Release currently unavailable", 410)
+    if services.refusal(release_id, profile):  # retirée pendant la vérification
         return error(300, "Release currently unavailable", 410)
     post = services.delivery.post_url(profile, release_id, services.settings.release_base)
     services.delivery.expect(post, profile, release_id, arr_title(stored))

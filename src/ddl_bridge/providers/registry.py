@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import logging
 import re
@@ -53,6 +54,7 @@ class Instance:
     policy: HostPolicy
     timeout: float
     allow_render: bool = False
+    fingerprint: str = ""  # configuration et version, pour le cache de recherche
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
@@ -75,6 +77,15 @@ def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Prov
     if not (isinstance(cls, type) and issubclass(cls, Provider)):
         raise ValueError("la classe n'hérite pas de Provider")
     return cls
+
+
+def _secrets_digest(conf: InstanceConfig) -> str:
+    """Empreinte des fichiers de secrets désignés : les changer change les droits."""
+    digests = []
+    for key, value in sorted(conf.config.items()):
+        if key.endswith("_file") and value and Path(str(value)).is_file():
+            digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+    return "".join(digests)
 
 
 class ProviderRegistry:
@@ -136,8 +147,19 @@ class ProviderRegistry:
         context = ProviderContext(
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )
+        fingerprint = hashlib.sha256(
+            f"{conf.model_dump_json()}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
+        ).hexdigest()
         return Instance(
-            conf.id, conf.type, manifest, cls(context), http, policy, timeout, conf.allow_render
+            conf.id,
+            conf.type,
+            manifest,
+            cls(context),
+            http,
+            policy,
+            timeout,
+            conf.allow_render,
+            fingerprint,
         )
 
     async def start(self) -> None:

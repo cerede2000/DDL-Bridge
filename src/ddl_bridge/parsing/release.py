@@ -30,11 +30,13 @@ _LANGUAGE_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 FRENCH_AUDIO_TAGS = frozenset({"TRUEFRENCH", "VFF", "VFQ", "VFI", "VF", "FRENCH"})
 
+# Une définition chiffrée prime : « 1080p.UHD.BluRay » est un 1080p tiré d'un UHD.
 _RESOLUTIONS: tuple[tuple[str, str], ...] = (
-    ("2160p", r"2160[pi]?|4k|uhd|ultra[\s._-]?hd(?:light)?"),
+    ("2160p", r"2160[pi]?"),
     ("1080p", r"1080[pi]?|fhd"),
     ("720p", r"720[pi]?"),
     ("480p", r"480[pi]?"),
+    ("2160p", r"4k|uhd|ultra[\s._-]?hd(?:light)?"),
 )
 
 _SOURCES: tuple[tuple[str, str], ...] = (
@@ -203,6 +205,9 @@ def parse_release(name: str) -> ParsedRelease:
             key == "source" and text[start : start + 4].lower() == "web "
         ):
             cut.append(start)
+
+    # Le titre s'arrête au premier marqueur, « UHD » compris.
+    cut += [match.start() for _, regex in _RES_RE if (match := regex.search(text))]
 
     year = None
     years = list(_YEAR_RE.finditer(text))

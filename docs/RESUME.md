@@ -15,6 +15,8 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Publier l'image de test (`git push origin main:publish/test`, workflow
-`publish.yml`), puis traiter les retours d'essai. Publication du code :
-https://github.com/cerede2000/DDL-Bridge (branche `main`).
+Les audits de ca8ce07, 00f212e et bd8ec77 sont traités (rapports `AUDIT-*.md`).
+Le 2026-12-28, l'utilisateur a autorisé la fusion de la PR 1 et la publication
+de l'image corrigée (`:test` et `:sha-<commit>`). Attendre le retour de sa
+recette (`recette/`). Toute nouvelle publication ou tout changement de ses
+services demande de nouveau son accord.

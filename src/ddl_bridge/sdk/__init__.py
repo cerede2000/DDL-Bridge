@@ -9,6 +9,13 @@ from ddl_bridge.sdk.contracts import (
     Resolution,
     ResolutionState,
     SearchQuery,
+    valid_candidates,
+)
+from ddl_bridge.sdk.identity import (
+    contradiction,
+    edition_key,
+    release_identity,
+    substituted,
 )
 from ddl_bridge.sdk.manifest import SDK_VERSION, ProviderManifest
 from ddl_bridge.sdk.provider import HealthStatus, Provider, ProviderContext, ProviderError
@@ -28,4 +35,9 @@ __all__ = [
     "Resolution",
     "ResolutionState",
     "SearchQuery",
+    "contradiction",
+    "edition_key",
+    "release_identity",
+    "substituted",
+    "valid_candidates",
 ]

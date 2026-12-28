@@ -13,7 +13,10 @@ services:
   ddl-bridge:
     <<: *hardening
     image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
-    build: .
+    build:
+      context: .
+      args:
+        REVISION: ${REVISION:-inconnue}
     mem_limit: 512m
     env_file:
       - path: .env

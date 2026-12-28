@@ -16,27 +16,11 @@ from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.sdk import Release, SearchQuery
+from ddl_bridge.sdk import Release, SearchQuery, release_identity, substituted
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
-
-
-def release_identity(release: Release) -> str:
-    """Deux épisodes ou deux qualités d'une même page ont des identités distinctes."""
-    parts = (
-        release.provider,
-        release.ref,
-        release.season,
-        ",".join(map(str, release.episodes)),
-        release.resolution,
-        release.source,
-        release.video_codec,
-        release.hdr,
-        ",".join(sorted(release.languages)),
-    )
-    raw = "\x1f".join("" if p is None else str(p) for p in parts)
-    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+CACHE_FORMAT = 2  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass
@@ -45,6 +29,8 @@ class Stored:
     release: Release
     media_title: str | None
     first_seen: float
+    size_ref: int | None = None  # taille vue en premier : elle fait foi
+    superseded: bool = False  # la source a changé de fichier depuis
 
     @property
     def published(self) -> float:
@@ -86,7 +72,11 @@ class SearchResult:
 
 
 def _same_work(a: Release, b: Release) -> bool:
-    """Faux si l'année ou un identifiant connus des deux côtés diffèrent."""
+    """Faux si l'année, un identifiant ou la taille connus des deux côtés
+    diffèrent : ce ne sont alors pas des miroirs d'un même fichier.
+    """
+    if substituted(a.size, b.size):
+        return False
     pairs = ((a.year, b.year), (a.imdb_id, b.imdb_id), (a.tmdb_id, b.tmdb_id))
     return all(x is None or y is None or x == y for x, y in pairs)
 
@@ -102,7 +92,9 @@ def group_releases(releases: list[Stored]) -> list[Group]:
             r.resolution,
             r.source,
             r.video_codec,
+            r.audio_codec,
             r.hdr,
+            (r.group or "").lower(),
             tuple(sorted(r.languages)),
             normalize_title(r.name),
         )
@@ -116,6 +108,36 @@ def group_releases(releases: list[Stored]) -> list[Group]:
     return [group for bucket in groups.values() for group in bucket]
 
 
+def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
+    """Écarte les identités sous lesquelles un fournisseur annonce deux choses :
+    rien ne dirait à laquelle appartiennent les liens demandés ensuite.
+    """
+    seen: dict[str, str] = {}
+    works: dict[tuple[str, str], object] = {}
+    refused: set[str] = set()
+    for release in releases:
+        identity = release_identity(release)
+        content = release.model_dump_json(exclude={"imdb_id", "tmdb_id", "published_at"})
+        if seen.setdefault(identity, content) != content:
+            refused.add(identity)
+        for name, value in (("imdb", release.imdb_id), ("tmdb", release.tmdb_id)):
+            if value and works.setdefault((identity, name), value) != value:
+                refused.add(identity)
+    kept = [r for r in releases if release_identity(r) not in refused]
+    return kept, len(releases) - len(kept)
+
+
+def supersede(db: Database, release_id: str) -> None:
+    """La source a changé de fichier : cette release ne désigne plus rien.
+
+    Les recherches en cache sont oubliées pour que la suivante interroge la source.
+    """
+    db.execute("UPDATE releases SET superseded = 1 WHERE id = ?", (release_id,))
+    db.execute("DELETE FROM observed WHERE release_id = ?", (release_id,))
+    db.execute("DELETE FROM search_cache WHERE release_ids LIKE ?", (f'%"{release_id}"%',))
+    log.warning("release %s : fichier substitué par la source", release_id[:8])
+
+
 def quality_order(group: Group) -> tuple:
     r = group.primary.release
     return (
@@ -124,6 +146,7 @@ def quality_order(group: Group) -> tuple:
         RESOLUTION_ORDER.get(r.resolution, 4),
         SOURCE_ORDER.get(r.source or "", 99),
         -(r.size or 0),
+        group.primary.id,  # ordre stable d'une page à l'autre
     )
 
 
@@ -152,17 +175,19 @@ class SearchEngine:
     # -- index -----------------------------------------------------------
 
     def store(self, release: Release, media_title: str | None = None) -> Stored:
-        identity = release_identity(release)
+        base = release_identity(release)
+        identity, revision = self._revision(base, release.size)
         now = time.time()
         self.db.execute(
             "INSERT INTO releases (id, provider, media_type, norm_title, year, imdb_id, tmdb_id, "
-            "season, payload, media_title, first_seen, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "season, payload, media_title, first_seen, last_seen, base_id, revision, size_ref) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
             "media_title = COALESCE(excluded.media_title, releases.media_title), "
             "imdb_id = COALESCE(excluded.imdb_id, releases.imdb_id), "
             "tmdb_id = COALESCE(excluded.tmdb_id, releases.tmdb_id), "
-            "last_seen = excluded.last_seen",
+            "size_ref = COALESCE(releases.size_ref, excluded.size_ref), "
+            "base_id = excluded.base_id, last_seen = excluded.last_seen",
             (
                 identity,
                 release.provider,
@@ -176,14 +201,40 @@ class SearchEngine:
                 media_title,
                 now,
                 now,
+                base,
+                revision,
+                release.size,
             ),
         )
         return self.load(identity)  # type: ignore[return-value]
 
+    def _revision(self, base: str, size: int | None) -> tuple[str, int]:
+        """L'identifiant courant de cette édition : le même tant que le fichier
+        ne change pas, un nouveau après une substitution. Un identifiant retiré
+        ne reprend jamais vie.
+        """
+        rows = self.db.fetchall(
+            # Une ligne écrite par l'ancienne version n'a pas de taille de référence.
+            "SELECT id, revision, superseded, "
+            "COALESCE(size_ref, json_extract(payload, '$.size')) AS size_ref FROM releases "
+            "WHERE base_id = ? OR id = ? ORDER BY revision DESC",
+            (base, base),
+        )
+        for row in rows:
+            if row["superseded"]:
+                continue
+            if not substituted(row["size_ref"], size):
+                return row["id"], row["revision"]
+            supersede(self.db, row["id"])
+        if not rows:
+            return base, 0
+        revision = rows[0]["revision"] + 1
+        return hashlib.sha256(f"{base}\x1f{revision}".encode()).hexdigest()[:32], revision
+
     def load(self, identity: str) -> Stored | None:
         row = self.db.fetchone(
-            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
-            "WHERE id = ?",
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id, size_ref, superseded "
+            "FROM releases WHERE id = ?",
             (identity,),
         )
         return self._stored(row) if row else None
@@ -199,7 +250,14 @@ class SearchEngine:
         }
         if updates:
             release = release.model_copy(update=updates)
-        return Stored(row["id"], release, row["media_title"], row["first_seen"])
+        return Stored(
+            row["id"],
+            release,
+            row["media_title"],
+            row["first_seen"],
+            row["size_ref"] or release.size,
+            bool(row["superseded"]),
+        )
 
     # -- interrogation ---------------------------------------------------
 
@@ -210,6 +268,10 @@ class SearchEngine:
         try:
             raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
             releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
+            releases, ambiguous = without_ambiguity(releases)
+            if ambiguous:
+                report.rejected["ambigu"] = ambiguous
+                log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
         except TimeoutError:
             report.ok, report.error = False, "delai_depasse"
         except Exception as exc:
@@ -226,12 +288,7 @@ class SearchEngine:
         )
         if not row:
             return None
-        items = [self.load(i) for i in json.loads(row["release_ids"])]
-        return [
-            item
-            for item in items
-            if item is not None and self.registry.get(item.release.provider) is not None
-        ]
+        return [self.load(i) for i in json.loads(row["release_ids"])]  # type: ignore[misc]
 
     def _cache_put(self, profile: str, key: str, ids: list[str], ttl: int) -> None:
         self.db.execute(
@@ -240,8 +297,24 @@ class SearchEngine:
             (profile, key, json.dumps(ids), time.time() + ttl),
         )
 
+    def admits(self, profile: Profile, item: Stored) -> bool:
+        """Release toujours valable, au regard du profil et de ses fournisseurs."""
+        allowed = {i.id for i in self.registry.enabled(profile.providers)}
+        return (
+            not item.superseded
+            and item.release.provider in allowed
+            and profile.accepts(item.release)
+        )
+
+    def fingerprint(self, profile: Profile) -> str:
+        """Ce dont dépend un résultat mis en cache, hors la requête."""
+        sources = sorted(i.fingerprint for i in self.registry.enabled(profile.providers))
+        raw = json.dumps([CACHE_FORMAT, profile.model_dump(mode="json"), sources])
+        return hashlib.sha256(raw.encode()).hexdigest()
+
     async def search(self, profile: Profile, query: SearchQuery) -> SearchResult:
-        key = hashlib.sha256(query.model_dump_json().encode()).hexdigest()
+        raw = self.fingerprint(profile) + query.model_dump_json()
+        key = hashlib.sha256(raw.encode()).hexdigest()
         lock_key = f"{profile.id}:{key}"
         lock = self._locks.get(lock_key)
         if lock is None:
@@ -249,6 +322,7 @@ class SearchEngine:
         async with lock:
             cached = self._cache_get(profile.id, key)
             if cached is not None:
+                cached = [i for i in cached if i is not None and self.admits(profile, i)]
                 return SearchResult(self._finalize(cached), cached=True)
             instances = self.registry.enabled(profile.providers)
             results = await asyncio.gather(
@@ -271,7 +345,7 @@ class SearchEngine:
                         release = release.model_copy(update={"imdb_id": query.media.imdb_id})
                     kept.append(self.store(release, canonical))
                     report.kept += 1
-                report.rejected = dict(rejected)
+                report.rejected.update(rejected)
                 reports.append(report)
                 self.last_reports[report.provider] = report
             partial = any(not r.ok for r in reports)
@@ -312,13 +386,11 @@ class SearchEngine:
     async def recent(self, profile: Profile, limit: int = 500) -> list[Group]:
         await self.refresh_recent()
         rows = self.db.fetchall(
-            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id FROM releases "
-            "ORDER BY first_seen DESC LIMIT ?",
+            "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id, size_ref, superseded "
+            "FROM releases WHERE superseded = 0 ORDER BY first_seen DESC LIMIT ?",
             (limit,),
         )
-        allowed = {i.id for i in self.registry.enabled(profile.providers)}
-        items = [self._stored(row) for row in rows]
-        items = [i for i in items if i.release.provider in allowed and profile.accepts(i.release)]
+        items = [i for i in map(self._stored, rows) if self.admits(profile, i)]
         groups = group_releases(items)
         groups.sort(key=lambda g: (-g.primary.published, g.primary.id))
         return groups

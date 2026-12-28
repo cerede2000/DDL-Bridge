@@ -6,7 +6,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ddl_bridge.parsing.text import clean_url
 
 
 class MediaType(StrEnum):
@@ -56,6 +58,7 @@ class Release(BaseModel):
     ref: str
     name: str  # nom de release tel que publié
     title: str  # titre de l'œuvre tel que publié
+    aliases: tuple[str, ...] = ()  # autres titres connus de la source (original, traduit)
     type: MediaType
     year: int | None = None
     imdb_id: str | None = None
@@ -91,6 +94,26 @@ class Candidate(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)  # secrets, jamais exposés
     needs_render: bool = False
     expires_at: float | None = None  # epoch
+
+    @field_validator("url")
+    @classmethod
+    def _one_url(cls, url: str) -> str:
+        if not clean_url(url):
+            raise ValueError("URL illisible")
+        return url
+
+
+def valid_candidates(items: list) -> tuple[list[Candidate], int]:
+    """Les liens exploitables et le nombre d'écartés : un seul lien illisible ne
+    doit pas emporter les autres."""
+    found: list[Candidate] = []
+    refused = 0
+    for item in items:
+        try:
+            found.append(Candidate.model_validate(item))
+        except ValueError:
+            refused += 1
+    return found, refused
 
 
 class ResolutionState(StrEnum):

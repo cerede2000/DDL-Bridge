@@ -7,6 +7,8 @@ name = "ddl-bridge-fr"
 version = "0.1.0"
 description = "Indexeur DDL (Newznab via Prowlarr) et addon Stremio, avec remise des liens à RDT Client"
 requires-python = ">=3.12"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",

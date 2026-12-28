@@ -1,0 +1,43 @@
+# Recette isolée : le bridge et un serveur de médias synthétiques, rien d'autre.
+# Projet, volume et ports propres ; aucun réseau, fichier ni service existant.
+#   cp .env.example .env    # puis renseigner DDL_BRIDGE_IMAGE
+#   docker compose up -d
+#   docker compose exec ddl-bridge ddl-bridge keys
+#   docker compose down -v  # supprime tout
+name: ddl-bridge-recette
+
+x-hardening: &hardening
+  image: ${DDL_BRIDGE_IMAGE:?indiquer l'image dans .env}
+  restart: "no"
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 200
+
+services:
+  ddl-bridge:
+    <<: *hardening
+    mem_limit: 512m
+    environment:
+      DEMO: "true"
+      DEMO_MEDIA_URL: ${DEMO_MEDIA_URL:-http://media:8080}
+      INTERNAL_URL: http://ddl-bridge:8787
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:18787}
+    ports:
+      - "${BIND:-127.0.0.1}:${BRIDGE_PORT:-18787}:8787"
+    volumes:
+      - data:/data
+    depends_on: [media]
+
+  media:
+    <<: *hardening
+    mem_limit: 128m
+    entrypoint: [python, -m, ddl_bridge.testing.media_server, --port, "8080"]
+    ports:
+      - "${BIND:-127.0.0.1}:${MEDIA_PORT:-18788}:8080"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+
+volumes:
+  data:

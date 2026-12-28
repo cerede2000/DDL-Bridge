@@ -16,6 +16,9 @@ BrowserRenderer/FlareSolverr, diagnostics, Docker, CI, documentation.
 ## Banc réel
 Prowlarr, Sonarr, Radarr, RDT Client et AIOStreams jetables en conteneurs.
 
+## Audits externes
+ca8ce07 puis 00f212e : corrections et rapports `AUDIT-*.md`.
+
 ## Hors V1
 Grabs manuels depuis Prowlarr, torrents, adaptateurs de sites DDL dont le droit
 d'accès n'est pas établi (voir `upstream.md`).

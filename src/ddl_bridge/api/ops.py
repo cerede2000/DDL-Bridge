@@ -85,6 +85,7 @@ async def _report(services: Services) -> dict:
                 "state": d.state,
                 "detail": d.detail,
                 "attempts": d.attempts,
+                "post_attempts": d.post_attempts,
             }
             for d in services.delivery.list(50)
         ],
@@ -150,8 +151,17 @@ async def links(release_id: str, request: Request) -> Response:
     item = services.engine.load(release_id) or _by_prefix(services, release_id)
     if item is None:
         return Response(status_code=404)
+    # Les filtres sont ceux sous lesquels la release a été demandée.
+    row = services.db.fetchone(
+        "SELECT profile FROM posts WHERE release_id = ? ORDER BY created_at DESC LIMIT 1",
+        (item.id,),
+    )
+    profile = services.profiles.get(row["profile"]) if row else services.arr_profile
+    if profile is None or not services.engine.admits(profile, item):
+        reason = "profil_supprime" if profile is None else "release_hors_profil_ou_substituee"
+        return Response(reason, status_code=410, media_type="text/plain")
     result = await services.resolver.qualify(
-        services.siblings(item, services.arr_profile), frozenset({ResolutionState.HOSTER_LINK})
+        services.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK})
     )
     text = "\n".join(one_package_per_hoster(result))
     return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store"})

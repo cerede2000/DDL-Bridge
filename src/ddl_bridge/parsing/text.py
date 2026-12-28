@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from urllib.parse import urlsplit
 
 _APOSTROPHES = str.maketrans({"’": "'", "`": "'", "´": "'"})
 
@@ -44,3 +45,15 @@ def parse_size(value: str | int | float | None) -> int | None:
     power = "KMGT".index(match.group(2).upper()) + 1
     size = int(float(match.group(1)) * 1024**power)
     return size or None
+
+
+def clean_url(url: str) -> bool:
+    """Une seule URL, lisible : ni retour à la ligne ni caractère de contrôle, qui
+    feraient passer deux liens pour un seul chez RDT."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in url) or url.splitlines() != [url]:
+        return False
+    try:
+        urlsplit(url)
+    except ValueError:
+        return False
+    return True

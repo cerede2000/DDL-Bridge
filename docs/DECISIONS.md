@@ -11,3 +11,12 @@
 | D7 | 2026-12-27 | Un seul conditionnement par hébergeur est remis à RDT. | RDT télécharge tous les liens de l'hébergeur retenu ; les autres hébergeurs servent de miroirs. |
 | D8 | 2026-12-27 | rdt-client : 401 et 403 déclenchent une reconnexion. | La 2.0.147 réelle répond 403 sans session. |
 | D9 | 2026-12-27 | Le cahier des charges n'est pas dans le dépôt public. | Il décrit l'installation de l'utilisateur. |
+| D10 | 2026-12-28 | L'identité d'une édition couvre tous ses champs d'édition, pas la seule référence ; les cas ambigus sont refusés. | Audit P0-01. |
+| D11 | 2026-12-28 | Liens remis seulement sur le statut « Waiting for links » et une réponse complète, relue avant l'envoi. | Audit P0-02 : mieux vaut ne rien envoyer qu'alimenter une tâche douteuse. |
+| D12 | 2026-12-28 | Budget Newznab compté en vérifications nouvelles, proportionné à la page demandée. | Audit P1-02 : un budget fixe tronquait les pages. |
+| D13 | 2026-12-28 | Licence : tous droits réservés (choix de l'utilisateur). | Peut être ouverte plus tard, l'inverse n'est pas possible. |
+| D14 | 2026-12-28 | La taille vue en premier fait foi ; l'URL n'entre pas dans l'identité d'un fichier. | Audit P1-04 : les liens temporaires et les miroirs changent, le fichier non. |
+| D15 | 2026-12-28 | Seuls des emplacements sans ambiguïté sont comparés ; dans le doute entre deux miroirs, aucune conclusion. | Relecture : sinon packs et miroirs sains étaient retirés. |
+| D16 | 2026-12-28 | Un titre différent n'est refusé que si le nom porte au moins un indice de release. | Audit P1-03, sans refuser les noms opaques. |
+| D17 | 2026-12-28 | Un lien `/play` porte la référence de son jeton et cesse avec lui. | Une révocation doit fermer les accès déjà émis par le bridge. |
+| D18 | 2026-12-28 | Après un envoi sans réponse, la tâche est seulement relue pendant au moins 30 s. | Un renvoi immédiat pouvait doubler les liens. |

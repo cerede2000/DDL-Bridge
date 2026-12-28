@@ -1,5 +1,5 @@
-# Banc jetable : Prowlarr, Sonarr, Radarr, RDT Client et AIOStreams réels,
-# branchés sur le bridge en mode démonstration. Aucun service existant n'est
+# Banc jetable : Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams et MediaFlow
+# réels, branchés sur le bridge en mode démonstration. Aucun service existant n'est
 # touché ; aucun jeton de débrideur n'est nécessaire.
 name: ddl-bridge-lab
 
@@ -9,12 +9,13 @@ x-arr-env: &arr-env
   # Facultatif : proxy sortant pour les métadonnées des Arr.
   HTTP_PROXY: ${LAB_HTTP_PROXY:-}
   HTTPS_PROXY: ${LAB_HTTP_PROXY:-}
-  NO_PROXY: localhost,127.0.0.1,ddl-bridge,media,prowlarr,sonarr,radarr,rdtclient,aiostreams
+  NO_PROXY: localhost,127.0.0.1,ddl-bridge,media,mediaflow,prowlarr,sonarr,radarr,rdtclient,aiostreams
 
 services:
   media:
     image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
     entrypoint: [python, -m, ddl_bridge.testing.media_server, --port, "8080"]
+    ports: ["127.0.0.1:18788:8080"]  # pour lire les médias depuis le banc
     healthcheck: {disable: true}
 
   ddl-bridge:
@@ -32,8 +33,18 @@ services:
       RDT_USERNAME: lab
       RDT_PASSWORD: Lab-password-1
       RDT_POLL_SECONDS: "2"
+      MEDIAFLOW_URL: http://mediaflow:8888
+      MEDIAFLOW_API_PASSWORD: lab-mediaflow-password
+    volumes: ["./config:/config:ro"]  # la source privée du banc
     ports: ["127.0.0.1:18787:8787"]
     depends_on: [media]
+
+  mediaflow:
+    image: mhdzumair/mediaflow-proxy:latest@sha256:48baa7a425f5cb85733677505f417b2330784c12359de0f5c991b433bc280b87
+    environment:
+      API_PASSWORD: lab-mediaflow-password
+      GUNICORN_WORKERS: "1"
+    ports: ["127.0.0.1:18888:8888"]
 
   rdtclient:
     image: rogerfar/rdtclient:2.0.147@sha256:c5555733c9096b771be1c4c0d350c4b80e1862373f074dd2bdba062ac8f08d79

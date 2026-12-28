@@ -82,3 +82,19 @@ lecture seule. Il ne monte ni bibliothèque, ni socket Docker.
 Fixez une version (`DDL_BRIDGE_IMAGE=…:0.1.0` ou `…:sha-xxxxxxx`), sauvegardez
 `/data` (voir [EXPLOITATION.md](EXPLOITATION.md)), puis
 `docker compose pull && docker compose up -d`. Rien ne se met à jour tout seul.
+
+### Passer à la version de l'audit de 00f212e
+
+La base est migrée au premier démarrage, sans perte : releases, remises, clés et
+jetons sont gardés. Les liens `/play` déjà émis expirent (relancez la
+recherche), et changer `STREMIO_TOKEN` révoque désormais l'ancienne valeur.
+Retour arrière et impacts : [AUDIT-00f212e.md](AUDIT-00f212e.md).
+
+### Passer d'une image antérieure à l'audit (`sha-ca8ce07`)
+
+L'identité des releases a changé. Au premier démarrage, l'index local et ses
+caches sont reconstruits, et les remises encore ouvertes sont abandonnées
+(`mise_a_jour_relancer_le_grab`) : supprimez la tâche « Waiting for links »
+dans RDT puis relancez le grab depuis Sonarr ou Radarr. Une release déjà prise
+change d'identifiant et peut être proposée de nouveau. Les clés, jetons et
+remises terminées sont conservés.

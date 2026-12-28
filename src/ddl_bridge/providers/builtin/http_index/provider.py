@@ -154,6 +154,11 @@ class HttpIndexProvider(Provider):
         )
         return releases[:limit]
 
+    async def details(self, release: Release) -> Release:
+        await self._scan()
+        entry = self._files.get(release.ref)
+        return entry[0] if entry else release
+
     async def get_links(self, release: Release) -> list[Candidate]:
         await self._scan()
         entry = self._files.get(release.ref)

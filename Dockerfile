@@ -8,7 +8,7 @@ WORKDIR /src
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then export PIP_CERT=/run/secrets/ca; fi; \
     pip install uv==0.11.32
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then export SSL_CERT_FILE=/run/secrets/ca; fi; \
@@ -24,6 +24,11 @@ RUN groupadd --system --gid 10001 bridge \
  && install -d -o bridge -g bridge -m 0700 /data \
  && install -d -m 0755 /config
 COPY --from=build /app/.venv /app/.venv
+# Mention de droits et notices des composants tiers, livrées avec le programme.
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+# Commit dont l'image est construite (« scripts/image.sh » et la CI le fournissent).
+ARG REVISION=inconnue
+LABEL org.opencontainers.image.revision="${REVISION}"
 USER 10001:10001
 EXPOSE 8787
 VOLUME ["/data"]

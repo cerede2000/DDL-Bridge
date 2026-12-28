@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 import httpcore
 
+from ddl_bridge.parsing.text import clean_url
+
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _METADATA = frozenset(
     ipaddress.ip_address(value)
@@ -82,6 +84,8 @@ class HostPolicy:
     private_hosts: frozenset[str] = field(default_factory=frozenset)
 
     def check_url(self, url: str) -> str:
+        if not clean_url(url):
+            raise BlockedDestination("URL illisible")
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https"):
             raise BlockedDestination("schéma non autorisé")
@@ -112,6 +116,18 @@ class HostPolicy:
             if kind == "forbidden" or (kind == "private" and not private_ok):
                 raise BlockedDestination("adresse réseau interdite")
         return addresses
+
+    async def check_destination(self, url: str, timeout: float = 5.0) -> None:
+        """Contrôle complet d'une URL à rendre sans la télécharger : adresse
+        actuelle du nom comprise.
+        """
+        host = self.check_url(url)
+        port = origin(url)[2] or 443
+        try:
+            addresses = await asyncio.wait_for(resolve_host(host, port), timeout)
+        except (OSError, TimeoutError) as exc:
+            raise BlockedDestination("résolution DNS impossible") from exc
+        self.check_ips(host, addresses)
 
 
 async def resolve_host(host: str, port: int) -> list[str]:

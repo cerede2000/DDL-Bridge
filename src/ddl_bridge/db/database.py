@@ -12,6 +12,16 @@ from pathlib import Path
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
+def _statements(script: str) -> Iterator[str]:
+    """Les ordres d'un script, un à un : ``executescript`` validerait la transaction."""
+    pending = ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            yield pending
+            pending = ""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         if str(path) != ":memory:":
@@ -19,25 +29,40 @@ class Database:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
-        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "busy_timeout=5000"):
-            self._conn.execute(f"PRAGMA {pragma}")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._enter_wal()
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self.migrate()
+
+    def _enter_wal(self) -> None:
+        """Le changement de journal ne respecte pas ``busy_timeout`` : un autre
+        processus qui démarre au même instant est attendu ici."""
+        for attempt in range(50):
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.1)
 
     def migrate(self) -> None:
         with self._lock:
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)"
             )
-            done = {row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")}
             for script in sorted(MIGRATIONS.glob("*.sql")):
                 version = int(script.name.split("_", 1)[0])
-                if version in done:
-                    continue
-                self._conn.executescript(
-                    "BEGIN;\n"
-                    + script.read_text(encoding="utf-8")
-                    + f"\nINSERT INTO schema_migrations VALUES ({version});\nCOMMIT;"
-                )
+                # Verrou d'écriture avant de regarder : deux processus qui démarrent
+                # ensemble n'appliquent la migration qu'une fois.
+                with self.transaction():
+                    if self.fetchone(
+                        "SELECT 1 FROM schema_migrations WHERE version = ?", [version]
+                    ):
+                        continue
+                    for statement in _statements(script.read_text(encoding="utf-8")):
+                        self._conn.execute(statement)
+                    self._conn.execute("INSERT INTO schema_migrations VALUES (?)", (version,))
 
     def execute(self, sql: str, params: Iterable = ()) -> int:
         with self._lock:

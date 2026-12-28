@@ -14,9 +14,19 @@ de métadonnées ; derrière un proxy, définir `LAB_HTTP_PROXY`.
 1. Compte et catégories créés dans RDT Client.
 2. Client SABnzbd de Sonarr et Radarr vers RDT, test de connexion compris.
 3. Indexeur Generic Newznab dans Prowlarr, synchronisé vers les deux Arr.
-4. Ajout de Sintel et de Pioneer One, recherche, grab en `mode=addfile`.
-5. Tâches DDL créées dans RDT et liens remis par le bridge (« links added »).
-6. Lecture du film et de l'épisode à travers AIOStreams.
+4. Ajout de Sintel et de Pioneer One, au moins une release acceptée, grab en
+   `mode=addfile`.
+5. Exactement deux tâches DDL, une par catégorie, avec la bonne URL de release,
+   la bonne release et ses liens, sans erreur.
+6. Une seule remise par tâche, aucune erreur dans le journal du bridge, contrôle
+   refait 30 secondes plus tard.
+7. Sur les flux donnés par AIOStreams : HEAD 200, GET Range 206 et début de MP4.
+8. Média qui exige un en-tête secret : le bridge ne le propose qu'à travers
+   MediaFlow, lu en HEAD 200 puis 206, directement et par AIOStreams.
+
+Toute assertion non tenue termine le script avec un code non nul. Chaque passage
+repart de zéro et teste l'image construite depuis les sources présentes
+(`DDL_BRIDGE_IMAGE` pour en imposer une autre).
 
 ## Images (épinglées dans `lab/compose.yaml`)
 
@@ -28,6 +38,7 @@ de métadonnées ; derrière un proxy, définir `LAB_HTTP_PROXY`.
 | linuxserver/radarr | 7.1.2.11103 |
 | viren070/aiostreams | v2.39.3 |
 | flaresolverr/flaresolverr (profil `browser`) | v3.5.2 |
+| mhdzumair/mediaflow-proxy | `latest` épinglée par empreinte |
 
 ## Essai du navigateur optionnel
 
