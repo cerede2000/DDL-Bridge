@@ -365,6 +365,9 @@ class DeliveryService:
             post_attempted_at=time.time(),
             post_attempts=delivery.post_attempts + 1,
             torrent_id=item.torrent_id,
+            # Tant qu'aucune réponse n'est lue, l'envoi peut avoir abouti, même
+            # si le processus s'arrête ici.
+            detail="envoi_incertain",
         )
         try:
             status, message = await self.client.add_links(item.torrent_id, links)  # type: ignore[union-attr]

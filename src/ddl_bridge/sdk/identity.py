@@ -61,9 +61,13 @@ _NUMBERS = {
     **dict.fromkeys(("three", "third", "troisieme", "3eme"), "3"),
 }
 _SEASON_RANGE = re.compile(
-    r"(?<![a-z0-9])s\d{1,2}[\s._]*(?:-|à|a|to)[\s._]*s\d{1,2}(?![a-z0-9])|integrale",
-    re.IGNORECASE,
+    r"(?<![a-z0-9])s(\d{1,2})[\s._]*(?:-|à|a|to)[\s._]*s(\d{1,2})(?![a-z0-9])", re.IGNORECASE
 )
+# Mots d'un nom de fichier qui ne sont pas un titre.
+_NOT_A_TITLE = _GENERIC | {"embed", "hls", "original", "disc", "disque"}
+_NUMBERING = re.compile(r"(?:e|ep|cd|dvd|s)?\d{1,4}")
+# Signature de site ou d'équipe entre crochets, ou premier mot d'un titre (« [REC] »).
+_LEADING_BRACKET = re.compile(r"^\s*[\[{][^\]}]*[\]}][\s._-]*")
 
 
 def _join(parts: tuple) -> str:
@@ -163,6 +167,8 @@ def _same_title(name: str, known: str, *, series: bool, same_year: bool) -> bool
         return False
     if long[: len(short)] == short:  # sous-titre ajouté ou omis, pas une suite
         extra = long[len(short) :]
+        if set(extra) == {"1"}:  # « Dune » et « Dune : première partie »
+            return True
         return same_year and not any(w.isdigit() and w != "1" for w in extra)
     # Numéro de saga intercalé : « Harry Potter 4 et la Coupe de feu ».
     if [w for w in long if not w.isdigit()] == short and not long[-1].isdigit():
@@ -190,22 +196,25 @@ def _clues(found) -> int:
     )
 
 
+def _known_title(release: Release, found, titles: Iterable[str]) -> bool:
+    own = parse_release(release.name).title
+    known = [release.title, own, *release.aliases, *titles]
+    same_year = bool(found.year) and found.year == release.year
+    series = release.type == "series"
+    return any(_same_title(found.title, t, series=series, same_year=same_year) for t in known if t)
+
+
 def _other_title(release: Release, found, titles: Iterable[str]) -> bool:
     """Le nom est un nom de release qui désigne clairement une autre œuvre."""
     if not _clues(found):
         return False
     words = _title_words(found.title)
-    if not words or set(words) <= _GENERIC:
-        return False
+    noise = all(w in _NOT_A_TITLE or _NUMBERING.fullmatch(w) for w in words)
+    if noise and not set(words) & set(_title_words(release.title)):
+        return False  # « Episode 02 », « CD1 », « hls » : aucun titre annoncé
     if len(words) == 1 and len(words[0]) >= 8 and re.search(r"\d.*[a-z]|[a-z].*\d", words[0]):
         return False  # empreinte ou identifiant d'hébergeur
-    own = parse_release(release.name).title
-    known = [release.title, own, *release.aliases, *titles]
-    same_year = bool(found.year) and found.year == release.year
-    series = release.type == "series"
-    return not any(
-        _same_title(found.title, t, series=series, same_year=same_year) for t in known if t
-    )
+    return not _known_title(release, found, titles)
 
 
 def _compatible_hdr(wanted: str, got: str, name: str) -> bool:
@@ -245,7 +254,8 @@ def contradiction(release: Release, filename: str, titles: Iterable[str] = ()) -
         return field_name
     found, own = parse_release(name), parse_release(release.name)
     complete = bool(found.resolution)  # un nom de release, pas un titre d'URL
-    pack_of_seasons = not release.episodes and bool(_SEASON_RANGE.search(release.name))
+    seasons = None if release.episodes else _SEASON_RANGE.search(release.name)
+    covered = seasons is not None and found.season in range(int(seasons[1]), int(seasons[2]) + 1)
     if (
         found.episodes
         and found.episodes != own.episodes
@@ -256,7 +266,7 @@ def contradiction(release: Release, filename: str, titles: Iterable[str] = ()) -
     ):
         return "episode"
     if found.season is not None and release.season is not None and found.season != release.season:
-        if not pack_of_seasons:
+        if not covered:
             return "saison"
     if complete and release.episodes and own.episodes and found.season is not None:
         if not found.episodes:
@@ -268,9 +278,11 @@ def contradiction(release: Release, filename: str, titles: Iterable[str] = ()) -
                 return field
     if found.source == "HDCAM" and "HDCAM" not in (own.source, canonical("source", release.source)):
         return "source"
-    if _clues(found) > 1 and release.year and found.year and found.year != release.year:
-        if found.year != own.year and str(found.year) not in normalize_title(release.title).split():
-            return "annee"
+    if release.year and found.year and found.year not in (release.year, own.year):
+        # Seule, l'année ne compte que si le reste du nom désigne bien cette œuvre.
+        if str(found.year) not in normalize_title(release.title).split():
+            if _clues(found) > 1 or _known_title(release, found, titles):
+                return "annee"
     if complete and release.group and found.group and not _is_tag(found.group):
         words = re.split(r"[\s._\-\[\]()+]+", name.lower())
         groups = {release.group.lower(), (own.group or "").lower()}
@@ -278,7 +290,12 @@ def contradiction(release: Release, filename: str, titles: Iterable[str] = ()) -
             return "groupe"
     if field_name := _language_contradiction(release, found.languages, own.languages):
         return field_name
-    return "titre" if _other_title(release, found, titles) else ""
+    if not _other_title(release, found, titles):
+        return ""
+    bare = _LEADING_BRACKET.sub("", name)
+    if bare and bare != name and not _other_title(release, parse_release(bare), titles):
+        return ""
+    return "titre"
 
 
 def _language_contradiction(release: Release, said: tuple[str, ...], own: tuple[str, ...]) -> str:

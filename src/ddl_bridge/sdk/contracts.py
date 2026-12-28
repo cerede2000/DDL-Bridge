@@ -103,6 +103,19 @@ class Candidate(BaseModel):
         return url
 
 
+def valid_candidates(items: list) -> tuple[list[Candidate], int]:
+    """Les liens exploitables et le nombre d'écartés : un seul lien illisible ne
+    doit pas emporter les autres."""
+    found: list[Candidate] = []
+    refused = 0
+    for item in items:
+        try:
+            found.append(Candidate.model_validate(item))
+        except ValueError:
+            refused += 1
+    return found, refused
+
+
 class ResolutionState(StrEnum):
     PLAYABLE_HTTP = "playable_http"
     PLAYABLE_HLS = "playable_hls"

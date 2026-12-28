@@ -19,6 +19,7 @@ from ddl_bridge.sdk import (
     SearchQuery,
     edition_key,
     substituted,
+    valid_candidates,
 )
 
 MAX_CATALOG_BYTES = 10 * 1024 * 1024
@@ -88,7 +89,11 @@ class JsonCatalogProvider(Provider):
                     published_at=entry.get("published"),
                     page_url=entry.get("page"),
                 )
-                candidates = self._candidates(entry["links"])
+                candidates, refused = valid_candidates(entry["links"])
+                if refused:
+                    self.log.warning("%d lien(s) de catalogue illisible(s)", refused)
+                    if not candidates:
+                        continue
             except (KeyError, TypeError, ValueError) as exc:
                 self.log.warning("entrée de catalogue ignorée (%s)", type(exc).__name__)
                 continue
@@ -103,20 +108,6 @@ class JsonCatalogProvider(Provider):
         self._releases = [release for release, _ in entries.values()]
         self._links = {key: candidates for key, (_, candidates) in entries.items()}
         self._loaded_at = time.monotonic()
-
-    def _candidates(self, links: list) -> list[Candidate]:
-        """Un lien illisible est écarté seul ; l'entrée, si aucun ne reste."""
-        found, refused = [], None
-        for link in links:
-            try:
-                found.append(Candidate.model_validate(link))
-            except ValueError as exc:
-                refused = exc
-        if refused is not None:
-            if not found:
-                raise refused
-            self.log.warning("lien de catalogue ignoré (%s)", type(refused).__name__)
-        return found
 
     async def initialize(self) -> None:
         await self._load()

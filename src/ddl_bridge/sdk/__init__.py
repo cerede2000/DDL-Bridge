@@ -9,6 +9,7 @@ from ddl_bridge.sdk.contracts import (
     Resolution,
     ResolutionState,
     SearchQuery,
+    valid_candidates,
 )
 from ddl_bridge.sdk.identity import (
     contradiction,
@@ -38,4 +39,5 @@ __all__ = [
     "edition_key",
     "release_identity",
     "substituted",
+    "valid_candidates",
 ]

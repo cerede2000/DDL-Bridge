@@ -12,7 +12,14 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
 
-from ddl_bridge.sdk import Candidate, Provider, ProviderError, Release, SearchQuery
+from ddl_bridge.sdk import (
+    Candidate,
+    Provider,
+    ProviderError,
+    Release,
+    SearchQuery,
+    valid_candidates,
+)
 
 
 class RemoteHttpConfig(BaseModel):
@@ -55,4 +62,7 @@ class RemoteHttpProvider(Provider):
 
     async def get_links(self, release: Release) -> list[Candidate]:
         data = await self._call("/v1/links", release.model_dump(mode="json"))
-        return [Candidate.model_validate(item) for item in data.get("candidates", [])[:200]]
+        links, refused = valid_candidates(data.get("candidates", [])[:200])
+        if refused:
+            self.log.warning("%d lien(s) illisible(s) du fournisseur distant", refused)
+        return links

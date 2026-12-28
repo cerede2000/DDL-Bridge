@@ -26,29 +26,44 @@ langues et groupe (`edition_key` dans `ddl_bridge.sdk`). Règles :
 - deux choses annoncées sous la même identité sont refusées toutes les deux ;
 - un lien dont le nom de fichier contredit l'édition (résolution, codec,
   saison, épisode, groupe, VFQ/VFF, identifiant IMDb ou TMDB) est écarté ;
-- un nom de release complet qui porte un autre titre est écarté.
+- un nom qui porte un autre titre et au moins un indice de release (année,
+  définition, source, codec, langue, saison) est écarté ;
+- une URL illisible ou contenant un retour à la ligne est ignorée.
 
-Un nom de fichier opaque (`?abc123`) ne permet aucune vérification : là, seul le
-fournisseur garantit la correspondance. Ce que le nom de la release dit lui-même
-n'est jamais compté comme une contradiction.
+Un nom de fichier opaque (`?abc123`, `AutreFilm.mkv` sans aucun indice) ne
+permet aucune vérification : là, seul le fournisseur garantit la
+correspondance. Ce que le nom de la release dit lui-même n'est jamais compté
+comme une contradiction.
 
 ### Titres traduits
 
 Le titre d'un fichier est comparé au titre de la release, à celui écrit dans son
 nom, aux `aliases` de la release et aux titres connus par l'identifiant IMDb ou
-TMDB. Articles, mentions d'édition (« Extended »…), chiffres romains, traits
-d'union et publicité de site sont ignorés ; un sous-titre ajouté ou omis est
-admis, pas un numéro de suite. Donnez `imdb_id` ou `aliases` quand le fichier
-porte un autre titre que la page : sans cela il est refusé.
+TMDB. Sont ignorés : articles, mentions d'édition (« Extended », « Vol. »,
+« Partie »…), chiffres romains et ordinaux courants, traits d'union, élisions et
+publicité de site. Pour un film, un sous-titre ajouté ou omis n'est admis que si
+l'année concorde ; un numéro de suite ne l'est jamais. Pour une série, le titre
+doit être le même, à une année ou un pays final près (`NCIS` n'est pas
+`NCIS: Los Angeles`). Donnez `imdb_id` ou `aliases` quand le fichier porte un
+autre titre que la page : sans cela il est refusé.
 
 ### Un fichier remplacé sous la même référence
 
-La taille vue la première fois fait foi (celle de la release, d'un lien ou, pour
-un média direct, de la sonde). Un écart de plus de 5 % retire la release : ses
-anciens liens ne mènent plus nulle part (`fichier_substitue`) et une nouvelle
+La taille vue la première fois fait foi. Une release est retirée quand :
+
+- la source annonce une taille qui s'écarte de plus de 5 % ;
+- un lien change de taille de plus de 5 % au même endroit (même hébergeur, même
+  `package`, même épisode, même partie) ;
+- pour un film ou un épisode seul, la somme d'un conditionnement complet
+  s'écarte de plus de 12 % de la taille annoncée (la marge couvre Go contre Gio).
+  S'il reste un autre conditionnement conforme, seul l'intrus est écarté ;
+- pour un média direct, la sonde d'un fichier de même `filename` change de taille.
+
+La release retirée ne mène plus nulle part (`fichier_substitue`) et une nouvelle
 recherche en propose une autre. Une URL renouvelée ou un miroir de même taille ne
-changent rien. **Sans aucune taille, un remplacement ne se voit que par le nom du
-fichier** : déclarez `size`.
+changent rien. Ce qui ne peut pas être apparié sans doute (deux miroirs d'un même
+hébergeur sans `package` ni nom) n'est pas comparé. **Sans aucune taille, un
+remplacement ne se voit que par le nom du fichier** : déclarez `size`.
 
 La méthode `details(release)` d'un plugin doit renvoyer la release telle que la
 source la décrit maintenant : le bridge l'appelle avant de demander les liens.

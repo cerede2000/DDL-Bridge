@@ -183,7 +183,6 @@ class Resolver:
         self.titles = titles  # titres connus d'une œuvre, demandés au besoin
         self._probes: dict[str, SafeHttp] = {}
         self._links: dict[str, tuple[float, list[Candidate]]] = {}
-        self._ambiguous: dict[str, set[str]] = {}  # emplacements de sonde non comparables
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self.stats: dict[str, Counter] = {}
 
@@ -232,17 +231,23 @@ class Resolver:
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
-            self._ambiguous.clear()
-        if links:
-            self._ambiguous[item.id] = _repeated([_probe_slot(c) for c in links])
+        if not item.superseded:  # une liste vide aussi remplace l'ancienne
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
         return links
 
     def _retire(self, item: Stored) -> None:
         item.superseded = True
         self._links.pop(item.id, None)
-        self._ambiguous.pop(item.id, None)
         supersede(self.db, item.id)
+
+    def _never_compare(self, item: Stored, slots: set[str]) -> None:
+        """Deux fichiers au même emplacement : leurs tailles ne prouvent rien, ni
+        maintenant ni quand l'un d'eux disparaîtra."""
+        for slot in slots:
+            self.db.execute(
+                "INSERT OR REPLACE INTO observed (release_id, slot, size) VALUES (?, ?, 0)",
+                (item.id, slot),
+            )
 
     def _changed_size(self, item: Stored, slot: str, size: int | None) -> bool:
         """Compare à la taille constatée la première fois au même endroit."""
@@ -270,14 +275,14 @@ class Resolver:
         if substituted(item.size_ref, current.size):
             self._retire(item)
             return []
-        ambiguous = _repeated([_link_slot(c) for c in links])
+        for slot_of in (_link_slot, _probe_slot):
+            self._never_compare(item, _repeated([slot_of(c) for c in links]))
         kept: list[Candidate] = []
         dropped = False
         for _name, package in split_packages(links):
             changed = False
             for link in package:
-                slot = _link_slot(link)
-                if slot not in ambiguous and self._changed_size(item, slot, link.size):
+                if self._changed_size(item, _link_slot(link), link.size):
                     changed = True
             sizes = [link.size for link in package]
             if _one_episode(item.release) and all(sizes) and is_complete(package):
@@ -391,11 +396,8 @@ class Resolver:
         if result.url:  # la destination peut révéler un autre fichier
             path = urlsplit(result.url).path.rsplit("/", 1)[-1]
             result = await self._other_edition(item, path) or result
-        slot = _probe_slot(candidate)
-        if (
-            result.state == State.PLAYABLE_HTTP
-            and slot not in self._ambiguous.get(item.id, ())
-            and self._changed_size(item, slot, result.size)
+        if result.state == State.PLAYABLE_HTTP and self._changed_size(
+            item, _probe_slot(candidate), result.size
         ):
             self._retire(item)
             return Resolution(state=State.ERROR, detail=SUBSTITUTED)
