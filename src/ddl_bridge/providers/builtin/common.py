@@ -8,6 +8,7 @@ from typing import Any
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.text import parse_size
 from ddl_bridge.sdk import MediaType, Release
+from ddl_bridge.sdk.identity import canonical
 
 
 def release_from_name(ref: str, name: str, **explicit: Any) -> Release:
@@ -27,6 +28,8 @@ def release_from_name(ref: str, name: str, **explicit: Any) -> Release:
         "group": parsed.group,
     }
     values.update({k: v for k, v in explicit.items() if v not in (None, "", (), [])})
+    for field in ("resolution", "source", "video_codec", "audio_codec", "hdr"):
+        values[field] = canonical(field, values[field])
     if "type" not in values:
         values["type"] = MediaType.SERIES if values["season"] is not None else MediaType.MOVIE
     values["size"] = parse_size(values.get("size"))

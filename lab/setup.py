@@ -301,9 +301,13 @@ def task_problems(tasks: list[dict]) -> list[str]:
 
 def delivery_problems(diagnostics: dict, logs: str) -> list[str]:
     problems = []
-    states = [d.get("state") for d in diagnostics.get("deliveries", [])]
+    deliveries = diagnostics.get("deliveries", [])
+    states = [d.get("state") for d in deliveries]
     if states != ["submitted"] * len(EXPECTED):
         problems.append(f"états des remises : {states}")
+    attempts = [d.get("post_attempts") for d in deliveries]
+    if attempts != [1] * len(EXPECTED):
+        problems.append(f"envois par remise : {attempts} au lieu d'un seul chacun")
     sent = logs.count("liens remis à RDT")
     if sent != len(EXPECTED):
         problems.append(f"{sent} envoi(s) de liens au lieu de {len(EXPECTED)}")
@@ -440,8 +444,10 @@ def aiostreams() -> None:
             url = stream.get("url") or ""
             filename = (stream.get("behaviorHints") or {}).get("filename")
             found = playback_problems(url) if url else [f"flux sans URL : {stream.get('name')!r}"]
-            if filename and not filename.startswith(expected):
-                found.append(f"fichier « {filename} » au lieu de « {expected}… »")
+            path_name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
+            for named in (filename or "", path_name):
+                if not named.startswith(expected):
+                    found.append(f"fichier « {named} » au lieu de « {expected}… »")
             problems += [f"AIOStreams {content} : {problem}" for problem in found]
             if not found:
                 print(f"ok   lecture {content} : HEAD 200 puis 206 ({url})")
@@ -449,9 +455,16 @@ def aiostreams() -> None:
         fail(problems)
 
 
-if __name__ == "__main__":
-    steps = sys.argv[1:] or ["chain", "aiostreams"]
+def main(arguments: list[str]) -> None:
+    steps = arguments or ["chain", "aiostreams"]
+    unknown = [s for s in steps if s not in ("chain", "aiostreams")]
+    if unknown:
+        raise SystemExit(f"ÉCHEC : étape inconnue {unknown}")
     if "chain" in steps:
         chain(configure())
     if "aiostreams" in steps:
         aiostreams()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

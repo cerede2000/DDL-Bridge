@@ -46,8 +46,11 @@ Trois niveaux, à ne pas confondre :
 **Prowlarr, Sonarr, Radarr**
 - Vérifiés avec Sintel et un épisode de Pioneer One, pas avec un pack de saison.
 - Le total Newznab est une estimation haute tant que toutes les versions n'ont
-  pas été vérifiées. Une page très lointaine demandée sans les précédentes peut
-  être incomplète.
+  pas été vérifiées. Quand beaucoup de versions sont mortes, une page peut être
+  plus courte que demandé ; la suivante reprend là où elle s'est arrêtée, mais
+  un client qui s'arrête à la première page courte ne verra pas la suite avant
+  la recherche suivante.
+- Une page lointaine demandée sans les précédentes peut être incomplète.
 - Le flux des nouveautés porte sur les 500 dernières releases connues.
 - La recherche par `tmdbid` n'est annoncée qu'avec une clé TMDB.
 

@@ -6,6 +6,7 @@ Chaque test a d'abord été exécuté contre ca8ce07, où il échoue.
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 import tomllib
 from pathlib import Path
@@ -14,8 +15,10 @@ import pytest
 import yaml
 
 from conftest import NS, catalog_provider
+from ddl_bridge.db.database import MIGRATIONS, Database
 from ddl_bridge.profiles import Profile
-from ddl_bridge.sdk import Media, MediaType, SearchQuery
+from ddl_bridge.providers.builtin.common import release_from_name
+from ddl_bridge.sdk import Media, MediaType, SearchQuery, contradiction
 from test_rdt import grab, only, process, rdt_settings, release
 
 ROOT = Path(__file__).parents[1]
@@ -454,3 +457,126 @@ def test_every_shipped_dependency_is_listed():
                 queue.append(dependency["name"])
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8").lower()
     assert not [name for name in sorted(wanted) if f"| {name} |" not in notices]
+
+
+# -- Relecture des corrections -----------------------------------------------
+
+
+async def test_pages_cut_by_the_budget_lose_nothing(bridge_factory, tmp_path):
+    dead_uhd = dead(60)
+    for item in dead_uhd:  # classées avant les versions valides
+        item["name"] = item["name"].replace("1080p", "2160p")
+    bridge = await bridge_factory([catalog_provider(tmp_path, dead_uhd + many(60))])
+    seen, offset, total = [], 0, 1
+    while offset < total:
+        ids, total = await page(bridge, offset)
+        seen += ids
+        offset += 50
+    assert len(seen) == len(set(seen)) == 60
+
+
+async def test_different_sizes_are_not_mirrors(bridge_factory, tmp_path):
+    small = entry("p1", "A", size="2 GB")
+    big = entry("p2", "B", size="12 GB")
+    services = (await bridge_factory([catalog_provider(tmp_path, [small, big])])).services
+    result = await services.engine.search(Profile(), movie_query())
+    sent = [(await services.links_for(g.primary.id, "default"))[0] for g in result.groups]
+    assert sorted(sent) == [[HOSTER + "A"], [HOSTER + "B"]]
+
+
+@pytest.mark.parametrize(
+    "name, explicit, filename",
+    [
+        ("Film.2020.1080p.x265-GRP", {"video_codec": "HEVC"}, None),
+        ("Film.2020.1080p.DDP5.1.x264-GRP", {"audio_codec": "DDP5.1"}, None),
+        ("Film.2020.1080p.x265-GRP", {"resolution": "1080P"}, None),
+        ("Film.2020.2160p-GRP", {"resolution": "4K"}, None),
+        ("Film.2020.1080p.UHD.BluRay.x265-GRP", {"resolution": "1080p"}, None),
+        ("Film_2020_1080p", {"resolution": "720p", "title": "Film"}, "Film_2020_1080p.mkv"),
+        ("Film.2020.1080p-GRP", {}, "film-2020-french-1080p"),
+        ("Film.2020.1080p.BluRay-GRP", {}, "film-2020-1080p-bluray.html"),
+        ("Film.2020.1080p-GRP", {}, "Film.2020.1080p-GRP-Zone.mkv"),
+        ("4x100.2020.1080p-GRP", {"type": "movie", "title": "Film"}, None),
+    ],
+)
+async def test_legitimate_names_are_kept(bridge_factory, tmp_path, name, explicit, filename):
+    item = entry("a", "A", name, **explicit)
+    item["links"][0]["filename"] = filename or f"{name}.mkv"
+    services = (await bridge_factory([catalog_provider(tmp_path, [item])])).services
+    result = await services.engine.search(Profile(), movie_query())
+    links, reason = await services.links_for(result.groups[0].primary.id, "default")
+    assert links == [HOSTER + "A"], reason
+
+
+@pytest.mark.parametrize(
+    "name, filename",
+    [
+        ("Film.2020.FRENCH.1080p.x265-GRP", "Film.2020.VOSTFR.1080p.x265-GRP.mkv"),
+        ("Film.2020.FRENCH.1080p.x265-GRP", "Film.2020.FRENCH.1080p.HDCAM.x265-GRP.mkv"),
+        ("Film.2020.FRENCH.1080p.x265-GRP", "Autre.1999.FRENCH.1080p.x265-GRP.mkv"),
+        ("Show.S01E01.FRENCH.1080p", "Show.S01.FRENCH.1080p.mkv"),
+    ],
+)
+def test_other_differences_are_noticed(name, filename):
+    assert contradiction(release_from_name("a", name), filename)
+
+
+async def test_known_expired_links_cost_no_further_call(bridge_factory, tmp_path):
+    bridge = await bridge_factory([catalog_provider(tmp_path, dead(30))])
+    provider = bridge.services.registry.get("catalogue").provider
+    real, calls = provider.get_links, []
+
+    async def counted(release):
+        calls.append(release.ref)
+        return await real(release)
+
+    provider.get_links = counted
+    await page(bridge, 0)
+    calls.clear()
+    await page(bridge, 0)
+    assert calls == []
+
+
+async def test_failing_source_does_not_hide_the_others(bridge_factory, tmp_path):
+    broken = many(150, "panne")
+    for item in broken:
+        item["name"] = item["name"].replace("1080p", "2160p")
+    bridge = await bridge_factory(
+        [
+            catalog_provider(tmp_path, broken, name="casse"),
+            catalog_provider(tmp_path, many(20), name="bon"),
+        ]
+    )
+
+    async def fails(release):
+        raise RuntimeError("panne")
+
+    bridge.services.registry.get("casse").provider.get_links = fails
+    ids, _ = await page(bridge, 0)
+    assert len(ids) == 20
+
+
+def test_database_of_the_previous_version_is_rebuilt(tmp_path):
+    path = tmp_path / "ancienne.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+    for script in sorted(MIGRATIONS.glob("*.sql"))[:2]:
+        conn.executescript(script.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO schema_migrations VALUES (?)", (int(script.name[:4]),))
+    conn.execute(
+        "INSERT INTO releases VALUES ('vieux','c','movie','film',2020,NULL,NULL,NULL,'{}',NULL,1,1)"
+    )
+    for state in ("waiting_user", "submitted"):
+        conn.execute(
+            "INSERT INTO deliveries (post_url, profile, release_id, title, state, "
+            "next_attempt_at, deadline_at, created_at, updated_at) "
+            "VALUES (?, 'default', 'vieux', 't', ?, 0, 0, 0, 0)",
+            (state, state),
+        )
+    conn.commit()
+    conn.close()
+    database = Database(path)
+    assert database.fetchone("SELECT COUNT(*) AS n FROM releases")["n"] == 0
+    states = dict(database.fetchall("SELECT post_url, state FROM deliveries"))
+    assert states == {"waiting_user": "failed", "submitted": "submitted"}
+    database.close()

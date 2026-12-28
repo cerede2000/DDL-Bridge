@@ -34,6 +34,8 @@ PAGE_BYTES = 128 * 1024
 MAX_HOPS = 5
 MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
+FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
+PAUSE_SECONDS = 30
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
 
 
@@ -149,6 +151,7 @@ class Resolver:
         self.ttl = ttl
         self._probes: dict[str, SafeHttp] = {}
         self._links: dict[str, tuple[float, list[Candidate]]] = {}
+        self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self.stats: dict[str, Counter] = {}
 
     async def close(self) -> None:
@@ -175,6 +178,9 @@ class Resolver:
         cached = self._links.get(item.id)
         if cached and not fresh and cached[0] > time.monotonic():
             return cached[1]
+        failures, resume_at = self._failures.get(instance.id, (0, 0.0))
+        if not fresh and resume_at > time.monotonic():
+            return []  # source en panne : ne rien dépenser pour elle
         if work is not None:
             work.add(item.id)
         try:
@@ -183,7 +189,10 @@ class Resolver:
             )
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
+            pause = PAUSE_SECONDS if failures + 1 >= FAILURES_BEFORE_PAUSE else 0
+            self._failures[instance.id] = (failures + 1, time.monotonic() + pause)
             return []
+        self._failures.pop(instance.id, None)
         if len(self._links) > 2000:
             self._links.clear()
         self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
@@ -385,16 +394,19 @@ class Resolver:
                 resolutions: list[Resolution] = []
                 complete = True
                 for candidate in candidates:
-                    resolution = await self.resolve(
-                        member, candidate, fresh=fresh, work=result.work
-                    )
-                    if resolution.state == State.EXPIRED and not refreshed:
+                    attempt: set[str] = set()
+                    resolution = await self.resolve(member, candidate, fresh=fresh, work=attempt)
+                    result.work |= attempt
+                    # Un verdict « expiré » déjà en cache ne rappelle pas la source.
+                    if resolution.state == State.EXPIRED and attempt and not refreshed:
                         refreshed = True  # une seule nouvelle tentative auprès de la source
-                        renewed = await self.candidates(member, fresh=True)
+                        renewed = await self.candidates(member, fresh=True, work=result.work)
                         for other in dict(split_packages(renewed)).get(name, []):
                             if (other.part, other.filename) == (candidate.part, candidate.filename):
                                 candidate = other
-                                resolution = await self.resolve(member, other, fresh=True)
+                                resolution = await self.resolve(
+                                    member, other, fresh=True, work=result.work
+                                )
                                 break
                     if resolution.state not in states:
                         result.excluded[resolution.state.value] += 1

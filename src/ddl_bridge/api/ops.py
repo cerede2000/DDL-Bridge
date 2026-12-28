@@ -85,6 +85,7 @@ async def _report(services: Services) -> dict:
                 "state": d.state,
                 "detail": d.detail,
                 "attempts": d.attempts,
+                "post_attempts": d.post_attempts,
             }
             for d in services.delivery.list(50)
         ],

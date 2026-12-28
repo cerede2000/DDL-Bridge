@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -196,33 +199,77 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 
 async def usable_groups(
-    services: Services, groups: list[Group], offset: int, limit: int
+    services: Services, groups: list[Group], offset: int, limit: int, pages: str
 ) -> tuple[list[Group], int]:
-    """Versions remettables à RDT, dans l'ordre, et total annoncé.
+    """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
     Seules les vérifications nouvelles (appel à la source ou sonde) entament le
-    budget : les verdicts en cache sont gratuits, donc les pages suivantes
-    avancent. Quand le budget ou le délai s'épuise, le total compte les versions
-    pas encore examinées.
+    budget : les verdicts en cache sont gratuits. Une page arrêtée par le budget
+    ou le délai est plus courte ; la suivante reprend à la version où elle s'est
+    arrêtée, pour n'en sauter aucune.
     """
-    needed = offset + limit
+    start = _resume_at(services, groups, pages, offset)
+    skip = offset if start is None else 0
+    needed = skip + limit
     budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
     deadline = time.monotonic() + services.settings.qualify_budget_seconds
     usable: list[Group] = []
-    examined = spent = 0
-    for group in groups:
-        if len(usable) >= needed or spent >= budget or time.monotonic() >= deadline:
+    position = start or 0
+    spent = 0
+    while position < len(groups) and len(usable) < needed and spent < budget:
+        remaining_time = deadline - time.monotonic()
+        if remaining_time <= 0:
             break
-        result = await services.resolver.qualify(
-            group.members, frozenset({ResolutionState.HOSTER_LINK})
-        )
-        examined += 1
+        group = groups[position]
+        try:
+            result = await asyncio.wait_for(
+                services.resolver.qualify(group.members, frozenset({ResolutionState.HOSTER_LINK})),
+                remaining_time,
+            )
+        except TimeoutError:
+            break
+        position += 1
         spent += result.fresh
         if result.usable:
             usable.append(group)
         else:
             services.excluded.update(result.excluded)
-    return usable, len(usable) + len(groups) - examined
+    page = usable[skip : skip + limit]
+    remaining = len(groups) - position
+    total = (offset - skip) + len(usable) + remaining
+    if remaining and len(page) < limit:
+        total = offset + limit + remaining  # page partielle : la suite existe
+    if position:
+        for next_offset in {offset + limit, offset + len(page)} - {offset}:
+            services.db.execute(
+                "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
+                (
+                    f"page:{pages}:{next_offset}",
+                    groups[position - 1].primary.id,
+                    time.time() + services.settings.cache_ttl_positive,
+                ),
+            )
+    return page, total
+
+
+def _resume_at(services: Services, groups: list[Group], pages: str, offset: int) -> int | None:
+    """Position suivant la dernière version examinée pour la page précédente."""
+    if not offset:
+        return None
+    row = services.db.fetchone(
+        "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
+        (f"page:{pages}:{offset}", time.time()),
+    )
+    if not row:
+        return None
+    return next((i + 1 for i, g in enumerate(groups) if g.primary.id == row["value"]), None)
+
+
+def _pages_key(services: Services, mode: str, params, limit: int) -> str:
+    """Une même recherche, sous les mêmes filtres, partage ses reprises de page."""
+    criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
+    raw = json.dumps([services.engine.fingerprint(services.arr_profile), mode, limit, *criteria])
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
@@ -283,7 +330,8 @@ async def search(services: Services, mode: str, params) -> Response:
     else:
         groups = (await services.engine.search(profile, query)).groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    usable, total = await usable_groups(services, groups, offset, limit)
+    pages = _pages_key(services, mode, params, limit)
+    page, total = await usable_groups(services, groups, offset, limit, pages)
 
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
@@ -291,7 +339,7 @@ async def search(services: Services, mode: str, params) -> Response:
     ET.SubElement(channel, "description").text = "Index DDL local"
     ET.SubElement(channel, "link").text = services.settings.internal_url
     ET.SubElement(channel, f"{{{NEWZNAB_NS}}}response", offset=str(offset), total=str(total))
-    for group in usable[offset : offset + limit]:
+    for group in page:
         _item(services, channel, group.primary)
     return _xml(rss, "application/rss+xml")
 

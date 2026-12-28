@@ -21,6 +21,7 @@ from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
 CACHE_FORMAT = 2  # à incrémenter quand l'identité ou le filtrage changent
+SIZE_TOLERANCE = 0.05  # écart admis entre deux miroirs (arrondis d'affichage)
 
 
 @dataclass
@@ -70,7 +71,11 @@ class SearchResult:
 
 
 def _same_work(a: Release, b: Release) -> bool:
-    """Faux si l'année ou un identifiant connus des deux côtés diffèrent."""
+    """Faux si l'année, un identifiant ou la taille connus des deux côtés
+    diffèrent : ce ne sont alors pas des miroirs d'un même fichier.
+    """
+    if a.size and b.size and abs(a.size - b.size) > SIZE_TOLERANCE * max(a.size, b.size):
+        return False
     pairs = ((a.year, b.year), (a.imdb_id, b.imdb_id), (a.tmdb_id, b.tmdb_id))
     return all(x is None or y is None or x == y for x, y in pairs)
 
@@ -107,12 +112,16 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
     rien ne dirait à laquelle appartiennent les liens demandés ensuite.
     """
     seen: dict[str, str] = {}
+    works: dict[tuple[str, str], object] = {}
     refused: set[str] = set()
     for release in releases:
         identity = release_identity(release)
         content = release.model_dump_json(exclude={"imdb_id", "tmdb_id", "published_at"})
         if seen.setdefault(identity, content) != content:
             refused.add(identity)
+        for name, value in (("imdb", release.imdb_id), ("tmdb", release.tmdb_id)):
+            if value and works.setdefault((identity, name), value) != value:
+                refused.add(identity)
     kept = [r for r in releases if release_identity(r) not in refused]
     return kept, len(releases) - len(kept)
 
@@ -246,14 +255,14 @@ class SearchEngine:
         allowed = {i.id for i in self.registry.enabled(profile.providers)}
         return item.release.provider in allowed and profile.accepts(item.release)
 
-    def _fingerprint(self, profile: Profile) -> str:
+    def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
         sources = sorted(i.fingerprint for i in self.registry.enabled(profile.providers))
         raw = json.dumps([CACHE_FORMAT, profile.model_dump(mode="json"), sources])
         return hashlib.sha256(raw.encode()).hexdigest()
 
     async def search(self, profile: Profile, query: SearchQuery) -> SearchResult:
-        raw = self._fingerprint(profile) + query.model_dump_json()
+        raw = self.fingerprint(profile) + query.model_dump_json()
         key = hashlib.sha256(raw.encode()).hexdigest()
         lock_key = f"{profile.id}:{key}"
         lock = self._locks.get(lock_key)

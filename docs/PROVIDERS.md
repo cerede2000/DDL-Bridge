@@ -28,7 +28,11 @@ langues et groupe (`edition_key` dans `ddl_bridge.sdk`). Règles :
   saison, épisode, groupe, VFQ/VFF) est écarté.
 
 Un nom de fichier opaque (`?abc123`) ne permet aucune vérification : là, seul le
-fournisseur garantit la correspondance.
+fournisseur garantit la correspondance. Ce que le nom de la release dit lui-même
+n'est jamais compté comme une contradiction.
+
+Entre deux sources, des versions ne servent de miroirs que si leurs tailles,
+quand elles sont connues, diffèrent de moins de 5 %.
 
 ## Catalogue JSON (`json_catalog`)
 

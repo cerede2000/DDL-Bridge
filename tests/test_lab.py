@@ -32,9 +32,11 @@ def good() -> list[dict]:
     return [task("radarr", 1), task("sonarr", 2)]
 
 
-def stub(monkeypatch, tasks, delivered: int = 2, states=("submitted", "submitted")):
+def stub(
+    monkeypatch, tasks, delivered: int = 2, states=("submitted", "submitted"), attempts: int = 1
+):
     logs = "INFO ddl_bridge.rdt liens remis à RDT (1)\n" * delivered
-    diagnostics = {"deliveries": [{"state": s, "release": f"r{i}"} for i, s in enumerate(states)]}
+    diagnostics = {"deliveries": [{"state": s, "post_attempts": attempts} for s in states]}
     monkeypatch.setattr(lab, "rdt_tasks", lambda: tasks)
     monkeypatch.setattr(lab, "compose", lambda *a: logs)
     monkeypatch.setattr(lab, "bridge_diagnostics", lambda: diagnostics, raising=False)
@@ -59,6 +61,7 @@ BROKEN = {
     "autre_url": ([task("radarr", 1, postUrl="http://autre/x"), task("sonarr", 2)], {}),
     "mauvaise_release": ([task("radarr", 1, rdName="Autre.2010"), task("sonarr", 2)], {}),
     "double_remise": (good(), {"delivered": 3}),
+    "second_envoi_refuse": (good(), {"attempts": 2}),
     "remise_en_echec": (good(), {"states": ("submitted", "failed")}),
 }
 
@@ -85,28 +88,51 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(lab, "wait", once)
 
 
-def aiostreams_with(monkeypatch, streams):
+def aiostreams_with(monkeypatch, path: str | None, *, named: bool = True):
+    """Un flux par œuvre ; « {name} » reçoit le nom de la release attendue."""
+
     def call(url, body=None, method=None, key="", timeout=90):
         if url.endswith("/api/v1/user"):
             return {"data": {"uuid": "u", "encryptedPassword": "p"}}
-        return {"streams": streams} if "/stream/" in url else {"success": True}
+        if "/stream/" not in url:
+            return {"success": True}
+        if path is None:
+            return {"streams": []}
+        name = lab.EXPECTED["radarr" if "/movie/" in url else "sonarr"] + "MULTi.mp4"
+        stream = {"name": "x", "url": path.replace("{name}", name)}
+        if named:
+            stream["behaviorHints"] = {"filename": name}
+        return {"streams": [stream]}
 
     monkeypatch.setattr(lab, "call", call)
 
 
 def test_no_stream_exits_non_zero(monkeypatch):
-    aiostreams_with(monkeypatch, [])
+    aiostreams_with(monkeypatch, None)
     with pytest.raises(SystemExit):
         lab.aiostreams()
 
 
 def test_playable_stream_is_really_read(monkeypatch, media):
-    aiostreams_with(monkeypatch, [{"name": "x", "url": f"{media}/media/demo.mp4"}])
+    aiostreams_with(monkeypatch, media + "/media/{name}")
     lab.aiostreams()
 
 
 @pytest.mark.parametrize("path", ["/status/404", "/no-range", "/page"])
 def test_unplayable_stream_exits_non_zero(monkeypatch, media, path):
-    aiostreams_with(monkeypatch, [{"name": "x", "url": media + path}])
+    aiostreams_with(monkeypatch, media + path + "?{name}")
     with pytest.raises(SystemExit):
         lab.aiostreams()
+
+
+@pytest.mark.parametrize("path, named", [("/media/{name}", False), ("/media/Un.Autre.mp4", True)])
+def test_another_file_exits_non_zero(monkeypatch, media, path, named):
+    aiostreams_with(monkeypatch, media + path, named=named)
+    with pytest.raises(SystemExit):
+        lab.aiostreams()
+
+
+def test_unknown_step_exits_non_zero():
+    with pytest.raises(SystemExit) as stop:
+        lab.main(["chian"])
+    assert stop.value.code not in (0, None)
