@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Essai de bout en bout de l'image avec le catalogue de démonstration.
-#   scripts/smoke.sh            (construit si besoin, puis nettoie)
+#   scripts/smoke.sh            (construit les sources présentes, puis nettoie)
+#   DDL_BRIDGE_IMAGE=… scripts/smoke.sh   (essaie une image déjà construite)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,6 +9,13 @@ export BRIDGE_HOST_PORT="${BRIDGE_HOST_PORT:-18787}" MEDIA_HOST_PORT="${MEDIA_HO
 export CONFIG_PATH="${CONFIG_PATH:-./config}"
 compose=(docker compose -p ddl-bridge-smoke -f compose.yaml -f compose.test.yaml)
 trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1' EXIT
+
+# Sans image imposée, on construit : sinon Compose tirerait l'image publiée et
+# l'essai porterait sur elle au lieu des sources.
+if [ -z "${DDL_BRIDGE_IMAGE:-}" ]; then
+  export DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke
+  "${compose[@]}" build ddl-bridge
+fi
 
 "${compose[@]}" up -d --wait --wait-timeout 90
 base="http://127.0.0.1:${BRIDGE_HOST_PORT}"
