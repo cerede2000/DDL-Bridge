@@ -21,6 +21,8 @@ de métadonnées ; derrière un proxy, définir `LAB_HTTP_PROXY`.
 6. Une seule remise par tâche, aucune erreur dans le journal du bridge, contrôle
    refait 30 secondes plus tard.
 7. Sur les flux donnés par AIOStreams : HEAD 200, GET Range 206 et début de MP4.
+8. Média qui exige un en-tête secret : le bridge ne le propose qu'à travers
+   MediaFlow, lu en HEAD 200 puis 206, directement et par AIOStreams.
 
 Toute assertion non tenue termine le script avec un code non nul. Chaque passage
 repart de zéro et teste l'image construite depuis les sources présentes
@@ -36,6 +38,7 @@ repart de zéro et teste l'image construite depuis les sources présentes
 | linuxserver/radarr | 7.1.2.11103 |
 | viren070/aiostreams | v2.39.3 |
 | flaresolverr/flaresolverr (profil `browser`) | v3.5.2 |
+| mhdzumair/mediaflow-proxy | `latest` épinglée par empreinte |
 
 ## Essai du navigateur optionnel
 

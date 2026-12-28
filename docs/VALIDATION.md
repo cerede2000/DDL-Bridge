@@ -26,6 +26,11 @@ Trois niveaux, à ne pas confondre :
 | Fournisseurs JSON, HTTP/WebDAV, Internet Archive, distant, plugin externe | contrat | `test_providers.py` |
 | Le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
 | Image non root, lecture seule, démarrage sans secret | conteneurs | `scripts/smoke.sh`, CI |
+| Cache de résolution et profils suivent la configuration, après redémarrage | contrat | `test_audit_00f212e.py` |
+| Fichier d'une autre œuvre ou remplacé sous la même référence refusé | contrat | `test_audit_00f212e.py` |
+| Média à en-tête secret lu à travers MediaFlow (bridge et AIOStreams) | conteneurs | `lab/setup.py`, `test_lab.py` |
+| Image étiquetée par son commit, labels OCI vérifiés | conteneurs | `scripts/image.sh` |
+| Retour à `ca8ce07` sur une base migrée, puis nouvelle mise à jour | conteneurs (manuel) | 2026-12-28 |
 
 ## Limites restantes par intégration
 
@@ -54,6 +59,11 @@ Trois niveaux, à ne pas confondre :
 - Le flux des nouveautés porte sur les 500 dernières releases connues.
 - La recherche par `tmdbid` n'est annoncée qu'avec une clé TMDB.
 
+**Identité des fichiers**
+- Elle repose sur le nom et la taille. Un fichier au nom sans indice, ou un
+  remplacement de même taille sous le même nom, ne se voit pas. Détail :
+  [AUDIT-00f212e.md](AUDIT-00f212e.md#limites-restantes).
+
 **AIOStreams et Stremio**
 - Vérifié via AIOStreams 2.39.3, pas sur un lecteur.
 - Une URL directe déjà remise à un lecteur reste utilisable après un changement
@@ -67,7 +77,8 @@ Trois niveaux, à ne pas confondre :
   en répond seul. Un plugin ou un fournisseur distant doit filtrer ses liens sur
   l'édition entière (voir [PROVIDERS.md](PROVIDERS.md)).
 
-**MediaFlow** : contrat seulement.
+**MediaFlow** : essayé avec un média synthétique en HTTP simple, pas en HLS ni
+derrière un reverse proxy.
 
 **FlareSolverr** : vérifié à la main avant ces corrections. Avec une instance
 FlareSolverr existante, le filtrage réseau du profil `browser` ne s'applique pas.

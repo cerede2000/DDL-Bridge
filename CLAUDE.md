@@ -30,6 +30,7 @@ uv run pytest -q                          # tests
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src
 docker compose config -q                  # validation Compose
+scripts/image.sh                          # image du dernier commit, vérifiée
 lab/run_lab.sh                            # banc Prowlarr/Arr/RDT jetable
 ```
 

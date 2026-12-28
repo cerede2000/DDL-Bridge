@@ -21,7 +21,7 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | Thenewchicken55/nodebrid | a0c975f | MIT | modèles de résultat | **Référence**. |
 | vatax3/ranger | 9885d8a | MIT | `core/netsafety.py`, `core/search.py` | **Référence** : liste de plages bloquées ; réécrit plus strict (IP épinglée, RFC1918 bloqué par défaut). Verrou par clé de recherche repris dans son principe. |
 | genevieveringot/darkiarr | 6188abd | MIT | README | **Référence** (séparation indexeur/client). Émulation **écartée**. |
-| cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement**. |
+| cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Image officielle essayée sur le banc, épinglée dans `lab/compose.yaml`, non redistribuée. |
 | FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
 
 ## RDT déployé
