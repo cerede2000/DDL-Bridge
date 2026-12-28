@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import logging
 import re
@@ -53,6 +54,7 @@ class Instance:
     policy: HostPolicy
     timeout: float
     allow_render: bool = False
+    fingerprint: str = ""  # configuration et version, pour le cache de recherche
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
@@ -136,8 +138,19 @@ class ProviderRegistry:
         context = ProviderContext(
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )
+        fingerprint = hashlib.sha256(
+            f"{conf.model_dump_json()}{manifest.model_dump_json()}".encode()
+        ).hexdigest()
         return Instance(
-            conf.id, conf.type, manifest, cls(context), http, policy, timeout, conf.allow_render
+            conf.id,
+            conf.type,
+            manifest,
+            cls(context),
+            http,
+            policy,
+            timeout,
+            conf.allow_render,
+            fingerprint,
         )
 
     async def start(self) -> None:

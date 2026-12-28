@@ -49,9 +49,12 @@ async def manifest(token: str, request: Request) -> Response:
     return JSONResponse(manifest_body())
 
 
-def _play_url(services: Services, item: Stored, candidate: Candidate, filename: str) -> str:
+def _play_url(
+    services: Services, item: Stored, candidate: Candidate, filename: str, profile: str
+) -> str:
     expires = int(time.time()) + 6 * 3600
-    payload = f"{item.id}.{services.resolver._key(candidate)}.{expires}"
+    # Le profil voyage avec le lien : ses filtres sont réappliqués à la lecture.
+    payload = f"{item.id}.{services.resolver._key(candidate)}.{expires}.{profile}"
     opaque = urlsafe_b64encode(payload.encode()).decode().rstrip("=")
     signature = services.signer.sign("play", payload)
     return f"{services.settings.public_url}/play/{opaque}.{signature}/{quote(filename, safe='')}"
@@ -72,7 +75,12 @@ def _size_text(size: int | None) -> str:
 
 
 async def _stream(
-    services: Services, item: Stored, candidate: Candidate, resolution, mirror: int
+    services: Services,
+    item: Stored,
+    candidate: Candidate,
+    resolution,
+    mirror: int,
+    profile: str,
 ) -> dict | None:
     release = item.release
     hls = resolution.state == ResolutionState.PLAYABLE_HLS
@@ -89,7 +97,7 @@ async def _stream(
     elif not _reachable_by_player(services, resolution.url):
         return None
     elif resolution.expires_at:
-        url = _play_url(services, item, candidate, filename)
+        url = _play_url(services, item, candidate, filename, profile)
     else:
         url = resolution.url
     details = [
@@ -126,7 +134,9 @@ def _matches_episode(candidate: Candidate, season: int | None, episode: int | No
     return parsed.season == season and episode in parsed.episodes
 
 
-async def group_streams(services: Services, group: Group, query: SearchQuery) -> list[dict]:
+async def group_streams(
+    services: Services, group: Group, query: SearchQuery, profile: str
+) -> list[dict]:
     result = await services.resolver.qualify(group.members, PLAYABLE_STATES)
     services.excluded.update(result.excluded)
     streams: list[dict] = []
@@ -138,7 +148,9 @@ async def group_streams(services: Services, group: Group, query: SearchQuery) ->
         is_pack = release.type == MediaType.SERIES and not release.episodes
         if is_pack and not _matches_episode(candidate, query.season, query.episode):
             continue
-        stream = await _stream(services, package.member, candidate, resolution, len(streams))
+        stream = await _stream(
+            services, package.member, candidate, resolution, len(streams), profile
+        )
         if stream:
             streams.append(stream)
         if len(streams) >= MAX_PER_GROUP:
@@ -166,7 +178,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     result = await services.engine.search(profile, query)
     streams: list[dict] = []
     for group in result.groups[:MAX_GROUPS]:
-        streams += await group_streams(services, group, query)
+        streams += await group_streams(services, group, query, profile.id)
     return JSONResponse({"streams": streams}, headers={"Cache-Control": "max-age=60"})
 
 
@@ -177,14 +189,15 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     try:
         encoded, signature = opaque.rsplit(".", 1)
         payload = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
-        release_id, link_key, expires = payload.split(".")
+        release_id, link_key, expires, profile_id = payload.split(".", 3)
         valid = services.signer.verify(signature, "play", payload) and int(expires) > time.time()
     except (ValueError, UnicodeDecodeError):
         valid = False
     if not valid:
         return Response(status_code=404)
     item = services.engine.load(release_id)
-    if item is None or services.registry.get(item.release.provider) is None:
+    profile = services.profiles.get(profile_id)
+    if item is None or profile is None or not services.engine.admits(profile, item):
         return Response(status_code=404)
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):

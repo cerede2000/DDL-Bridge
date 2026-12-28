@@ -112,22 +112,48 @@ def caps(services: Services) -> Response:
     return _xml(root)
 
 
-def _number(value: str | None, prefix: str) -> int | None:
-    if not value:
+def _digits(value: str | None, pattern: str) -> int | None:
+    """None si absent ; ValueError (« Incorrect parameter ») si mal formé."""
+    text = (value or "").strip()
+    if not text:
         return None
-    match = re.fullmatch(rf"{prefix}?(\d{{1,4}})", value.strip(), re.IGNORECASE)
+    match = re.fullmatch(pattern, text)
     if not match:
-        raise ValueError(value)
+        raise ValueError("paramètre numérique invalide")
     return int(match.group(1))
+
+
+def _imdb_id(value: str | None) -> str | None:
+    if not (value or "").strip():
+        return None
+    identifier = normalize_imdb(value)
+    if identifier is None:
+        raise ValueError("identifiant IMDb invalide")
+    return identifier
+
+
+def _tmdb_id(value: str | None) -> int | None:
+    identifier = _digits(value, r"([0-9]{1,9})")
+    if identifier == 0:
+        raise ValueError("identifiant TMDB invalide")
+    return identifier
+
+
+def _season(value: str | None) -> int | None:
+    return _digits(value, r"[Ss]?([0-9]{1,4})")
+
+
+def _episode(value: str | None) -> int | None:
+    return _digits(value, r"[Ee]?([0-9]{1,4})")
 
 
 async def build_query(services: Services, mode: str, params) -> SearchQuery | None:
     """None : flux des nouveautés (aucun critère)."""
     text = (params.get("q") or "").strip()[:200] or None
-    imdb = normalize_imdb(params.get("imdbid"))
-    tmdb = _number(params.get("tmdbid"), "")
-    season = _number(params.get("season"), "s")
-    episode = _number(params.get("ep"), "e")
+    imdb = _imdb_id(params.get("imdbid"))
+    tmdb = _tmdb_id(params.get("tmdbid"))
+    season = _season(params.get("season"))
+    episode = _episode(params.get("ep"))
     if not (text or imdb or tmdb or season is not None):
         return None
     media_type = {"movie": MediaType.MOVIE, "tvsearch": MediaType.SERIES}.get(mode)
@@ -170,24 +196,33 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 
 async def usable_groups(
-    services: Services, groups: list[Group], needed: int
+    services: Services, groups: list[Group], offset: int, limit: int
 ) -> tuple[list[Group], int]:
-    """Versions remettables à RDT, dans l'ordre, avec une résolution bornée."""
+    """Versions remettables à RDT, dans l'ordre, et total annoncé.
+
+    Seules les vérifications nouvelles (appel à la source ou sonde) entament le
+    budget : les verdicts en cache sont gratuits, donc les pages suivantes
+    avancent. Quand le budget ou le délai s'épuise, le total compte les versions
+    pas encore examinées.
+    """
+    needed = offset + limit
+    budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
+    deadline = time.monotonic() + services.settings.qualify_budget_seconds
     usable: list[Group] = []
-    examined = 0
+    examined = spent = 0
     for group in groups:
-        if len(usable) >= needed or examined >= services.settings.max_qualify:
+        if len(usable) >= needed or spent >= budget or time.monotonic() >= deadline:
             break
-        examined += 1
         result = await services.resolver.qualify(
             group.members, frozenset({ResolutionState.HOSTER_LINK})
         )
+        examined += 1
+        spent += result.fresh
         if result.usable:
             usable.append(group)
         else:
             services.excluded.update(result.excluded)
-    remaining = len(groups) - examined
-    return usable, len(usable) + (remaining if examined < services.settings.max_qualify else 0)
+    return usable, len(usable) + len(groups) - examined
 
 
 def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
@@ -248,7 +283,7 @@ async def search(services: Services, mode: str, params) -> Response:
     else:
         groups = (await services.engine.search(profile, query)).groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    usable, total = await usable_groups(services, groups, offset + limit)
+    usable, total = await usable_groups(services, groups, offset, limit)
 
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
@@ -308,7 +343,8 @@ async def nzb(release_id: str, request: Request) -> Response:
     if expires < time.time():
         return error(300, "Link expired", 410)
     stored = services.engine.load(release_id)
-    if stored is None or services.registry.get(stored.release.provider) is None:
+    wanted = services.profiles.get(profile) or services.arr_profile
+    if stored is None or not services.engine.admits(wanted, stored):
         return error(300, "No such item", 404)
     headers = {"Content-Disposition": f'attachment; filename="{_safe(arr_title(stored))}.nzb"'}
     if request.method == "HEAD":  # un aperçu ne provoque jamais de remise
@@ -316,7 +352,7 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not services.settings.grab_supported:
         return error(900, "Automated grab unavailable: RDT debrid provider has no DDL support", 503)
     result = await services.resolver.qualify(
-        services.siblings(stored, services.profiles.get(profile) or services.arr_profile),
+        services.siblings(stored, wanted),
         frozenset({ResolutionState.HOSTER_LINK}),
     )
     if not result.usable:

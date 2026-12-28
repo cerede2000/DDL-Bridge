@@ -20,6 +20,7 @@ from ddl_bridge.sdk import Release, SearchQuery, release_identity
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
+CACHE_FORMAT = 2  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass
@@ -124,6 +125,7 @@ def quality_order(group: Group) -> tuple:
         RESOLUTION_ORDER.get(r.resolution, 4),
         SOURCE_ORDER.get(r.source or "", 99),
         -(r.size or 0),
+        group.primary.id,  # ordre stable d'une page à l'autre
     )
 
 
@@ -230,12 +232,7 @@ class SearchEngine:
         )
         if not row:
             return None
-        items = [self.load(i) for i in json.loads(row["release_ids"])]
-        return [
-            item
-            for item in items
-            if item is not None and self.registry.get(item.release.provider) is not None
-        ]
+        return [self.load(i) for i in json.loads(row["release_ids"])]  # type: ignore[misc]
 
     def _cache_put(self, profile: str, key: str, ids: list[str], ttl: int) -> None:
         self.db.execute(
@@ -244,8 +241,20 @@ class SearchEngine:
             (profile, key, json.dumps(ids), time.time() + ttl),
         )
 
+    def admits(self, profile: Profile, item: Stored) -> bool:
+        """Filtres actuels : profil et fournisseurs qui lui sont ouverts."""
+        allowed = {i.id for i in self.registry.enabled(profile.providers)}
+        return item.release.provider in allowed and profile.accepts(item.release)
+
+    def _fingerprint(self, profile: Profile) -> str:
+        """Ce dont dépend un résultat mis en cache, hors la requête."""
+        sources = sorted(i.fingerprint for i in self.registry.enabled(profile.providers))
+        raw = json.dumps([CACHE_FORMAT, profile.model_dump(mode="json"), sources])
+        return hashlib.sha256(raw.encode()).hexdigest()
+
     async def search(self, profile: Profile, query: SearchQuery) -> SearchResult:
-        key = hashlib.sha256(query.model_dump_json().encode()).hexdigest()
+        raw = self._fingerprint(profile) + query.model_dump_json()
+        key = hashlib.sha256(raw.encode()).hexdigest()
         lock_key = f"{profile.id}:{key}"
         lock = self._locks.get(lock_key)
         if lock is None:
@@ -253,6 +262,7 @@ class SearchEngine:
         async with lock:
             cached = self._cache_get(profile.id, key)
             if cached is not None:
+                cached = [i for i in cached if i is not None and self.admits(profile, i)]
                 return SearchResult(self._finalize(cached), cached=True)
             instances = self.registry.enabled(profile.providers)
             results = await asyncio.gather(
@@ -320,9 +330,7 @@ class SearchEngine:
             "ORDER BY first_seen DESC LIMIT ?",
             (limit,),
         )
-        allowed = {i.id for i in self.registry.enabled(profile.providers)}
-        items = [self._stored(row) for row in rows]
-        items = [i for i in items if i.release.provider in allowed and profile.accepts(i.release)]
+        items = [i for i in map(self._stored, rows) if self.admits(profile, i)]
         groups = group_releases(items)
         groups.sort(key=lambda g: (-g.primary.published, g.primary.id))
         return groups

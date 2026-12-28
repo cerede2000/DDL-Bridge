@@ -135,18 +135,20 @@ class Services:
         return self.profiles.get(name) or (self.profiles["default"] if name == "default" else None)
 
     def siblings(self, item: Stored, profile: Profile) -> list[Stored]:
-        """La release et ses éditions identiques chez d'autres fournisseurs."""
+        """La release et ses éditions identiques chez d'autres fournisseurs ;
+        vide si le profil ou ses fournisseurs ne l'admettent plus.
+        """
+        if not self.engine.admits(profile, item):
+            return []
         rows = self.db.fetchall(
             "SELECT id FROM releases WHERE media_type = ? AND norm_title = "
             "(SELECT norm_title FROM releases WHERE id = ?) AND season IS ? LIMIT 200",
             (item.release.type, item.id, item.release.season),
         )
-        allowed = {i.id for i in self.registry.enabled(profile.providers)}
         stored = [
             s
             for row in rows
-            if (s := self.engine.load(row["id"]))
-            and (s.id == item.id or (s.release.provider in allowed and profile.accepts(s.release)))
+            if (s := self.engine.load(row["id"])) and self.engine.admits(profile, s)
         ]
         stored.sort(key=lambda s: s.id != item.id)  # la release demandée reste principale
         for group in group_releases(stored):
@@ -160,6 +162,8 @@ class Services:
         if item is None:
             return [], "release_inconnue"
         profile = self.profiles.get(profile_id) or self.profiles["default"]
+        if not self.engine.admits(profile, item):
+            return [], "hors_profil"
         result = await self.resolver.qualify(
             self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
         )

@@ -245,6 +245,7 @@ async def test_tmdb_identifiers(bridge_factory, tmp_path, tmdb_id):
 @pytest.mark.parametrize(
     "params",
     [
+        {"imdbid": "abc"},
         {"tmdbid": "abc"},
         {"tmdbid": "12a"},
         {"tmdbid": "-5"},

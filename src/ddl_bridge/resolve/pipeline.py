@@ -94,6 +94,11 @@ class Package:
 class Qualification:
     packages: list[Package] = field(default_factory=list)  # conditionnements utilisables
     excluded: Counter = field(default_factory=Counter)  # état → nombre de candidats
+    work: set[str] = field(default_factory=set)  # ce qui a dû être vérifié à nouveau
+
+    @property
+    def fresh(self) -> bool:
+        return bool(self.work)
 
     @property
     def usable(self) -> bool:
@@ -161,13 +166,17 @@ class Resolver:
             )
         return client
 
-    async def candidates(self, item: Stored, *, fresh: bool = False) -> list[Candidate]:
+    async def candidates(
+        self, item: Stored, *, fresh: bool = False, work: set[str] | None = None
+    ) -> list[Candidate]:
         instance = self.registry.get(item.release.provider)
         if instance is None:
             return []
         cached = self._links.get(item.id)
         if cached and not fresh and cached[0] > time.monotonic():
             return cached[1]
+        if work is not None:
+            work.add(item.id)
         try:
             links = await asyncio.wait_for(
                 instance.provider.get_links(item.release), instance.timeout
@@ -185,7 +194,12 @@ class Resolver:
         return hashlib.sha256(candidate.url.encode()).hexdigest()[:32]
 
     async def resolve(
-        self, item: Stored, candidate: Candidate, *, fresh: bool = False
+        self,
+        item: Stored,
+        candidate: Candidate,
+        *,
+        fresh: bool = False,
+        work: set[str] | None = None,
     ) -> Resolution:
         if refused := _other_edition(item.release, _file_name(candidate)):
             return refused
@@ -198,6 +212,8 @@ class Resolver:
             )
             if row:
                 return Resolution.model_validate_json(row["payload"])
+        if work is not None:
+            work.add(key)
         instance = self.registry.get(item.release.provider)
         if instance is None:
             return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
@@ -360,7 +376,7 @@ class Resolver:
         """
         result = Qualification()
         for member in members:
-            links = await self.candidates(member, fresh=fresh)
+            links = await self.candidates(member, fresh=fresh, work=result.work)
             refreshed = False
             for name, candidates in split_packages(links)[:MAX_PACKAGES]:
                 if not is_complete(candidates):
@@ -369,7 +385,9 @@ class Resolver:
                 resolutions: list[Resolution] = []
                 complete = True
                 for candidate in candidates:
-                    resolution = await self.resolve(member, candidate, fresh=fresh)
+                    resolution = await self.resolve(
+                        member, candidate, fresh=fresh, work=result.work
+                    )
                     if resolution.state == State.EXPIRED and not refreshed:
                         refreshed = True  # une seule nouvelle tentative auprès de la source
                         renewed = await self.candidates(member, fresh=True)
