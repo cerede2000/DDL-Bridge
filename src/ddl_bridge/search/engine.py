@@ -20,7 +20,7 @@ from ddl_bridge.sdk import Release, SearchOutcome, SearchQuery, release_identity
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
-CACHE_FORMAT = 4  # à incrémenter quand l'identité ou le filtrage changent
+CACHE_FORMAT = 5  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass

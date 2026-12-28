@@ -261,3 +261,21 @@ def test_release_model_requires_identity():
 
 def test_default_profile_accepts_everything():
     assert Profile().accepts(Release(ref="a", name="x", title="x", type="movie"))
+
+
+@pytest.mark.parametrize("status", ["partial", "verification_required"])
+async def test_remote_http_explicit_search_outcome(load, fake, monkeypatch, status):
+    provider = (await load(instance("remote_http", url=fake))).get("src").provider
+    body = {
+        "status": status,
+        "releases": [{"ref": "r1", "name": NAME, "title": "Film", "type": "movie", "year": 2020}],
+    }
+
+    async def remote(path, payload):
+        assert path == "/v1/search"
+        return body
+
+    monkeypatch.setattr(provider, "_call", remote)
+    result = await provider.search(query())
+    assert result.status == status
+    assert len(result.releases) == (0 if status == "verification_required" else 1)

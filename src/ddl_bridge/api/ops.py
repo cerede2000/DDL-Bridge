@@ -68,6 +68,7 @@ async def _report(services: Services) -> dict:
                 "detail": instance.detail,
                 "last_search": last.public() if last else None,
                 "resolutions": dict(services.resolver.stats.get(instance.id, {})),
+                "resolutions_scope": "cumulative_since_start_or_reload",
             }
         )
     return {

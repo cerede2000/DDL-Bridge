@@ -12,13 +12,14 @@ from collections import Counter
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from urllib.parse import urlencode
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from fastapi import APIRouter, Request, Response
 
 from ddl_bridge import __version__
 from ddl_bridge.metadata.resolver import normalize_imdb
-from ddl_bridge.parsing.release import parse_release
+from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
@@ -160,8 +161,6 @@ async def build_query(services: Services, mode: str, params) -> SearchQuery | No
     tmdb = _tmdb_id(params.get("tmdbid"))
     season = _season(params.get("season"))
     episode = _episode(params.get("ep"))
-    if not (text or imdb or tmdb or season is not None):
-        return None
     media_type = {"movie": MediaType.MOVIE, "tvsearch": MediaType.SERIES}.get(mode)
     if media_type is None:
         wanted = _wanted_categories(params.get("cat"))
@@ -169,15 +168,35 @@ async def build_query(services: Services, mode: str, params) -> SearchQuery | No
             media_type = MediaType.MOVIE
         elif wanted and all(c >= 5000 for c in wanted):
             media_type = MediaType.SERIES
+    if not (text or imdb or tmdb or season is not None or episode is not None):
+        return None
     year = None
     if text:
-        parsed = parse_release(text)
-        if parsed.season is not None and season is None:
-            season = parsed.season
-            episode = parsed.episodes[0] if parsed.episodes and episode is None else episode
-        year = parsed.year
-        text = parsed.title or text
-    if season is not None and media_type is None:
+        if media_type == MediaType.SERIES or season is not None or episode is not None:
+            # Un titre de série n'est pas un nom de release. Ne pas supprimer
+            # ses années, langues ou mots techniques éventuellement légitimes.
+            parsed_season, parsed_episodes, position = parse_episode(text)
+            if position is not None and position > 0:
+                if season is not None and season != parsed_season:
+                    raise ValueError("saison contradictoire")
+                season = parsed_season
+                if episode is not None and parsed_episodes and episode not in parsed_episodes:
+                    raise ValueError("episode contradictoire")
+                if episode is None and len(parsed_episodes) == 1:
+                    episode = parsed_episodes[0]
+                text = text[:position].rstrip(" ._-([") or text
+        else:
+            parsed = parse_release(text)
+            if parsed.season is not None and season is None:
+                season = parsed.season
+                episode = parsed.episodes[0] if parsed.episodes and episode is None else episode
+            year = parsed.year
+            text = parsed.title or text
+    if episode is not None and season is None:
+        raise ValueError("episode sans saison")
+    if season is not None:
+        if media_type == MediaType.MOVIE:
+            raise ValueError("saison pour un film")
         media_type = MediaType.SERIES
     media = None
     if imdb or tmdb:
@@ -211,16 +230,18 @@ async def usable_groups(
     ou le délai est plus courte ; la suivante reprend à la version où elle s'est
     arrêtée, pour n'en sauter aucune.
     """
-    start = _resume_at(services, groups, pages, offset)
-    skip = offset if start is None else 0
+    cursor = _resume_at(services, groups, pages, offset)
+    start, previous = cursor if cursor is not None else (0, 0)
+    skip = offset if cursor is None else 0
     needed = skip + limit
     budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
     started = time.monotonic()
     deadline = started + services.settings.qualify_budget_seconds
     excluded: Counter[str] = Counter()
+    verdicts: dict[str, Counter[str]] = {}
     stop_reason = "complete"
     usable: list[Group] = []
-    position = start or 0
+    position = start
     spent = 0
     while position < len(groups) and len(usable) < needed and spent < budget:
         remaining_time = deadline - time.monotonic()
@@ -239,22 +260,29 @@ async def usable_groups(
         position += 1
         spent += result.fresh
         excluded.update(result.excluded)
+        for provider, counts in result.verdicts.items():
+            verdicts.setdefault(provider, Counter()).update(counts)
         if result.usable:
             usable.append(group)
         else:
             services.excluded.update(result.excluded)
     page = usable[skip : skip + limit]
     remaining = len(groups) - position
-    total = (offset - skip) + len(usable) + remaining
-    if remaining and len(page) < limit:
-        total = offset + limit + remaining  # page partielle : la suite existe
-    if position:
-        for next_offset in {offset + limit, offset + len(page)} - {offset}:
+    # Le total est un majorant réel des groupes qualifiables, jamais un
+    # nombre de places de pagination. Un curseur conserve le nombre réellement
+    # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
+    total = previous + len(usable) + remaining
+    next_offset = None
+    if remaining and position > start and len(usable) >= skip:
+        returned = previous + len(usable)
+        next_offset = returned if page else offset + limit
+        value = json.dumps({"id": groups[position - 1].primary.id, "returned": returned})
+        for following in {next_offset, offset + limit} - {offset}:
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
                 (
-                    f"page:{pages}:{next_offset}",
-                    groups[position - 1].primary.id,
+                    f"page:{pages}:{following}",
+                    value,
                     time.time() + services.settings.cache_ttl_positive,
                 ),
             )
@@ -262,17 +290,25 @@ async def usable_groups(
         stop_reason = "page_limit" if len(usable) >= needed else "budget_exhausted"
     report = {
         "status": stop_reason,
-        "groups_examined": position - (start or 0),
+        "groups_examined": position - start,
+        "groups_total": len(groups),
+        "offset": previous if cursor is not None else offset,
+        "total_upper_bound": total,
+        "next_offset": next_offset,
+        "total_exact": remaining == 0,
         "groups_remaining": remaining,
         "groups_returned": len(page),
         "fresh_groups": spent,
         "excluded_candidates": dict(excluded),
+        "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
     return page, total, report
 
 
-def _resume_at(services: Services, groups: list[Group], pages: str, offset: int) -> int | None:
+def _resume_at(
+    services: Services, groups: list[Group], pages: str, offset: int
+) -> tuple[int, int] | None:
     """Position suivant la dernière version examinée pour la page précédente."""
     if not offset:
         return None
@@ -282,13 +318,33 @@ def _resume_at(services: Services, groups: list[Group], pages: str, offset: int)
     )
     if not row:
         return None
-    return next((i + 1 for i, g in enumerate(groups) if g.primary.id == row["value"]), None)
+    try:
+        cursor = json.loads(row["value"])
+        identity, returned = cursor["id"], cursor["returned"]
+        if not isinstance(returned, int) or returned < 0:
+            return None
+    except (ValueError, KeyError, TypeError):
+        return None
+    for i, group in enumerate(groups):
+        if group.primary.id == identity and returned <= i + 1:
+            return i + 1, returned
+    return None
 
 
-def _pages_key(services: Services, mode: str, params, limit: int) -> str:
+def _pages_key(services: Services, mode: str, params, limit: int, groups: list[Group]) -> str:
     """Une même recherche, sous les mêmes filtres, partage ses reprises de page."""
     criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
-    raw = json.dumps([services.engine.fingerprint(services.arr_profile), mode, limit, *criteria])
+    # Ne pas reprendre un curseur si l'index ou l'ordre des éditions a changé.
+    raw = json.dumps(
+        [
+            2,
+            services.engine.fingerprint(services.arr_profile),
+            mode,
+            limit,
+            *criteria,
+            [[m.id for m in g.members] for g in groups],
+        ]
+    )
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -360,8 +416,25 @@ async def search(services: Services, mode: str, params) -> Response:
         search_result = await services.engine.search(profile, query)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    pages = _pages_key(services, mode, params, limit)
+    pages = _pages_key(services, mode, params, limit, groups)
     page, total, qualification = await usable_groups(services, groups, offset, limit, pages)
+    request_id = uuid4().hex
+    qualification.update(
+        {
+            "request_id": request_id,
+            "mode": mode,
+            "media_type": query.media_type if query else None,
+            "season": query.season if query else None,
+            "episode": query.episode if query else None,
+            "search_cached": search_result.cached if search_result else None,
+            "search_partial": search_result.partial if search_result else None,
+            "provider_reports": [r.public() for r in search_result.reports]
+            if search_result
+            else [],
+        }
+    )
+    if search_result and search_result.partial:
+        qualification["total_exact"] = False
     services.last_qualification["newznab"] = qualification
 
     rss = ET.Element("rss", version="2.0")
@@ -369,11 +442,20 @@ async def search(services: Services, mode: str, params) -> Response:
     ET.SubElement(channel, "title").text = "DDL Bridge FR"
     ET.SubElement(channel, "description").text = "Index DDL local"
     ET.SubElement(channel, "link").text = services.settings.internal_url
-    ET.SubElement(channel, f"{{{NEWZNAB_NS}}}response", offset=str(offset), total=str(total))
+    ET.SubElement(
+        channel,
+        f"{{{NEWZNAB_NS}}}response",
+        offset=str(qualification["offset"]),
+        total=str(total),
+    )
     for group in page:
         _item(services, channel, group.primary)
     response = _xml(rss, "application/rss+xml")
     response.headers["X-DDL-Qualification-Status"] = qualification["status"]
+    response.headers["X-DDL-Request-ID"] = request_id
+    response.headers["X-DDL-Total-Exact"] = str(qualification["total_exact"]).lower()
+    if qualification["next_offset"] is not None:
+        response.headers["X-DDL-Next-Offset"] = str(qualification["next_offset"])
     if search_result is not None:
         response.headers["X-DDL-Search-Partial"] = str(search_result.partial).lower()
         response.headers["X-DDL-Search-Cached"] = str(search_result.cached).lower()

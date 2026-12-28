@@ -17,6 +17,7 @@ from ddl_bridge.sdk import (
     Provider,
     ProviderError,
     Release,
+    SearchOutcome,
     SearchQuery,
     valid_candidates,
 )
@@ -54,8 +55,19 @@ class RemoteHttpProvider(Provider):
     def _parse(self, data: dict) -> list[Release]:
         return [Release.model_validate(item) for item in data.get("releases", [])[:500]]
 
-    async def search(self, query: SearchQuery) -> list[Release]:
-        return self._parse(await self._call("/v1/search", query.model_dump(mode="json")))
+    async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome:
+        data = await self._call("/v1/search", query.model_dump(mode="json"))
+        if "status" not in data:
+            return self._parse(data)
+        if data.get("status") == "verification_required":
+            # Une réponse exigeant une vérification ne fournit aucune édition.
+            return SearchOutcome(status="verification_required")
+        return SearchOutcome.model_validate(
+            {
+                "status": data.get("status", "complete"),
+                "releases": self._parse(data),
+            }
+        )
 
     async def recent(self, limit: int) -> list[Release]:
         return self._parse(await self._call("/v1/recent", {"limit": limit}))[:limit]

@@ -9,7 +9,9 @@ import logging
 import re
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections import Counter
 from urllib.parse import quote, unquote, urlsplit
+from uuid import uuid4
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -183,7 +185,12 @@ def _matches_episode(candidate: Candidate, season: int | None, episode: int | No
 
 
 async def group_streams(
-    services: Services, group: Group, query: SearchQuery, access: tuple[str, str]
+    services: Services,
+    group: Group,
+    query: SearchQuery,
+    access: tuple[str, str],
+    excluded: Counter[str],
+    verdicts: dict[str, Counter[str]],
 ) -> list[dict]:
     episode = None
     if query.season is not None and query.episode is not None:
@@ -208,6 +215,9 @@ async def group_streams(
             streams.append(stream)
         if len(streams) >= MAX_PER_GROUP:
             break
+    excluded.update(result.excluded)
+    for provider, counts in result.verdicts.items():
+        verdicts.setdefault(provider, Counter()).update(counts)
     return streams
 
 
@@ -234,11 +244,15 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     started = time.monotonic()
     deadline = started + services.settings.qualify_budget_seconds
     examined = 0
+    excluded: Counter[str] = Counter()
+    verdicts: dict[str, Counter[str]] = {}
+    request_id = uuid4().hex
     status = "complete"
     for group in result.groups[:MAX_GROUPS]:
         try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
             streams += await asyncio.wait_for(
-                group_streams(services, group, query, access), deadline - time.monotonic()
+                group_streams(services, group, query, access, excluded, verdicts),
+                deadline - time.monotonic(),
             )
         except TimeoutError:
             status = "timeout"
@@ -248,6 +262,15 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         status = "group_limit"
     services.last_qualification["stremio"] = {
         "status": status,
+        "request_id": request_id,
+        "media_type": media_type,
+        "season": query.season,
+        "episode": query.episode,
+        "search_cached": result.cached,
+        "search_partial": result.partial,
+        "provider_reports": [r.public() for r in result.reports],
+        "excluded_candidates": dict(excluded),
+        "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
         "groups_examined": examined,
         "groups_remaining": len(result.groups) - examined,
         "streams_returned": len(streams),
@@ -260,6 +283,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),
             "X-DDL-Qualification-Status": status,
+            "X-DDL-Request-ID": request_id,
         },
     )
 

@@ -129,6 +129,7 @@ class Qualification:
     packages: list[Package] = field(default_factory=list)  # conditionnements utilisables
     excluded: Counter = field(default_factory=Counter)  # état → nombre de candidats
     work: set[str] = field(default_factory=set)  # ce qui a dû être vérifié à nouveau
+    verdicts: dict[str, Counter[str]] = field(default_factory=dict)  # par groupe, cache compris
 
     @property
     def fresh(self) -> bool:
@@ -599,6 +600,9 @@ class Resolver:
                                 member, other, fresh=True, work=result.work
                             )
                             break
+                result.verdicts.setdefault(member.release.provider, Counter())[
+                    resolution.state.value
+                ] += 1
                 if resolution.state not in states:
                     result.excluded[resolution.state.value] += 1
                     complete = False
