@@ -25,11 +25,33 @@ langues et groupe (`edition_key` dans `ddl_bridge.sdk`). Règles :
 - la référence suit le contenu, pas sa position dans une liste ;
 - deux choses annoncées sous la même identité sont refusées toutes les deux ;
 - un lien dont le nom de fichier contredit l'édition (résolution, codec,
-  saison, épisode, groupe, VFQ/VFF) est écarté.
+  saison, épisode, groupe, VFQ/VFF, identifiant IMDb ou TMDB) est écarté ;
+- un nom de release complet qui porte un autre titre est écarté.
 
 Un nom de fichier opaque (`?abc123`) ne permet aucune vérification : là, seul le
 fournisseur garantit la correspondance. Ce que le nom de la release dit lui-même
 n'est jamais compté comme une contradiction.
+
+### Titres traduits
+
+Le titre d'un fichier est comparé au titre de la release, à celui écrit dans son
+nom, aux `aliases` de la release et aux titres connus par l'identifiant IMDb ou
+TMDB. Articles, mentions d'édition (« Extended »…), chiffres romains, traits
+d'union et publicité de site sont ignorés ; un sous-titre ajouté ou omis est
+admis, pas un numéro de suite. Donnez `imdb_id` ou `aliases` quand le fichier
+porte un autre titre que la page : sans cela il est refusé.
+
+### Un fichier remplacé sous la même référence
+
+La taille vue la première fois fait foi (celle de la release, d'un lien ou, pour
+un média direct, de la sonde). Un écart de plus de 5 % retire la release : ses
+anciens liens ne mènent plus nulle part (`fichier_substitue`) et une nouvelle
+recherche en propose une autre. Une URL renouvelée ou un miroir de même taille ne
+changent rien. **Sans aucune taille, un remplacement ne se voit que par le nom du
+fichier** : déclarez `size`.
+
+La méthode `details(release)` d'un plugin doit renvoyer la release telle que la
+source la décrit maintenant : le bridge l'appelle avant de demander les liens.
 
 Entre deux sources, des versions ne servent de miroirs que si leurs tailles,
 quand elles sont connues, diffèrent de moins de 5 %.
@@ -62,7 +84,7 @@ quand elles sont connues, diffèrent de moins de 5 %.
 Seuls `id`, `name` et `links` sont obligatoires ; le reste est lu dans le nom.
 Ajoutez `season` et `episodes` pour les séries si le nom ne les porte pas, et
 au besoin `languages`, `resolution`, `source`, `video_codec`, `audio_codec`,
-`hdr`, `group`.
+`hdr`, `group`, `aliases` (liste d'autres titres).
 
 Les liens d'un même `package` forment un conditionnement. Pour une archive en
 plusieurs parties, donnez `part` et `parts_total` : une partie manquante écarte
