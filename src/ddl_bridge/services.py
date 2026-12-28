@@ -65,8 +65,8 @@ class Services:
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
         self.signer = Signer(ensure_secret(data, "signing_key", settings.signing_key))
         self.tokens = TokenStore(self.db)
-        self.tokens.add(
-            ensure_secret(data, "stremio_token", settings.stremio_token), "default", "initial"
+        self.tokens.set_initial(
+            ensure_secret(data, "stremio_token", settings.stremio_token), "default"
         )
         self.profiles = load_profiles(settings.config_dir)
         self.limiter = DomainLimiter(settings.domain_concurrency)
@@ -134,6 +134,9 @@ class Services:
             deadline=settings.rdt_delivery_deadline_seconds,
             poll=settings.rdt_poll_seconds,
             notify=self.notify if self._webhook else None,
+            refusal=self.refusal,
+            # Un envoi sans réponse peut encore aboutir chez RDT.
+            uncertain_hold=max(30.0, 3 * settings.rdt_timeout),
         )
         self.excluded: Counter[str] = Counter()
         self._stop = asyncio.Event()
@@ -196,14 +199,25 @@ class Services:
         result = await self.resolver.qualify(
             self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
         )
-        current = self.engine.load(release_id)
-        if current is None or current.superseded:  # constaté pendant la vérification
-            return [], SUBSTITUTED
+        if refused := self.refusal(release_id, profile_id):  # apparu pendant la vérification
+            return [], refused
         links = one_package_per_hoster(result)
         if links:
             return links, ""
         reason = result.excluded.most_common(1)
         return [], reason[0][0] if reason else "aucun_lien"
+
+    def refusal(self, release_id: str, profile_id: str) -> str:
+        """Ce qui interdit à cet instant de remettre quoi que ce soit, sinon ""."""
+        item = self.engine.load(release_id)
+        if item is None:
+            return "release_inconnue"
+        profile = self.profiles.get(profile_id)
+        if profile is None:
+            return "profil_supprime"
+        if item.superseded:
+            return SUBSTITUTED
+        return "" if self.engine.admits(profile, item) else "hors_profil"
 
     async def notify(self, title: str) -> None:
         """Notification privée unique, sans URL ni lien."""

@@ -201,6 +201,8 @@ class DeliveryService:
         deadline: int = 86400,
         poll: float = 5.0,
         notify: Notifier | None = None,
+        refusal: Callable[[str, str], str] | None = None,
+        uncertain_hold: float = 30.0,
     ) -> None:
         self.db = db
         self.client = client
@@ -209,6 +211,8 @@ class DeliveryService:
         self.deadline = deadline
         self.poll = poll
         self.notify = notify
+        self.refusal = refusal
+        self.uncertain_hold = uncertain_hold
         self._locks: dict[str, asyncio.Lock] = {}
 
     # -- enregistrement --------------------------------------------------
@@ -273,7 +277,17 @@ class DeliveryService:
             (*values.values(), post_url),
         )
 
+    def _held(self, delivery: Delivery) -> bool:
+        """Un envoi resté sans réponse il y a peu : RDT peut encore l'exécuter."""
+        return (
+            delivery.detail == "envoi_incertain"
+            and delivery.post_attempted_at is not None
+            and time.time() < delivery.post_attempted_at + self.uncertain_hold
+        )
+
     def _later(self, delivery: Delivery, state: str, detail: str) -> None:
+        if self._held(delivery):
+            detail = delivery.detail  # ne pas oublier l'envoi en suspens
         delay = min(300.0, self.poll * 1.6 ** min(delivery.attempts, 12))
         delay *= 0.8 + random.random() * 0.4  # noqa: S311 - gigue
         self._update(
@@ -326,12 +340,12 @@ class DeliveryService:
         item = await self._read(delivery)
         if item is None:
             return
+        if self._held(delivery):  # seulement relire la tâche, sans renvoyer
+            self._later(delivery, "waiting_rdt", delivery.detail)
+            return
         links, reason = await self.links_for(delivery.release_id, delivery.profile)
         if not links:
-            if reason in PERMANENT_REFUSALS:
-                self._update(delivery.post_url, state="failed", detail=reason)
-            else:
-                await self._waiting_user(delivery, reason or "aucun_lien")
+            await self._refused(delivery, reason or "aucun_lien")
             return
         if delivery.post_attempts >= MAX_POST_ATTEMPTS:
             self._update(delivery.post_url, state="failed", detail="envois_epuises")
@@ -340,6 +354,10 @@ class DeliveryService:
         # avant l'envoi.
         item = await self._read(self.get(delivery.post_url))  # type: ignore[arg-type]
         if item is None:
+            return
+        # Dernier contrôle, sans rien attendre entre lui et l'envoi.
+        if self.refusal and (reason := self.refusal(delivery.release_id, delivery.profile)):
+            await self._refused(delivery, reason)
             return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
         self._update(
@@ -406,6 +424,12 @@ class DeliveryService:
                 self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
             return item
         return None
+
+    async def _refused(self, delivery: Delivery, reason: str) -> None:
+        if reason in PERMANENT_REFUSALS:
+            self._update(delivery.post_url, state="failed", detail=reason)
+        else:
+            await self._waiting_user(delivery, reason)
 
     async def _waiting_user(self, delivery: Delivery, reason: str) -> None:
         self._later(delivery, "waiting_user", reason)

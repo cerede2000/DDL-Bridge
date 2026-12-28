@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 import httpcore
 
+from ddl_bridge.parsing.text import clean_url
+
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _METADATA = frozenset(
     ipaddress.ip_address(value)
@@ -82,6 +84,8 @@ class HostPolicy:
     private_hosts: frozenset[str] = field(default_factory=frozenset)
 
     def check_url(self, url: str) -> str:
+        if not clean_url(url):
+            raise BlockedDestination("URL illisible")
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https"):
             raise BlockedDestination("schéma non autorisé")

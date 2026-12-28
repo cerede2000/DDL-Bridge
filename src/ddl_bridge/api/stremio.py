@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -50,11 +51,18 @@ async def manifest(token: str, request: Request) -> Response:
 
 
 def _play_url(
-    services: Services, item: Stored, candidate: Candidate, filename: str, profile: str
+    services: Services,
+    item: Stored,
+    candidate: Candidate,
+    filename: str,
+    access: tuple[str, str],
 ) -> str:
     expires = int(time.time()) + 6 * 3600
-    # Le profil voyage avec le lien : ses filtres sont réappliqués à la lecture.
-    payload = f"{item.id}.{services.resolver._key(candidate)}.{expires}.{profile}"
+    token_ref, profile = access
+    # Le jeton et le profil voyagent avec le lien : révocation et filtres sont
+    # réappliqués à la lecture.
+    key = services.resolver._key(candidate)
+    payload = f"{item.id}.{key}.{expires}.{token_ref}.{profile}"
     opaque = urlsafe_b64encode(payload.encode()).decode().rstrip("=")
     signature = services.signer.sign("play", payload)
     return f"{services.settings.public_url}/play/{opaque}.{signature}/{quote(filename, safe='')}"
@@ -74,20 +82,26 @@ def _size_text(size: int | None) -> str:
     return f"{size / 1024**3:.2f} Go"
 
 
+def _label(candidate: Candidate, resolution, release_name: str) -> str:
+    """Nom sous lequel un fichier est proposé, puis redemandé à la lecture."""
+    path_name = unquote(urlsplit(resolution.url).path.rsplit("/", 1)[-1])
+    filename = candidate.filename or path_name or release_name
+    if "." not in filename:
+        filename += ".m3u8" if resolution.state == ResolutionState.PLAYABLE_HLS else ".mp4"
+    return filename
+
+
 async def _stream(
     services: Services,
     item: Stored,
     candidate: Candidate,
     resolution,
     mirror: int,
-    profile: str,
+    access: tuple[str, str],
 ) -> dict | None:
     release = item.release
     hls = resolution.state == ResolutionState.PLAYABLE_HLS
-    path_name = unquote(urlsplit(resolution.url).path.rsplit("/", 1)[-1])
-    filename = candidate.filename or path_name or release.name
-    if "." not in filename:
-        filename += ".m3u8" if hls else ".mp4"
+    filename = _label(candidate, resolution, release.name)
     if resolution.needs_headers:
         if services.mediaflow is None:
             return None
@@ -97,7 +111,7 @@ async def _stream(
     elif not _reachable_by_player(services, resolution.url):
         return None
     elif resolution.expires_at:
-        url = _play_url(services, item, candidate, filename, profile)
+        url = _play_url(services, item, candidate, filename, access)
     else:
         url = resolution.url
     details = [
@@ -135,7 +149,7 @@ def _matches_episode(candidate: Candidate, season: int | None, episode: int | No
 
 
 async def group_streams(
-    services: Services, group: Group, query: SearchQuery, profile: str
+    services: Services, group: Group, query: SearchQuery, access: tuple[str, str]
 ) -> list[dict]:
     result = await services.resolver.qualify(group.members, PLAYABLE_STATES)
     services.excluded.update(result.excluded)
@@ -149,7 +163,7 @@ async def group_streams(
         if is_pack and not _matches_episode(candidate, query.season, query.episode):
             continue
         stream = await _stream(
-            services, package.member, candidate, resolution, len(streams), profile
+            services, package.member, candidate, resolution, len(streams), access
         )
         if stream:
             streams.append(stream)
@@ -177,8 +191,15 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     )
     result = await services.engine.search(profile, query)
     streams: list[dict] = []
+    access = (services.tokens.reference(token), profile.id)
+    deadline = time.monotonic() + services.settings.qualify_budget_seconds
     for group in result.groups[:MAX_GROUPS]:
-        streams += await group_streams(services, group, query, profile.id)
+        try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
+            streams += await asyncio.wait_for(
+                group_streams(services, group, query, access), deadline - time.monotonic()
+            )
+        except TimeoutError:
+            break
     return JSONResponse({"streams": streams}, headers={"Cache-Control": "max-age=60"})
 
 
@@ -189,7 +210,7 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     try:
         encoded, signature = opaque.rsplit(".", 1)
         payload = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
-        release_id, link_key, expires, profile_id = payload.split(".", 3)
+        release_id, link_key, expires, token_ref, profile_id = payload.split(".", 4)
         valid = services.signer.verify(signature, "play", payload) and int(expires) > time.time()
     except (ValueError, UnicodeDecodeError):
         valid = False
@@ -199,17 +220,20 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     profile = services.profiles.get(profile_id)
     if item is None or profile is None or not services.engine.admits(profile, item):
         return Response(status_code=404)
+    if not services.tokens.active(token_ref, profile_id):
+        return Response(status_code=404)
+    names = (filename, unquote(filename))
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):
             if services.resolver._key(candidate) != link_key and not fresh:
                 continue
-            if fresh and candidate.filename != unquote(filename):
-                continue  # URL renouvelée : même fichier exigé
             resolution = await services.resolver.resolve(item, candidate)
             if (
                 resolution.url
                 and resolution.state in PLAYABLE_STATES
                 and not resolution.needs_headers
+                # URL renouvelée : le même fichier est exigé.
+                and (not fresh or _label(candidate, resolution, item.release.name) in names)
             ):
                 return RedirectResponse(resolution.url, status_code=302)
     return Response(status_code=404)

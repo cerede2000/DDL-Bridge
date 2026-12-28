@@ -6,7 +6,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ddl_bridge.parsing.text import clean_url
 
 
 class MediaType(StrEnum):
@@ -92,6 +94,13 @@ class Candidate(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)  # secrets, jamais exposés
     needs_render: bool = False
     expires_at: float | None = None  # epoch
+
+    @field_validator("url")
+    @classmethod
+    def _one_url(cls, url: str) -> str:
+        if not clean_url(url):
+            raise ValueError("URL illisible")
+        return url
 
 
 class ResolutionState(StrEnum):

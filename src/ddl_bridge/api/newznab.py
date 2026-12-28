@@ -406,6 +406,8 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not result.usable:
         services.excluded.update(result.excluded)
         return error(300, "Release currently unavailable", 410)
+    if services.refusal(release_id, profile):  # retirée pendant la vérification
+        return error(300, "Release currently unavailable", 410)
     post = services.delivery.post_url(profile, release_id, services.settings.release_base)
     services.delivery.expect(post, profile, release_id, arr_title(stored))
     log.info("NZB de liaison émis (release %s)", release_id[:8])

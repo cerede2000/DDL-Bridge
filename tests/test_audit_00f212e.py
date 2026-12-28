@@ -13,9 +13,11 @@ import yaml
 
 from conftest import catalog_provider
 from ddl_bridge.net import safety
+from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.builtin.common import release_from_name
 from ddl_bridge.sdk import Media, contradiction
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
+from test_audit import movie_query, series_query
 from test_rdt import grab, only, process, rdt_settings, release
 
 TOKEN = "stremio-token-0123456789"
@@ -347,3 +349,231 @@ async def test_same_content_stays_the_same_release(bridge_factory, tmp_path, cha
     assert links and reason == ""
     bridge.services.db.execute("DELETE FROM search_cache")
     assert await movie_ids(bridge) == [old]
+
+
+# -- Relecture des corrections -----------------------------------------------
+
+
+def film_at(link: str, **extra) -> dict:
+    return {"url": HOSTER + link, **extra}
+
+
+SHOW = "Show.S01.FRENCH.720p.WEB-DL-GRP"
+HEALTHY = {
+    "pack_un_lien_par_episode": {
+        "name": SHOW,
+        "size": "2 GB",
+        "links": [
+            {"url": HOSTER + "1", "package": "p", "filename": "Show.S01E01.720p.mkv", "size": 9**9},
+            {
+                "url": HOSTER + "2",
+                "package": "p",
+                "filename": "Show.S01E02.720p.mkv",
+                "size": 8**10,
+            },
+        ],
+    },
+    "decoupages_differents": {
+        "name": FILM,
+        "size": "4 GB",
+        "links": [
+            *(
+                {"url": f"https://1fichier.com/?{n}", "package": "a", "part": n, "size": 2**30}
+                for n in (1, 2, 3, 4)
+            ),
+            *(
+                {"url": f"https://rapidgator.net/{n}", "package": "b", "part": n, "size": 2**31}
+                for n in (1, 2)
+            ),
+        ],
+    },
+    "go_et_gio": {
+        "name": FILM,
+        "size": "4.2 GB",
+        "links": [film_at("x", size=4_200_000_000)],
+    },
+    "deux_miroirs_de_meme_hebergeur": {
+        "name": FILM,
+        "links": [film_at("x", size=4 * 10**9), film_at("y", size=2 * 10**9)],
+    },
+}
+
+
+@pytest.mark.parametrize("case", HEALTHY)
+async def test_healthy_release_is_not_retired(bridge_factory, tmp_path, case):
+    entry = {"id": "r", "imdb_id": "tt0000001", **HEALTHY[case]}
+    bridge = await bridge_factory([catalog_provider(tmp_path, [entry])])
+    services = bridge.services
+    seen = set()
+    for _ in range(3):
+        services.db.execute("DELETE FROM search_cache")
+        query = series_query() if "Show" in entry["name"] else movie_query()
+        (group,) = (await services.engine.search(Profile(), query)).groups
+        links, reason = await services.links_for(group.primary.id, "default")
+        assert links, reason
+        seen.add(group.primary.id)
+    assert len(seen) == 1
+
+
+async def test_direct_mirrors_of_different_sizes_keep_playing(bridge_factory, tmp_path, media):
+    links = [playable(f"{media}/sized/{n}/film.mp4", filename="film.mp4") for n in (5000, 90000)]
+    bridge = await bridge_factory([catalog_provider(tmp_path, [film(links)])])
+    streams = await bridge.streams("tt0000001")
+    assert len(streams) == 2
+    for stream in streams:
+        assert (await bridge.client.get(path_of(stream["url"]))).status_code == 302
+
+
+FALSE_FRIENDS = {
+    "remake_sans_resolution": (
+        "Dune.2021.FRENCH.DVDRip.XviD-GRP",
+        "Dune.1984.FRENCH.DVDRip.XviD-GRP.avi",
+    ),
+    "serie_derivee": ("NCIS.S01E01.FRENCH.720p", "NCIS.Los.Angeles.S01E01.FRENCH.720p.mkv"),
+    "serie_numerotee": ("Show.S01E01.FRENCH.720p", "Show.2.S01E01.FRENCH.720p.mkv"),
+    "suite_sans_annee": ("Alien.1979.1080p", "Alien.Romulus.1080p.mkv"),
+    "annee_seule": (FILM, "AutreFilm.2020.mkv"),
+    "definition_seule": (FILM, "Autre.Film.1080p.mkv"),
+}
+TRUE_FRIENDS = {
+    "crochets_du_titre": ("[REC].2007.1080p", "[REC].2007.1080p.mkv"),
+    "elision": ("L'Arnacoeur.2010.1080p", "LArnacoeur.2010.1080p.mkv"),
+    "lettre_x": ("X-Men.2000.1080p", "XMen.2000.1080p.mkv"),
+    "volume": ("Kill.Bill.Volume.2.2004.1080p", "Kill.Bill.Vol.2.2004.1080p.mkv"),
+    "ordinal": ("Dune.Deuxieme.Partie.2024.1080p", "Dune.Part.Two.2024.1080p.mkv"),
+    "premiere": ("Dune.Premiere.Partie.2021.1080p", "Dune.Part.One.2021.1080p.mkv"),
+    "episode_de_saga": (
+        "Star.Wars.Un.Nouvel.Espoir.1977.1080p",
+        "Star.Wars.Episode.IV.Un.Nouvel.Espoir.1977.1080p.mkv",
+    ),
+    "mot_omis": (
+        "Asterix.et.Obelix.Mission.Cleopatre.2002.1080p",
+        "Asterix.Mission.Cleopatre.2002.1080p.mkv",
+    ),
+    "site_vip": (FILM, f"Wawacity.vip - {FILM}.mkv"),
+    "site_cam": (FILM, f"Zone-Telechargement.cam - {FILM}.mkv"),
+    "pack_multi_saisons": ("Show.S01-S03.FRENCH.720p", "Show.S02E01.FRENCH.720p.mkv"),
+    "hdr_generique": ("Film.2020.2160p.HDR", "Film.2020.2160p.HDR10.mkv"),
+    "slug_de_page": (FILM, "telecharger-film-french.html"),
+}
+
+
+@pytest.mark.parametrize("case", FALSE_FRIENDS)
+def test_false_friends_are_refused(case):
+    name, filename = FALSE_FRIENDS[case]
+    assert contradiction(release_from_name("a", name), filename)
+
+
+@pytest.mark.parametrize("case", TRUE_FRIENDS)
+def test_true_names_are_kept(case):
+    name, filename = TRUE_FRIENDS[case]
+    assert contradiction(release_from_name("a", name), filename) == ""
+
+
+async def test_revoked_token_closes_its_play_links(bridge_factory, tmp_path, media):
+    catalog = catalog_provider(tmp_path, [film([playable(f"{media}/media/film.mp4")])])
+    bridge = await bridge_factory([catalog])
+    (stream,) = await bridge.streams("tt0000001")
+    token = bridge.services.tokens.list()[0]["id"]
+    assert bridge.services.tokens.revoke(token) == 1
+    assert (await bridge.client.get(path_of(stream["url"]))).status_code == 404
+
+
+async def test_replaced_initial_token_is_revoked(bridge_factory, tmp_path, media):
+    catalog = catalog_provider(tmp_path, [film([playable(f"{media}/media/film.mp4")])])
+    await bridge_factory([catalog])
+    second = await bridge_factory([catalog], stremio_token="nouveau-jeton-0123456789")
+    assert (await second.client.get(f"/{TOKEN}/manifest.json")).status_code == 404
+    assert (await second.client.get("/nouveau-jeton-0123456789/manifest.json")).status_code == 200
+
+
+async def test_no_nzb_for_a_release_retired_while_checked(bridge_factory, tmp_path):
+    first = catalog_provider(tmp_path, [hoster_film("A")], name="un")
+    second = catalog_provider(tmp_path, [hoster_film("M", ident="autre")], name="deux")
+    bridge = await bridge_factory([first, second])
+    (item,) = await bridge.items(t="movie", imdbid="tt0000001")
+    primary = bridge.services.engine.load(item.findtext("guid").removeprefix("ddlb-"))
+    name = primary.release.provider
+    ident = "film" if name == "un" else "autre"
+    catalog_provider(tmp_path, [hoster_film("B", size="4 GB", ident=ident)], name=name)
+    bridge.services.resolver._links.clear()
+    bridge.services.db.execute("DELETE FROM resolutions")
+    assert (await bridge.nzb(item)).status_code == 410
+
+
+async def test_substitution_during_delivery_sends_nothing(bridge_factory, tmp_path, rdt):
+    settings = rdt_settings(rdt, rdt_poll_seconds=60)
+    bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **settings)
+    rdt.add_file(await grab(bridge))
+    client = bridge.services.rdt
+    real, reads = client.get_ddl, []
+
+    async def get_ddl(post_url):
+        reads.append(post_url)
+        if len(reads) == 2:  # une recherche retire la release pendant la relecture
+            bridge.services.db.execute("UPDATE releases SET superseded = 1")
+        return await real(post_url)
+
+    client.get_ddl = get_ddl
+    assert await process(bridge) == "failed"
+    assert rdt.link_posts == []
+
+
+async def test_uncertain_send_is_not_repeated_at_once(bridge_factory, tmp_path, rdt):
+    from ddl_bridge.net.http import FetchError
+
+    settings = rdt_settings(rdt, rdt_poll_seconds=60)
+    bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **settings)
+    rdt.add_file(await grab(bridge))
+    sent = []
+
+    async def add_links(torrent_id, links):
+        sent.append(links)
+        raise FetchError("délai")
+
+    bridge.services.rdt.add_links = add_links
+    for _ in range(3):
+        await process(bridge)
+    assert len(sent) == 1
+    assert only(bridge.services.delivery).detail == "envoi_incertain"
+
+
+@pytest.mark.parametrize(
+    "bad", ["https://[abc/x", "https://1fichier.com/?a\nhttps://evil.example/x"]
+)
+async def test_bad_link_does_not_spoil_the_rest(bridge_factory, tmp_path, bad):
+    entries = [
+        film([film_at("x")]),
+        film([{"url": bad}], name="Film.2020.FRENCH.720p.WEB-DL-GRP", ident="casse"),
+    ]
+    bridge = await bridge_factory([catalog_provider(tmp_path, entries)])
+    (release_id,) = await movie_ids(bridge)
+    assert await bridge.services.links_for(release_id, "default") == ([HOSTER + "x"], "")
+
+
+async def test_renewed_url_without_filename_keeps_playing(bridge_factory, tmp_path, media):
+    entry = film([playable(f"{media}/media/film.mp4?t=1")])
+    bridge = await bridge_factory([catalog_provider(tmp_path, [entry])])
+    (stream,) = await bridge.streams("tt0000001")
+    catalog_provider(tmp_path, [film([playable(f"{media}/media/film.mp4?t=2")])])
+    bridge.services.resolver._links.clear()
+    assert (await bridge.client.get(path_of(stream["url"]))).status_code == 302
+
+
+async def test_substitution_after_a_rollback_is_still_seen(bridge_factory, tmp_path):
+    bridge, old = await known(bridge_factory, tmp_path, hoster_film("A"))
+    bridge.services.db.execute("UPDATE releases SET size_ref = NULL, base_id = NULL")
+    catalog_provider(tmp_path, [hoster_film("B", size="4 GB")])
+    assert await bridge.services.links_for(old, "default") == ([], "fichier_substitue")
+
+
+def test_two_processes_can_migrate_at_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ddl_bridge.db.database import Database
+
+    for attempt in range(20):
+        path = tmp_path / f"{attempt}.sqlite"
+        with ThreadPoolExecutor(4) as pool:
+            for database in pool.map(Database, [path] * 4):
+                database.close()

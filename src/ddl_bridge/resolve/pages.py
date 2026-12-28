@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from ddl_bridge.net.safety import host_matches
-from ddl_bridge.parsing.text import strip_accents
+from ddl_bridge.parsing.text import clean_url, strip_accents
 from ddl_bridge.sdk import ResolutionState
 
 _CAPTCHA_MARKERS = re.compile(
@@ -71,6 +71,8 @@ class PageVerdict:
 
 
 def is_hoster(url: str, hosters: tuple[str, ...]) -> bool:
+    if not clean_url(url):
+        return False
     host = (urlsplit(url).hostname or "").lower()
     return bool(host) and any(host_matches(host, h) for h in hosters)
 

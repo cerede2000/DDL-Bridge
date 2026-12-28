@@ -57,6 +57,37 @@ class TokenStore:
         self.add(token, profile, label)
         return token
 
+    def set_initial(self, token: str, profile: str) -> None:
+        """Le jeton configuré remplace le précédent, qui cesse de valoir. Un jeton
+        révoqué à la main le reste."""
+        digest = token_hash(token)
+        self.add(token, profile, "initial")
+        self.db.execute(
+            "UPDATE tokens SET revoked_at = NULL, label = 'initial' "
+            "WHERE token_hash = ? AND label = 'remplace'",
+            (digest,),
+        )
+        self.db.execute(
+            "UPDATE tokens SET label = 'remplace', revoked_at = COALESCE(revoked_at, ?) "
+            "WHERE label = 'initial' AND revoked_at IS NULL AND token_hash != ?",
+            (time.time(), digest),
+        )
+
+    def active(self, ref: str, profile: str) -> bool:
+        """Le jeton désigné par ``ref`` (voir ``reference``) vaut-il encore ?"""
+        if len(ref) != 12 or not ref.isalnum():
+            return False
+        row = self.db.fetchone(
+            "SELECT 1 FROM tokens WHERE token_hash LIKE ? AND profile = ? AND revoked_at IS NULL",
+            (ref + "%", profile),
+        )
+        return row is not None
+
+    @staticmethod
+    def reference(token: str) -> str:
+        """Désigne un jeton sans le révéler."""
+        return token_hash(token)[:12]
+
     def profile_for(self, token: str) -> str | None:
         row = self.db.fetchone(
             "SELECT profile FROM tokens WHERE token_hash = ? AND revoked_at IS NULL",

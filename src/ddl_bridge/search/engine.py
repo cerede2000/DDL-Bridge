@@ -134,7 +134,7 @@ def supersede(db: Database, release_id: str) -> None:
     """
     db.execute("UPDATE releases SET superseded = 1 WHERE id = ?", (release_id,))
     db.execute("DELETE FROM observed WHERE release_id = ?", (release_id,))
-    db.execute("DELETE FROM search_cache")
+    db.execute("DELETE FROM search_cache WHERE release_ids LIKE ?", (f'%"{release_id}"%',))
     log.warning("release %s : fichier substitué par la source", release_id[:8])
 
 
@@ -214,7 +214,9 @@ class SearchEngine:
         ne reprend jamais vie.
         """
         rows = self.db.fetchall(
-            "SELECT id, revision, size_ref, superseded FROM releases "
+            # Une ligne écrite par l'ancienne version n'a pas de taille de référence.
+            "SELECT id, revision, superseded, "
+            "COALESCE(size_ref, json_extract(payload, '$.size')) AS size_ref FROM releases "
             "WHERE base_id = ? OR id = ? ORDER BY revision DESC",
             (base, base),
         )
@@ -253,7 +255,7 @@ class SearchEngine:
             release,
             row["media_title"],
             row["first_seen"],
-            row["size_ref"],
+            row["size_ref"] or release.size,
             bool(row["superseded"]),
         )
 
