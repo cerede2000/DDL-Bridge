@@ -1,0 +1,9 @@
+# Source du banc seulement : un média qui exige un en-tête secret, pour vérifier
+# la lecture à travers MediaFlow. Aucune valeur réelle.
+providers:
+  - id: lab-prive
+    type: json_catalog
+    enabled: true
+    private_hosts: [media]
+    config:
+      path: /config/private_catalog.json

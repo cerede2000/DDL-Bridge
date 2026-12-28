@@ -1,6 +1,6 @@
 """Configure le banc par les API officielles et vérifie la chaîne réelle :
 Prowlarr → Sonarr/Radarr → RDT Client (addfile) → remise des liens par le bridge,
-puis AIOStreams pour la lecture. Bibliothèque standard uniquement.
+puis AIOStreams et MediaFlow pour la lecture. Bibliothèque standard uniquement.
 
 Toute assertion non tenue termine le script avec un code non nul.
 """
@@ -27,7 +27,17 @@ DDL_HOSTER = "https://hoster.demo.invalid/"
 # Catégorie de chaque Arr → début du nom de la release qu'il doit avoir prise.
 EXPECTED = {"radarr": "Sintel.2010.", "sonarr": "Pioneer.One.S01E01."}
 # Noms du réseau Docker → ports publiés sur la boucle locale.
-PUBLISHED = {"http://media:8080": "http://127.0.0.1:18788", "http://ddl-bridge:8787": BRIDGE}
+MEDIAFLOW = "http://mediaflow:8888"
+PUBLISHED = {
+    "http://media:8080": "http://127.0.0.1:18788",
+    "http://ddl-bridge:8787": BRIDGE,
+    MEDIAFLOW: "http://127.0.0.1:18888",
+}
+# Média du banc qui exige un en-tête secret (lab/config).
+PRIVATE_CONTENT = "movie/tt9999999"
+PRIVATE_NAME = "Lab.Prive.2020."
+PRIVATE_URL = "http://media:8080/private/Lab.Prive.2020.FRENCH.1080p.WEB-DL.x264-DEMO.mp4"
+SECRETS = ("media-secret", "lab-mediaflow-password")
 # Aucun proxy entre ce script et les ports locaux du banc.
 opener = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
@@ -407,7 +417,8 @@ def playback_problems(url: str) -> list[str]:
     return problems
 
 
-def aiostreams() -> None:
+def aiostreams_streams() -> str:
+    """Branche le bridge dans AIOStreams et rend la base des URL de flux."""
     base = "http://127.0.0.1:13000"
     wait("AIOStreams", lambda: call(f"{base}/api/v1/status"))
     manifest = f"http://ddl-bridge:8787/{TOKEN}/manifest.json"
@@ -429,14 +440,17 @@ def aiostreams() -> None:
         "sortCriteria": {"global": []},
     }
     user = call(f"{base}/api/v1/user", {"config": config, "password": "lab-password"})["data"]
+    return f"{base}/stremio/{user['uuid']}/{user['encryptedPassword']}/stream"
+
+
+def aiostreams() -> None:
+    base = aiostreams_streams()
     problems = []
     for content, expected in (
         ("movie/tt1727587", EXPECTED["radarr"]),
         ("series/tt1748166:1:1", EXPECTED["sonarr"]),
     ):
-        streams = call(
-            f"{base}/stremio/{user['uuid']}/{user['encryptedPassword']}/stream/{content}.json"
-        )["streams"]
+        streams = call(f"{base}/{content}.json")["streams"]
         print(f"     AIOStreams {content} : {len(streams)} flux")
         if not streams:
             problems.append(f"AIOStreams {content} : aucun flux")
@@ -455,15 +469,48 @@ def aiostreams() -> None:
         fail(problems)
 
 
+def mediaflow() -> None:
+    """Un média à en-têtes secrets n'est lisible qu'à travers MediaFlow, et
+    aucun secret ne doit figurer dans l'URL remise au lecteur.
+    """
+    problems = []
+    status, _, _ = fetch(PRIVATE_URL, "GET", {"Range": "bytes=0-99"})
+    if status != 401:
+        problems.append(f"le média privé répond {status} sans en-tête : rien n'est prouvé")
+    sources = {"bridge": f"{BRIDGE}/{TOKEN}/stream", "AIOStreams": aiostreams_streams()}
+    for label, base in sources.items():
+        streams = call(f"{base}/{PRIVATE_CONTENT}.json")["streams"]
+        print(f"     {label} {PRIVATE_CONTENT} : {len(streams)} flux")
+        if not streams:
+            problems.append(f"{label} : aucun flux pour le média privé")
+        for stream in streams:
+            url = stream.get("url") or ""
+            found = playback_problems(url) if url else ["flux sans URL"]
+            if not url.startswith(f"{MEDIAFLOW}/"):
+                found.append("le flux ne passe pas par MediaFlow")
+            if any(secret in url for secret in SECRETS):
+                found.append("un secret figure dans l'URL du flux")
+            filename = (stream.get("behaviorHints") or {}).get("filename") or ""
+            if not filename.startswith(PRIVATE_NAME):
+                found.append(f"fichier « {filename} » au lieu de « {PRIVATE_NAME}… »")
+            problems += [f"{label} : {problem}" for problem in found]
+            if not found:
+                print(f"ok   lecture par MediaFlow ({label}) : HEAD 200 puis 206")
+    if problems:
+        fail(problems)
+
+
 def main(arguments: list[str]) -> None:
-    steps = arguments or ["chain", "aiostreams"]
-    unknown = [s for s in steps if s not in ("chain", "aiostreams")]
+    steps = arguments or ["chain", "aiostreams", "mediaflow"]
+    unknown = [s for s in steps if s not in ("chain", "aiostreams", "mediaflow")]
     if unknown:
         raise SystemExit(f"ÉCHEC : étape inconnue {unknown}")
     if "chain" in steps:
         chain(configure())
     if "aiostreams" in steps:
         aiostreams()
+    if "mediaflow" in steps:
+        mediaflow()
 
 
 if __name__ == "__main__":

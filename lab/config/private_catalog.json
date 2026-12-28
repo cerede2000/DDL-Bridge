@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "releases": [
+    {
+      "id": "lab-prive",
+      "name": "Lab.Prive.2020.FRENCH.1080p.WEB-DL.x264-DEMO",
+      "title": "Lab Prive",
+      "imdb_id": "tt9999999",
+      "links": [
+        {
+          "url": "http://media:8080/private/Lab.Prive.2020.FRENCH.1080p.WEB-DL.x264-DEMO.mp4",
+          "package": "direct",
+          "filename": "Lab.Prive.2020.FRENCH.1080p.WEB-DL.x264-DEMO.mp4",
+          "headers": {"Authorization": "Bearer media-secret"}
+        }
+      ]
+    }
+  ]
+}

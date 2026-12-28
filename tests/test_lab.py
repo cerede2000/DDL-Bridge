@@ -136,3 +136,48 @@ def test_unknown_step_exits_non_zero():
     with pytest.raises(SystemExit) as stop:
         lab.main(["chian"])
     assert stop.value.code not in (0, None)
+
+
+def mediaflow_with(monkeypatch, media, url: str, *, protected: int = 401):
+    """MediaFlow simulé : « url » est le flux rendu par le bridge et AIOStreams."""
+    name = lab.PRIVATE_NAME + "mp4"
+    stream = {"name": "x", "url": url, "behaviorHints": {"filename": name}}
+
+    def call(target, body=None, method=None, key="", timeout=90):
+        return {"streams": [stream]} if "/stream/" in target else {"success": True}
+
+    real = lab.fetch
+
+    def fetch(target, method, headers):
+        if target == lab.PRIVATE_URL:
+            return protected, {}, b""
+        return real(target.replace(lab.MEDIAFLOW, media, 1), method, headers)
+
+    monkeypatch.setattr(lab, "call", call)
+    monkeypatch.setattr(lab, "fetch", fetch)
+    monkeypatch.setattr(lab, "aiostreams_streams", lambda: "http://aio/stream")
+
+
+def test_proxied_private_media_passes(monkeypatch, media):
+    mediaflow_with(monkeypatch, media, lab.MEDIAFLOW + "/media/film.mp4")
+    lab.mediaflow()
+
+
+@pytest.mark.parametrize(
+    "path, protected",
+    [
+        ("/media/film.mp4?h=media-secret", 401),  # secret dans l'URL
+        ("/status/404", 401),  # illisible
+        ("/media/film.mp4", 206),  # le média n'était pas protégé
+    ],
+)
+def test_broken_proxy_exits_non_zero(monkeypatch, media, path, protected):
+    mediaflow_with(monkeypatch, media, lab.MEDIAFLOW + path, protected=protected)
+    with pytest.raises(SystemExit):
+        lab.mediaflow()
+
+
+def test_stream_bypassing_mediaflow_exits_non_zero(monkeypatch, media):
+    mediaflow_with(monkeypatch, media, media + "/media/film.mp4")
+    with pytest.raises(SystemExit):
+        lab.mediaflow()
