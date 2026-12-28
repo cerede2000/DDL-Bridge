@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -14,7 +16,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from ddl_bridge import __version__
 from ddl_bridge.parsing.release import parse_release
-from ddl_bridge.sdk import Candidate, MediaType, ResolutionState, SearchQuery
+from ddl_bridge.resolve.pipeline import part_number
+from ddl_bridge.sdk import Candidate, MediaType, Release, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.services import Services
@@ -25,6 +28,7 @@ ADDON_ID = "fr.cerede2000.ddlbridge"
 MAX_GROUPS = 30
 MAX_PER_GROUP = 3
 _ID_RE = re.compile(r"^(tt\d{5,10})(?::(\d{1,3}):(\d{1,4}))?$")
+_MEDIA_NAME = re.compile(r"\.(mkv|mp4|m4v|avi|webm|mov|ts|m3u8)$", re.IGNORECASE)
 _WEB_READY = re.compile(r"\.mp4$", re.IGNORECASE)
 
 
@@ -50,19 +54,49 @@ async def manifest(token: str, request: Request) -> Response:
     return JSONResponse(manifest_body())
 
 
+def _url_name(url: str) -> str:
+    return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+
+
+def _file_identity(release: Release, candidate: Candidate) -> str:
+    """Ce qui désigne le même fichier d'une adresse temporaire à la suivante :
+    son nom, sa partie et, pour une série, son épisode. Ni l'hôte ni le chemin."""
+    name = candidate.filename or _url_name(candidate.url)
+    marker = parse_release(name)
+    if not candidate.filename and not _MEDIA_NAME.search(name):
+        name = ""  # un chemin sans extension n'est qu'un jeton d'accès
+    episode = (marker.season, marker.episodes) if release.type == MediaType.SERIES else None
+    raw = json.dumps([name, part_number(candidate), episode])
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def _names_another_episode(url: str, episode: tuple[int, int] | None) -> bool:
+    """La destination annonce-t-elle un autre épisode que celui demandé ?"""
+    if episode is None:
+        return False
+    found = parse_release(_url_name(url))
+    season, number = episode
+    return bool(found.episodes) and (
+        found.season not in (None, season) or number not in found.episodes
+    )
+
+
 def _play_url(
     services: Services,
     item: Stored,
     candidate: Candidate,
     filename: str,
     access: tuple[str, str],
+    episode: tuple[int, int] | None,
 ) -> str:
     expires = int(time.time()) + 6 * 3600
     token_ref, profile = access
-    # Le jeton et le profil voyagent avec le lien : révocation et filtres sont
-    # réappliqués à la lecture.
+    # Tout est signé : le jeton et le profil, dont la révocation et les filtres
+    # sont réappliqués à la lecture, puis le fichier et l'épisode promis.
     key = services.resolver._key(candidate)
-    payload = f"{item.id}.{key}.{expires}.{token_ref}.{profile}"
+    identity = _file_identity(item.release, candidate)
+    number = f"{episode[0]}x{episode[1]}" if episode else ""
+    payload = f"{item.id}.{key}.{expires}.{token_ref}.{identity}.{number}.{profile}"
     opaque = urlsafe_b64encode(payload.encode()).decode().rstrip("=")
     signature = services.signer.sign("play", payload)
     return f"{services.settings.public_url}/play/{opaque}.{signature}/{quote(filename, safe='')}"
@@ -83,9 +117,8 @@ def _size_text(size: int | None) -> str:
 
 
 def _label(candidate: Candidate, resolution, release_name: str) -> str:
-    """Nom sous lequel un fichier est proposé, puis redemandé à la lecture."""
-    path_name = unquote(urlsplit(resolution.url).path.rsplit("/", 1)[-1])
-    filename = candidate.filename or path_name or release_name
+    """Nom sous lequel un fichier est proposé."""
+    filename = candidate.filename or _url_name(resolution.url) or release_name
     if "." not in filename:
         filename += ".m3u8" if resolution.state == ResolutionState.PLAYABLE_HLS else ".mp4"
     return filename
@@ -98,6 +131,7 @@ async def _stream(
     resolution,
     mirror: int,
     access: tuple[str, str],
+    episode: tuple[int, int] | None,
 ) -> dict | None:
     release = item.release
     hls = resolution.state == ResolutionState.PLAYABLE_HLS
@@ -111,7 +145,7 @@ async def _stream(
     elif not _reachable_by_player(services, resolution.url):
         return None
     elif resolution.expires_at:
-        url = _play_url(services, item, candidate, filename, access)
+        url = _play_url(services, item, candidate, filename, access, episode)
     else:
         url = resolution.url
     details = [
@@ -144,13 +178,16 @@ async def _stream(
 
 
 def _matches_episode(candidate: Candidate, season: int | None, episode: int | None) -> bool:
-    parsed = parse_release(candidate.filename or urlsplit(candidate.url).path.rsplit("/", 1)[-1])
+    parsed = parse_release(candidate.filename or _url_name(candidate.url))
     return parsed.season == season and episode in parsed.episodes
 
 
 async def group_streams(
     services: Services, group: Group, query: SearchQuery, access: tuple[str, str]
 ) -> list[dict]:
+    episode = None
+    if query.season is not None and query.episode is not None:
+        episode = (query.season, query.episode)
     result = await services.resolver.qualify(group.members, PLAYABLE_STATES)
     services.excluded.update(result.excluded)
     streams: list[dict] = []
@@ -162,8 +199,10 @@ async def group_streams(
         is_pack = release.type == MediaType.SERIES and not release.episodes
         if is_pack and not _matches_episode(candidate, query.season, query.episode):
             continue
+        if _names_another_episode(resolution.url or "", episode):
+            continue
         stream = await _stream(
-            services, package.member, candidate, resolution, len(streams), access
+            services, package.member, candidate, resolution, len(streams), access, episode
         )
         if stream:
             streams.append(stream)
@@ -210,7 +249,11 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     try:
         encoded, signature = opaque.rsplit(".", 1)
         payload = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
-        release_id, link_key, expires, token_ref, profile_id = payload.split(".", 4)
+        release_id, link_key, expires, token_ref, identity, number, profile_id = payload.split(
+            ".", 6
+        )
+        season, _, wanted = number.partition("x")
+        episode = (int(season), int(wanted)) if number else None
         valid = services.signer.verify(signature, "play", payload) and int(expires) > time.time()
     except (ValueError, UnicodeDecodeError):
         valid = False
@@ -222,18 +265,23 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
         return Response(status_code=404)
     if not services.tokens.active(token_ref, profile_id):
         return Response(status_code=404)
-    names = (filename, unquote(filename))
+    release = item.release
+    is_pack = release.type == MediaType.SERIES and not release.episodes
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):
+            # Même adresse d'abord ; renouvelée, le fichier signé doit s'y retrouver.
             if services.resolver._key(candidate) != link_key and not fresh:
+                continue
+            if _file_identity(release, candidate) != identity:
+                continue
+            if is_pack and not (episode and _matches_episode(candidate, *episode)):
                 continue
             resolution = await services.resolver.resolve(item, candidate)
             if (
                 resolution.url
                 and resolution.state in PLAYABLE_STATES
                 and not resolution.needs_headers
-                # URL renouvelée : le même fichier est exigé.
-                and (not fresh or _label(candidate, resolution, item.release.name) in names)
+                and not _names_another_episode(resolution.url, episode)
             ):
                 return RedirectResponse(resolution.url, status_code=302)
     return Response(status_code=404)

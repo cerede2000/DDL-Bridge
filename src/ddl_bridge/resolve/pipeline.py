@@ -39,7 +39,7 @@ MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
 FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
 PAUSE_SECONDS = 30
-RESOLUTION_FORMAT = 2  # à incrémenter quand les contrôles d'une résolution changent
+RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
 DECLARED_TOLERANCE = 0.12
@@ -86,6 +86,10 @@ def _repeated(slots: list[str]) -> set[str]:
 def _one_episode(release: Release) -> bool:
     """La taille annoncée est celle d'un seul fichier, pas d'un ensemble."""
     return release.type == "movie" or len(release.episodes) == 1
+
+
+def _expired(expires_at: float | None) -> bool:
+    return expires_at is not None and expires_at - EXPIRY_MARGIN <= time.time()
 
 
 def _magic_is_video(body: bytes) -> bool:
@@ -316,6 +320,7 @@ class Resolver:
                 candidate.filename,
                 candidate.size,
                 candidate.needs_render,
+                candidate.expires_at,
             ]
         )
         return hashlib.sha256(raw.encode()).hexdigest()
@@ -368,7 +373,10 @@ class Resolver:
             )
             if row:
                 cached = Resolution.model_validate_json(row["payload"])
-                if await self._still_allowed(instance, cached):
+                stale = cached.state != State.EXPIRED and (
+                    _expired(candidate.expires_at) or _expired(cached.expires_at)
+                )
+                if not stale and await self._still_allowed(instance, cached):
                     return cached
                 self.db.execute(
                     "DELETE FROM resolutions WHERE release_id = ? AND link_key = ?",
@@ -396,6 +404,9 @@ class Resolver:
         if result.url:  # la destination peut révéler un autre fichier
             path = urlsplit(result.url).path.rsplit("/", 1)[-1]
             result = await self._other_edition(item, path) or result
+        if result.url and candidate.expires_at:  # le lien borne tout verdict sur lui
+            expiry = min(candidate.expires_at, result.expires_at or candidate.expires_at)
+            result = result.model_copy(update={"expires_at": expiry})
         if result.state == State.PLAYABLE_HTTP and self._changed_size(
             item, _probe_slot(candidate), result.size
         ):
@@ -418,7 +429,7 @@ class Resolver:
     async def _resolve(
         self, instance: Instance, release: Release, candidate: Candidate
     ) -> Resolution:
-        if candidate.expires_at and candidate.expires_at - EXPIRY_MARGIN <= time.time():
+        if _expired(candidate.expires_at):
             return Resolution(state=State.EXPIRED, detail="url_temporaire_expiree")
         unwrapped = await instance.provider.resolve(release, candidate)
         if isinstance(unwrapped, Resolution):
