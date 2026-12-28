@@ -9,7 +9,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.db.database import Database
 from ddl_bridge.net.http import (
@@ -24,7 +24,7 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
 from ddl_bridge.resolve.renderer import BrowserRenderer
-from ddl_bridge.sdk import Candidate, Release, Resolution
+from ddl_bridge.sdk import Candidate, Release, Resolution, contradiction
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.search.engine import Stored
 
@@ -39,6 +39,13 @@ _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
 
 def _file_name(candidate: Candidate) -> str:
     return candidate.filename or urlsplit(candidate.url).path.rsplit("/", 1)[-1]
+
+
+def _other_edition(release: Release, *names: str) -> Resolution | None:
+    for name in names:
+        if field_name := contradiction(release, unquote(name)):
+            return Resolution(state=State.ERROR, detail=f"edition_divergente_{field_name}")
+    return None
 
 
 def part_number(candidate: Candidate) -> int | None:
@@ -180,6 +187,8 @@ class Resolver:
     async def resolve(
         self, item: Stored, candidate: Candidate, *, fresh: bool = False
     ) -> Resolution:
+        if refused := _other_edition(item.release, _file_name(candidate)):
+            return refused
         key = self._key(candidate)
         if not fresh:
             row = self.db.fetchone(
@@ -209,6 +218,9 @@ class Resolver:
         except Exception as exc:
             log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
             result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        if result.url:  # la destination peut révéler un autre fichier
+            path = urlsplit(result.url).path.rsplit("/", 1)[-1]
+            result = _other_edition(item.release, path) or result
         self.stats.setdefault(instance.id, Counter())[result.state.value] += 1
         ttl = self.ttl
         if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS, State.HOSTER_LINK):

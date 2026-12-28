@@ -11,7 +11,14 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.providers.builtin.common import release_from_name
-from ddl_bridge.sdk import Candidate, Provider, ProviderError, Release, SearchQuery
+from ddl_bridge.sdk import (
+    Candidate,
+    Provider,
+    ProviderError,
+    Release,
+    SearchQuery,
+    edition_key,
+)
 
 MAX_CATALOG_BYTES = 10 * 1024 * 1024
 
@@ -39,7 +46,7 @@ class JsonCatalogProvider(Provider):
     def __init__(self, context) -> None:
         super().__init__(context)
         self._releases: list[Release] = []
-        self._links: dict[str, list[Candidate]] = {}
+        self._links: dict[tuple[str, str], list[Candidate]] = {}  # (ref, édition)
         self._loaded_at = float("-inf")
 
     async def _load(self) -> None:
@@ -54,7 +61,8 @@ class JsonCatalogProvider(Provider):
             if response.status != 200:
                 raise ProviderError(f"catalogue indisponible (HTTP {response.status})")
             data = response.json()
-        releases, links = [], {}
+        entries: dict[tuple[str, str], tuple[Release, list[Candidate]]] = {}
+        ambiguous: set[tuple[str, str]] = set()
         for entry in data.get("releases", []):
             try:
                 release = release_from_name(
@@ -70,6 +78,10 @@ class JsonCatalogProvider(Provider):
                     languages=tuple(entry.get("languages") or ()),
                     resolution=entry.get("resolution"),
                     source=entry.get("source"),
+                    video_codec=entry.get("video_codec"),
+                    audio_codec=entry.get("audio_codec"),
+                    hdr=entry.get("hdr"),
+                    group=entry.get("group"),
                     size=entry.get("size"),
                     published_at=entry.get("published"),
                     page_url=entry.get("page"),
@@ -78,9 +90,16 @@ class JsonCatalogProvider(Provider):
             except (KeyError, TypeError, ValueError) as exc:
                 self.log.warning("entrée de catalogue ignorée (%s)", type(exc).__name__)
                 continue
-            releases.append(release)
-            links[release.ref] = candidates
-        self._releases, self._links = releases, links
+            key = (release.ref, edition_key(release))
+            known = entries.setdefault(key, (release, candidates))
+            if known != (release, candidates):
+                ambiguous.add(key)
+        if ambiguous:
+            self.log.warning("%d éditions ambiguës refusées (même référence)", len(ambiguous))
+        for key in ambiguous:
+            del entries[key]
+        self._releases = [release for release, _ in entries.values()]
+        self._links = {key: candidates for key, (_, candidates) in entries.items()}
         self._loaded_at = time.monotonic()
 
     async def initialize(self) -> None:
@@ -115,4 +134,4 @@ class JsonCatalogProvider(Provider):
 
     async def get_links(self, release: Release) -> list[Candidate]:
         await self._load()
-        return list(self._links.get(release.ref, []))
+        return list(self._links.get((release.ref, edition_key(release)), []))

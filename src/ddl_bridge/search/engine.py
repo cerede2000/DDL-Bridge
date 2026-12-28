@@ -16,27 +16,10 @@ from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.sdk import Release, SearchQuery
+from ddl_bridge.sdk import Release, SearchQuery, release_identity
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
-
-
-def release_identity(release: Release) -> str:
-    """Deux épisodes ou deux qualités d'une même page ont des identités distinctes."""
-    parts = (
-        release.provider,
-        release.ref,
-        release.season,
-        ",".join(map(str, release.episodes)),
-        release.resolution,
-        release.source,
-        release.video_codec,
-        release.hdr,
-        ",".join(sorted(release.languages)),
-    )
-    raw = "\x1f".join("" if p is None else str(p) for p in parts)
-    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 @dataclass
@@ -102,7 +85,9 @@ def group_releases(releases: list[Stored]) -> list[Group]:
             r.resolution,
             r.source,
             r.video_codec,
+            r.audio_codec,
             r.hdr,
+            (r.group or "").lower(),
             tuple(sorted(r.languages)),
             normalize_title(r.name),
         )
@@ -114,6 +99,21 @@ def group_releases(releases: list[Stored]) -> list[Group]:
         else:
             bucket.append(Group(item))
     return [group for bucket in groups.values() for group in bucket]
+
+
+def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
+    """Écarte les identités sous lesquelles un fournisseur annonce deux choses :
+    rien ne dirait à laquelle appartiennent les liens demandés ensuite.
+    """
+    seen: dict[str, str] = {}
+    refused: set[str] = set()
+    for release in releases:
+        identity = release_identity(release)
+        content = release.model_dump_json(exclude={"imdb_id", "tmdb_id", "published_at"})
+        if seen.setdefault(identity, content) != content:
+            refused.add(identity)
+    kept = [r for r in releases if release_identity(r) not in refused]
+    return kept, len(releases) - len(kept)
 
 
 def quality_order(group: Group) -> tuple:
@@ -210,6 +210,10 @@ class SearchEngine:
         try:
             raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
             releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
+            releases, ambiguous = without_ambiguity(releases)
+            if ambiguous:
+                report.rejected["ambigu"] = ambiguous
+                log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
         except TimeoutError:
             report.ok, report.error = False, "delai_depasse"
         except Exception as exc:
@@ -271,7 +275,7 @@ class SearchEngine:
                         release = release.model_copy(update={"imdb_id": query.media.imdb_id})
                     kept.append(self.store(release, canonical))
                     report.kept += 1
-                report.rejected = dict(rejected)
+                report.rejected.update(rejected)
                 reports.append(report)
                 self.last_reports[report.provider] = report
             partial = any(not r.ok for r in reports)

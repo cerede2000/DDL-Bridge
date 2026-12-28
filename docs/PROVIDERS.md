@@ -14,6 +14,22 @@ et `enabled: true` pour être active. Champs communs :
 Sans `private_hosts`, toute adresse privée, locale ou de métadonnées cloud est
 refusée. `ddl-bridge check` signale les instances non chargées.
 
+## Identité d'une édition
+
+Une édition est désignée par sa référence **et** par ses champs d'édition :
+type, titre, nom, année, saison, épisodes, résolution, source, codecs, HDR,
+langues et groupe (`edition_key` dans `ddl_bridge.sdk`). Règles :
+
+- `get_links` ne renvoie que les liens de l'édition reçue, jamais ceux d'une
+  autre édition de la même référence ;
+- la référence suit le contenu, pas sa position dans une liste ;
+- deux choses annoncées sous la même identité sont refusées toutes les deux ;
+- un lien dont le nom de fichier contredit l'édition (résolution, codec,
+  saison, épisode, groupe, VFQ/VFF) est écarté.
+
+Un nom de fichier opaque (`?abc123`) ne permet aucune vérification : là, seul le
+fournisseur garantit la correspondance.
+
 ## Catalogue JSON (`json_catalog`)
 
 `config: {path: /config/catalogue.json}` ou `{url: https://…}`.
@@ -40,7 +56,9 @@ refusée. `ddl-bridge check` signale les instances non chargées.
 ```
 
 Seuls `id`, `name` et `links` sont obligatoires ; le reste est lu dans le nom.
-Ajoutez `season` et `episodes` pour les séries si le nom ne les porte pas.
+Ajoutez `season` et `episodes` pour les séries si le nom ne les porte pas, et
+au besoin `languages`, `resolution`, `source`, `video_codec`, `audio_codec`,
+`hdr`, `group`.
 
 Les liens d'un même `package` forment un conditionnement. Pour une archive en
 plusieurs parties, donnez `part` et `parts_total` : une partie manquante écarte
@@ -80,8 +98,9 @@ dans son propre conteneur et expose trois routes JSON.
 | `POST /v1/recent` | `{"limit": n}` | `{"releases": [Release]}` |
 | `POST /v1/links` | `Release` | `{"candidates": [Candidate]}` |
 
-Les modèles sont dans `src/ddl_bridge/sdk/contracts.py`. `token_file` ajoute un
-en-tête `Authorization: Bearer`.
+Les modèles sont dans `src/ddl_bridge/sdk/contracts.py`. `/v1/links` reçoit la
+`Release` entière et doit filtrer sur tous ses champs d'édition, pas seulement
+sur `ref`. `token_file` ajoute un en-tête `Authorization: Bearer`.
 
 ## Plugin Python externe
 
