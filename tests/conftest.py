@@ -69,6 +69,27 @@ class FakeRdt:
             }
         return self.items[post]["torrentId"]
 
+    @staticmethod
+    def status_text(item: dict) -> str:
+        """``TorrentDtoMapper.GetStatusText`` (2.0.147), branches utiles."""
+        if (item.get("error") or "").strip():
+            return item["error"]
+        if not item["downloads"]:
+            return "Waiting for links" if item["completed"] is None else "Finished"
+        return "Queued for downloading" if item["completed"] is None else "Finished"
+
+    def dto(self, item: dict) -> dict:
+        data = {
+            "statusText": self.status_text(item),
+            "downloadsCount": len(item["downloads"]),
+            "isFile": False,
+            "rdStatus": 0,
+            **item,
+        }
+        for name in data.pop("omit", ()):
+            data.pop(name, None)
+        return data
+
     def handler(self):
         fake = self
 
@@ -99,7 +120,7 @@ class FakeRdt:
                 item = fake.items.get(post)
                 if parts.path != "/Api/Torrents/Ddl" or item is None:
                     return self.reply(404, b'"No direct-download item for this post"')
-                return self.reply(200, json.dumps(item).encode())
+                return self.reply(200, json.dumps(fake.dto(item)).encode())
 
             def do_POST(self):
                 fake.calls.append(f"POST {self.path}")
