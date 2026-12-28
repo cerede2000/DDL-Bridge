@@ -1,6 +1,8 @@
 """Remise des liens à la tâche DDL que RDT Client a créée lui-même.
 
-Seule la tâche dont ``postUrl`` est celle émise par le bridge est alimentée.
+Seule la tâche dont ``postUrl`` est celle émise par le bridge est alimentée, et
+seulement quand RDT l'annonce lui-même en attente de liens
+(``TorrentDtoMapper.GetStatusText``). Au moindre doute, rien n'est envoyé.
 Le bridge ne crée jamais de tâche (pas de ``UploadDdlLinks``) et ne télécharge
 rien. États : pending → waiting_rdt → submitted, ou waiting_user, expired,
 failed.
@@ -23,6 +25,8 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy
 log = logging.getLogger("ddl_bridge.rdt")
 
 DDL_TYPE = 2  # DownloadType.Ddl
+DEBRID_ERROR = 99  # TorrentStatus.Error
+WAITING_FOR_LINKS = "Waiting for links"
 OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
 FINAL_STATES = ("submitted", "expired", "failed")
 MAX_POST_ATTEMPTS = 3
@@ -37,8 +41,67 @@ class DdlItem:
     torrent_id: str
     post_url: str
     category: str
-    fed: bool  # des téléchargements existent déjà, ou la tâche est terminée
+    status: str  # ``statusText`` : le texte d'erreur quand il y en a une
     error: str
+    completed: bool
+    downloads: int  # téléchargements déjà créés (liens acceptés)
+    counted: int  # ``downloadsCount``, qui doit dire la même chose
+    from_file: bool
+    debrid_error: bool
+    complete_answer: bool  # tous les champs nécessaires à la décision sont là
+
+    @property
+    def fed(self) -> bool:
+        return self.downloads > 0
+
+    @classmethod
+    def parse(cls, data: dict) -> DdlItem:
+        downloads = data.get("downloads")
+        status = data.get("statusText")
+        count = data.get("downloadsCount")
+        return cls(
+            torrent_id=str(data.get("torrentId") or ""),
+            post_url=str(data.get("postUrl") or ""),
+            category=str(data.get("category") or ""),
+            status=status if isinstance(status, str) else "",
+            error=str(data.get("error") or "").strip(),
+            completed=bool(data.get("completed")),
+            downloads=len(downloads) if isinstance(downloads, list) else 0,
+            counted=count if isinstance(count, int) else 0,
+            from_file=data.get("isFile") is not False,
+            debrid_error=data.get("rdStatus") in (DEBRID_ERROR, "Error"),
+            complete_answer=(
+                isinstance(downloads, list)
+                and isinstance(status, str)
+                and isinstance(count, int)
+                and "completed" in data
+                and "error" in data
+            ),
+        )
+
+
+def assess(item: DdlItem, categories: tuple[str, ...]) -> tuple[str, str]:
+    """(décision, motif). « feed » : envoyer ; « done » : déjà alimentée ;
+    « wait » : relire plus tard ; « fail » : abandonner jusqu'à un nouveau grab.
+    """
+    if item.fed:
+        return "done", "tache_en_erreur" if item.error else ""
+    if item.error:
+        # Une tâche terminée en erreur ne redemandera pas de liens.
+        return ("fail" if item.completed else "wait"), "tache_en_erreur"
+    if not item.complete_answer:
+        return "wait", "reponse_rdt_incomplete"
+    if item.completed:
+        return "fail", "tache_terminee_sans_liens"
+    if categories and item.category.lower() not in categories:
+        return "fail", "categorie_inattendue"
+    if item.from_file:
+        return "fail", "tache_hors_postUrl"
+    if item.debrid_error:
+        return "wait", "erreur_debrideur"
+    if item.counted != 0 or item.status != WAITING_FOR_LINKS:
+        return "wait", "statut_inattendu"
+    return "feed", ""
 
 
 class RdtClient:
@@ -91,13 +154,7 @@ class RdtClient:
         data = response.json()
         if not isinstance(data, dict) or data.get("type") not in (DDL_TYPE, "Ddl"):
             raise RdtError("la tâche trouvée n'est pas un téléchargement direct")
-        return DdlItem(
-            torrent_id=str(data.get("torrentId") or ""),
-            post_url=str(data.get("postUrl") or ""),
-            category=str(data.get("category") or ""),
-            fed=bool(data.get("downloads")) or bool(data.get("completed")),
-            error=str(data.get("error") or ""),
-        )
+        return DdlItem.parse(data)
 
     async def add_links(self, torrent_id: str, links: list[str]) -> tuple[int, str]:
         """(statut HTTP, message d'erreur court). ``links`` est une chaîne."""
@@ -264,41 +321,20 @@ class DeliveryService:
     async def _step(self, delivery: Delivery) -> None:
         if self._expire(delivery):
             return
-        item = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
+        item = await self._read(delivery)
         if item is None:
-            if delivery.state == "pending":
-                self._later(delivery, "pending", "tache_pas_encore_creee")
-            elif delivery.post_attempted_at:
-                self._update(
-                    delivery.post_url, state="failed", detail="tache_supprimee_apres_envoi"
-                )
-            else:
-                self._later(delivery, "pending", "tache_disparue")
             return
-        if item.post_url != delivery.post_url or not item.torrent_id:
-            self._update(delivery.post_url, state="failed", detail="identite_divergente")
-            return
-        if item.fed:
-            # Réconciliation : envoi précédent abouti, ou saisie manuelle.
-            self._update(
-                delivery.post_url,
-                state="submitted",
-                torrent_id=item.torrent_id,
-                detail="confirme" if delivery.post_attempted_at else "alimentee_hors_bridge",
-            )
-            return
-        if self.categories and item.category.lower() not in self.categories:
-            self._update(delivery.post_url, state="failed", detail="categorie_inattendue")
-            return
-        if delivery.state == "pending":
-            self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
-
         links, reason = await self.links_for(delivery.release_id, delivery.profile)
         if not links:
             await self._waiting_user(delivery, reason or "aucun_lien")
             return
         if delivery.post_attempts >= MAX_POST_ATTEMPTS:
             self._update(delivery.post_url, state="failed", detail="envois_epuises")
+            return
+        # La vérification des liens prend du temps : la tâche est relue juste
+        # avant l'envoi.
+        item = await self._read(self.get(delivery.post_url))  # type: ignore[arg-type]
+        if item is None:
             return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
         self._update(
@@ -317,12 +353,54 @@ class DeliveryService:
             log.info("liens remis à RDT (%d)", len(links))
             return
         after = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
-        if after and after.fed:
+        if after and after.fed and after.torrent_id == item.torrent_id:
             self._update(delivery.post_url, state="submitted", detail="deja_alimentee")
         elif status == 400 and "No links" in message:
             await self._waiting_user(delivery, "liens_refuses_par_rdt")
         else:
             self._later(delivery, "waiting_rdt", f"envoi_refuse_http_{status}")
+
+    async def _read(self, delivery: Delivery) -> DdlItem | None:
+        """La tâche si elle attend bien des liens, sinon l'état est mis à jour."""
+        item = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
+        if item is None:
+            if delivery.state == "pending":
+                self._later(delivery, "pending", "tache_pas_encore_creee")
+            elif delivery.post_attempted_at:
+                self._update(
+                    delivery.post_url, state="failed", detail="tache_supprimee_apres_envoi"
+                )
+            else:
+                self._later(delivery, "pending", "tache_disparue")
+            return None
+        if item.post_url != delivery.post_url or not item.torrent_id:
+            self._update(delivery.post_url, state="failed", detail="identite_divergente")
+            return None
+        if delivery.post_attempted_at and delivery.torrent_id not in (None, item.torrent_id):
+            self._update(delivery.post_url, state="failed", detail="tache_remplacee_apres_envoi")
+            return None
+        decision, reason = assess(item, self.categories)
+        if decision == "done":
+            # Réconciliation : envoi précédent abouti, ou saisie manuelle.
+            detail = "confirme" if delivery.post_attempted_at else "alimentee_hors_bridge"
+            self._update(
+                delivery.post_url,
+                state="submitted",
+                torrent_id=item.torrent_id,
+                detail=f"{detail}_{reason}" if reason else detail,
+            )
+        elif decision == "fail":
+            self._update(
+                delivery.post_url, state="failed", torrent_id=item.torrent_id, detail=reason
+            )
+        elif decision == "wait":
+            self._update(delivery.post_url, torrent_id=item.torrent_id)
+            self._later(delivery, "waiting_rdt", reason)
+        else:
+            if delivery.state == "pending":
+                self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
+            return item
+        return None
 
     async def _waiting_user(self, delivery: Delivery, reason: str) -> None:
         self._later(delivery, "waiting_user", reason)
