@@ -15,3 +15,13 @@
       publication autorisées par l'utilisateur
 - [ ] Recette isolée par l'utilisateur (`recette/`)
 - [ ] Retours de l'essai par l'utilisateur
+
+### Lot local — métadonnées et configuration à chaud
+
+Base : 4b7eb07. Métadonnées déclarées normalisées, affichage des codecs et de
+la VO, diagnostic des rejets, déduplication stricte par identité, distinction
+des éditions d'un même fournisseur. Rechargement automatique sur fichier
+stable, préparation isolée, bascule sous verrou lecteurs/rédacteur, retrait
+des références périmées, maintien des tâches et secrets. Tests synthétiques
+dans `tests/test_hot_reload.py`. Aucune publication ni modification des
+services de l'utilisateur.

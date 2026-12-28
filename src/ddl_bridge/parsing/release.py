@@ -32,10 +32,10 @@ FRENCH_AUDIO_TAGS = frozenset({"TRUEFRENCH", "VFF", "VFQ", "VFI", "VF", "FRENCH"
 
 # Une définition chiffrée prime : « 1080p.UHD.BluRay » est un 1080p tiré d'un UHD.
 _RESOLUTIONS: tuple[tuple[str, str], ...] = (
-    ("2160p", r"2160[pi]?"),
-    ("1080p", r"1080[pi]?|fhd"),
-    ("720p", r"720[pi]?"),
-    ("480p", r"480[pi]?"),
+    ("2160p", r"2160[pi]?|(?:3840|4096)[x×]2160"),
+    ("1080p", r"1080[pi]?|fhd|full[\s._-]?hd|1920[x×]1080"),
+    ("720p", r"720[pi]?|1280[x×]720"),
+    ("480p", r"480[pi]?|(?:640|720)[x×]480"),
     ("2160p", r"4k|uhd|ultra[\s._-]?hd(?:light)?"),
 )
 
@@ -238,6 +238,17 @@ def parse_release(name: str) -> ParsedRelease:
         group=group,
         **values,
     )
+
+
+def metadata_languages(name: str, audio: str | None = None) -> tuple[str, ...]:
+    """Métadonnées déclarées seulement, sans déduire VF de MULTI ou du site."""
+    named = parse_release(name).languages
+    explicit = parse_release(audio or "").languages
+    if not explicit:
+        return named
+    if explicit == ("MULTI",):
+        return tuple(dict.fromkeys((*explicit, *named)))
+    return explicit
 
 
 def has_french_audio(languages: tuple[str, ...]) -> bool:

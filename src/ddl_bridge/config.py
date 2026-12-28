@@ -58,6 +58,7 @@ class Settings(BaseModel):
     cache_ttl_negative: int = 120
     cache_ttl_partial: int = 60
     rss_refresh_seconds: int = 900
+    config_reload_seconds: float = Field(2.0, ge=0.1, le=60)
     nzb_link_ttl_seconds: int = 14 * 86400
     max_qualify: int = 40  # vérifications nouvelles par page, en plus de sa taille
     qualify_budget_seconds: float = Field(20.0, gt=0, le=80)

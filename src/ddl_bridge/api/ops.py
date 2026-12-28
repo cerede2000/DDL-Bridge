@@ -74,6 +74,7 @@ async def _report(services: Services) -> dict:
         "uptime_seconds": int(time.time() - services.started_at),
         "providers": providers,
         "provider_errors": services.registry.errors,
+        "config_reload": services.config_reload,
         "excluded_candidates": dict(services.excluded),
         "link_delivery": services.rdt is not None,
         "grab_supported": services.settings.grab_supported,

@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import importlib.util
 import logging
+import os
 import re
 import sys
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,6 +61,7 @@ class Instance:
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
+    module_name: str | None = None
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -72,11 +76,21 @@ def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Prov
         raise ValueError("module introuvable")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    cls = getattr(module, class_name)
-    if not (isinstance(cls, type) and issubclass(cls, Provider)):
-        raise ValueError("la classe n'hérite pas de Provider")
-    return cls
+    try:
+        spec.loader.exec_module(module)
+        cls = getattr(module, class_name)
+        if not (isinstance(cls, type) and issubclass(cls, Provider)):
+            raise ValueError("la classe n'hérite pas de Provider")
+        return cls
+    except BaseException:
+        _forget_module(module_name)
+        raise
+
+
+def _forget_module(prefix: str) -> None:
+    for name in list(sys.modules):
+        if name == prefix or name.startswith(prefix + "."):
+            sys.modules.pop(name, None)
 
 
 def _secrets_digest(conf: InstanceConfig) -> str:
@@ -85,6 +99,8 @@ def _secrets_digest(conf: InstanceConfig) -> str:
     for key, value in sorted(conf.config.items()):
         if key.endswith("_file") and value and Path(str(value)).is_file():
             digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+        if key.endswith("_env") and isinstance(value, str) and value in os.environ:
+            digests.append(hashlib.sha256(os.environ[value].encode()).hexdigest())
     return "".join(digests)
 
 
@@ -94,20 +110,45 @@ class ProviderRegistry:
         self.instances: dict[str, Instance] = {}
         self.errors: dict[str, str] = {}
 
-    def load(self, config_dir: Path, extra: list[dict] | None = None) -> None:
+    def load(
+        self,
+        config_dir: Path,
+        extra: list[dict] | None = None,
+        *,
+        content: bytes | None = None,
+        strict: bool = False,
+    ) -> None:
         entries: list[dict] = list(extra or [])
         path = config_dir / "providers.yaml"
-        if path.is_file():
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            entries += data.get("providers") or []
+        if not strict and content is None and path.is_file():
+            content = path.read_bytes()
+        if content is not None:
+            data = yaml.safe_load(content)
+            if data is None and not strict:
+                data = {"providers": []}
+            if not isinstance(data, dict) or set(data) != {"providers"}:
+                raise ValueError("document providers invalide")
+            if not isinstance(data["providers"], list):
+                raise ValueError("providers doit être une liste")
+            entries += data["providers"]
+        seen: set[str] = set()
         for raw in entries:
-            name = str(raw.get("id", "?"))[:40]
+            if not isinstance(raw, dict):
+                self.errors["?"] = "entrée fournisseur invalide"
+                continue
+            raw_id = raw.get("id")
+            name = (
+                raw_id
+                if isinstance(raw_id, str) and re.fullmatch(r"[a-z0-9_-]{1,41}", raw_id)
+                else "?"
+            )
             try:
                 conf = InstanceConfig.model_validate(raw)
+                if conf.id in seen:
+                    raise ValueError("identifiant en double")
+                seen.add(conf.id)
                 if not conf.enabled:
                     continue
-                if conf.id in self.instances:
-                    raise ValueError("identifiant en double")
                 self.instances[conf.id] = self._build(conf, config_dir)
             except ValidationError as exc:
                 # Champ et type seulement : la valeur peut être un secret.
@@ -126,15 +167,28 @@ class ProviderRegistry:
             module_name = f"ddl_bridge.providers.builtin.{conf.type}.provider"
         else:
             directory = config_dir / "providers" / conf.type
-            module_name = f"ddl_bridge_plugins_{conf.type.replace('-', '_')}"
+            module_name = f"ddl_bridge_plugins_{conf.type.replace('-', '_')}_{uuid.uuid4().hex}"
             if not conf.trusted:
                 raise ValueError("plugin externe : « trusted: true » requis après relecture")
         manifest = ProviderManifest.load(directory / "manifest.yaml")
         missing = [m for m in manifest.dependencies if importlib.util.find_spec(m) is None]
         if missing:
             raise ValueError(f"dépendances absentes : {', '.join(missing)}")
-        cls = _load_class(directory, manifest.entrypoint, module_name)
-        config = cls.config_model.model_validate(conf.config)
+        # Les modules externes sont isolés par instance : un rechargement
+        # n'écrase pas les imports relatifs d'un fournisseur encore utilisé.
+        if conf.type in BUILTIN_TYPES:
+            module_part, _, class_name = manifest.entrypoint.partition(":")
+            if module_part != "provider":
+                raise ValueError("entrypoint intégré invalide")
+            cls = getattr(importlib.import_module(module_name), class_name)
+        else:
+            cls = _load_class(directory, manifest.entrypoint, module_name)
+        try:
+            config = cls.config_model.model_validate(conf.config)
+        except Exception:
+            if conf.type not in BUILTIN_TYPES:
+                _forget_module(module_name)
+            raise
         domains = list(manifest.domains) + list(conf.domains)
         private = set(conf.private_hosts)
         # Les domaines déduits de la configuration (URL d'une intégration).
@@ -160,6 +214,7 @@ class ProviderRegistry:
             timeout,
             conf.allow_render,
             fingerprint,
+            module_name=module_name if conf.type not in BUILTIN_TYPES else None,
         )
 
     async def start(self) -> None:
@@ -174,11 +229,21 @@ class ProviderRegistry:
 
     async def close(self) -> None:
         for instance in self.instances.values():
-            try:
-                await instance.provider.close()
-            except Exception as exc:
-                log.warning("fermeture de %s : %s", instance.id, type(exc).__name__)
+            await self.close_instance(instance)
+
+    @staticmethod
+    async def close_instance(instance: Instance) -> None:
+        try:
+            await asyncio.wait_for(instance.provider.close(), instance.timeout)
+        except Exception as exc:
+            log.warning("fermeture de %s : %s", instance.id, type(exc).__name__)
+        try:
             await instance.http.close()
+        except Exception as exc:
+            log.warning("fermeture HTTP de %s : %s", instance.id, type(exc).__name__)
+        finally:
+            if prefix := instance.module_name:
+                _forget_module(prefix)
 
     def get(self, provider_id: str) -> Instance | None:
         return self.instances.get(provider_id)

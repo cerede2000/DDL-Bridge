@@ -194,6 +194,19 @@ class Resolver:
         for client in self._probes.values():
             await client.close()
 
+    async def reset_provider_state(self, changed: set[str]) -> None:
+        """Vider les candidats et les clients liés à l'ancienne politique réseau."""
+        self._links.clear()
+        for name in changed:
+            self._failures.pop(name, None)
+            self.stats.pop(name, None)
+            client = self._probes.pop(name, None)
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception as exc:
+                    log.warning("fermeture sonde %s : %s", name, type(exc).__name__)
+
     def _probe_client(self, instance: Instance) -> SafeHttp:
         client = self._probes.get(instance.id)
         if client is None:

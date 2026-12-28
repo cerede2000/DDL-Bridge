@@ -61,7 +61,11 @@ def create_app(services: Services) -> FastAPI:
         if prefix and (path == prefix or path.startswith(prefix + "/")):
             request.scope["path"] = path[len(prefix) :] or "/"
         started = time.monotonic()
-        response = await call_next(request)
+        if request.scope["path"] in ("/healthz", "/readyz"):
+            response = await call_next(request)
+        else:
+            async with services.configuration.read():
+                response = await call_next(request)
         if path not in ("/healthz", "/readyz"):
             log.info(
                 "%s %s %d %dms",

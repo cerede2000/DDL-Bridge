@@ -10,14 +10,15 @@ import time
 from collections import Counter
 
 from ddl_bridge.config import Settings
+from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
 from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient
 from ddl_bridge.metadata.resolver import MetadataResolver
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
-from ddl_bridge.profiles import Profile, load_profiles
-from ddl_bridge.providers.registry import ProviderRegistry
+from ddl_bridge.profiles import Profile, parse_profiles
+from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import host_key
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
 from ddl_bridge.resolve.renderer import FlareSolverrRenderer
@@ -68,10 +69,23 @@ class Services:
         self.tokens.set_initial(
             ensure_secret(data, "stremio_token", settings.stremio_token), "default"
         )
-        self.profiles = load_profiles(settings.config_dir)
+        self.configuration = ConfigGate()
+        self._extra_providers = list(extra_providers or [])
+        self._config_snapshot = snapshot(settings.config_dir)
+        self._reload_lock = asyncio.Lock()
+        self.config_reload: dict[str, object] = {
+            "generation": 1,
+            "last_success_at": None,
+            "last_error": "",
+        }
+        self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.registry = ProviderRegistry(self.limiter)
-        self.registry.load(settings.config_dir, extra_providers)
+        self.registry.load(
+            settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
+        )
+        with self.db.transaction():
+            self._record_sources(self.registry.instances)
         self.engine = SearchEngine(
             self.db,
             self.registry,
@@ -135,6 +149,7 @@ class Services:
             poll=settings.rdt_poll_seconds,
             notify=self.notify if self._webhook else None,
             refusal=self.refusal,
+            config_lease=self.configuration.read,
             # Un envoi sans réponse peut encore aboutir chez RDT.
             uncertain_hold=max(30.0, 3 * settings.rdt_timeout),
         )
@@ -236,6 +251,156 @@ class Services:
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
+        self._tasks.append(asyncio.create_task(self._watch_configuration()))
+
+    def _record_sources(self, providers: dict[str, Instance]) -> set[str]:
+        """Retirer les références des sources dont le contexte a changé,
+        y compris après un arrêt. Ne jamais effacer les tâches RDT ni les secrets.
+        """
+        current = {name: instance.fingerprint for name, instance in providers.items()}
+        row = self.db.fetchone("SELECT value FROM kv WHERE key = 'config:sources'")
+        if row:
+            previous = json.loads(row["value"])
+            changed = {
+                name
+                for name in set(previous) | set(current)
+                if previous.get(name) != current.get(name)
+            }
+        else:
+            # Première mise à jour : l'ancienne base ne possède pas de preuve
+            # du contexte fournisseur. Ces références devront être réindexées.
+            changed = {
+                r["provider"] for r in self.db.fetchall("SELECT DISTINCT provider FROM releases")
+            }
+        for name in changed:
+            self.db.execute(
+                "DELETE FROM observed WHERE release_id IN "
+                "(SELECT id FROM releases WHERE provider = ?)",
+                (name,),
+            )
+            self.db.execute("UPDATE releases SET superseded = 1 WHERE provider = ?", (name,))
+        if changed:
+            self.db.execute("DELETE FROM search_cache")
+            self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES ('config:sources', ?, NULL)",
+            (json.dumps(current, sort_keys=True),),
+        )
+        return changed
+
+    async def _watch_configuration(self) -> None:
+        # Deux observations identiques évitent de charger un fichier en cours
+        # d'écriture. Une sauvegarde invalide n'écrase jamais le dernier état valide.
+        previous = self._config_snapshot
+        attempted = self._config_snapshot
+        last_attempt = 0.0
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), self.settings.config_reload_seconds)
+                return
+            except TimeoutError:
+                pass
+            try:
+                observed = snapshot(self.settings.config_dir)
+                if (
+                    observed == previous
+                    and observed != self._config_snapshot
+                    and (observed != attempted or time.monotonic() - last_attempt >= 60)
+                ):
+                    attempted = observed
+                    last_attempt = time.monotonic()
+                    await self.reload_configuration(observed)
+                elif observed == self._config_snapshot:
+                    attempted = observed
+                    self.config_reload["last_error"] = ""
+                previous = observed
+            except (OSError, ValueError) as exc:
+                self.config_reload["last_error"] = type(exc).__name__
+
+    async def reload_configuration(self, observed: Snapshot) -> bool:
+        """Préparer hors du chemin des requêtes, puis basculer sans état intermédiaire."""
+        async with self._reload_lock:
+            if observed == self._config_snapshot:
+                return False
+            staged = ProviderRegistry(self.limiter)
+            retired: list[Instance] = []
+            try:
+                if any(
+                    old is not None and new is None
+                    for old, new in zip(self._config_snapshot, observed, strict=True)
+                ):
+                    raise ValueError("configuration manquante")
+                profiles = self.profiles
+                if observed[0] != self._config_snapshot[0]:
+                    profiles = parse_profiles(observed[0], strict=True)
+
+                providers = self.registry.instances
+                changed: set[str] = set()
+                if observed[1] != self._config_snapshot[1]:
+                    staged.load(
+                        self.settings.config_dir,
+                        self._extra_providers,
+                        content=observed[1],
+                        strict=True,
+                    )
+                    if staged.errors:
+                        raise ValueError("configuration fournisseur invalide")
+                    providers = dict(staged.instances)
+                    for name, old in self.registry.instances.items():
+                        new = providers.get(name)
+                        if new and new.fingerprint == old.fingerprint:
+                            await staged.close_instance(new)
+                            staged.instances.pop(name)
+                            providers[name] = old
+                        else:
+                            retired.append(old)
+                    changed = {
+                        name
+                        for name in set(providers) | set(self.registry.instances)
+                        if providers.get(name) is not self.registry.instances.get(name)
+                    }
+                    await staged.start()
+                    if any(not instance.healthy for instance in staged.instances.values()):
+                        raise RuntimeError("initialisation fournisseur")
+
+                async with self.configuration.write():
+                    if self._stop.is_set() or snapshot(self.settings.config_dir) != observed:
+                        return False
+                    with self.db.transaction():
+                        self.db.execute("DELETE FROM search_cache")
+                        self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
+                        self._record_sources(providers)
+                    self.profiles = profiles
+                    self.registry.instances = providers
+                    if observed[1] != self._config_snapshot[1]:
+                        self.registry.errors = {}
+                    self._config_snapshot = observed
+                    staged.instances.clear()  # les nouveaux objets appartiennent au registre actif
+                    for name in changed:
+                        self.engine.last_reports.pop(name, None)
+                    if changed:
+                        await self.resolver.reset_provider_state(changed)
+                    self.config_reload = {
+                        "generation": int(str(self.config_reload["generation"])) + 1,
+                        "last_success_at": int(time.time()),
+                        "last_error": "",
+                    }
+                    log.info("configuration rechargée (%d fournisseur(s) modifié(s))", len(changed))
+                for instance in retired:
+                    try:
+                        await self.registry.close_instance(instance)
+                    except Exception as exc:
+                        log.warning("fermeture fournisseur ancien (%s)", type(exc).__name__)
+                return True
+            except Exception as exc:
+                # Ne jamais afficher une valeur de configuration ni un secret.
+                self.config_reload["last_error"] = type(exc).__name__
+                log.warning(
+                    "rechargement refusé (%s), configuration active conservée", type(exc).__name__
+                )
+                return False
+            finally:
+                await staged.close()
 
     async def _housekeeping(self) -> None:
         while not self._stop.is_set():

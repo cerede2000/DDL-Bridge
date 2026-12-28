@@ -15,6 +15,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
@@ -203,6 +204,7 @@ class DeliveryService:
         notify: Notifier | None = None,
         refusal: Callable[[str, str], str] | None = None,
         uncertain_hold: float = 30.0,
+        config_lease: Callable[[], AbstractAsyncContextManager] | None = None,
     ) -> None:
         self.db = db
         self.client = client
@@ -213,6 +215,7 @@ class DeliveryService:
         self.notify = notify
         self.refusal = refusal
         self.uncertain_hold = uncertain_hold
+        self.config_lease = config_lease
         self._locks: dict[str, asyncio.Lock] = {}
 
     # -- enregistrement --------------------------------------------------
@@ -312,7 +315,7 @@ class DeliveryService:
 
     async def process(self, post_url: str) -> str:
         lock = self._locks.setdefault(post_url, asyncio.Lock())
-        async with lock:
+        async with lock, self.config_lease() if self.config_lease else nullcontext():
             delivery = self.get(post_url)
             if delivery is None or delivery.state not in OPEN_STATES or self.client is None:
                 return delivery.state if delivery else "inconnu"

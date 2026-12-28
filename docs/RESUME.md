@@ -20,3 +20,9 @@ Le 2026-12-28, l'utilisateur a autorisé la fusion de la PR 1 et la publication
 de l'image corrigée (`:test` et `:sha-<commit>`). Attendre le retour de sa
 recette (`recette/`). Toute nouvelle publication ou tout changement de ses
 services demande de nouveau son accord.
+
+## Lot local suivant
+
+Appliquer le correctif de métadonnées/rechargement à chaud sur 4b7eb07,
+valider la suite et reconstruire une image de lab. Le plugin externe
+correspondant reste hors dépôt. Publication et déploiement soumis à accord.

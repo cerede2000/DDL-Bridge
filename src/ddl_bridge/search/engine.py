@@ -20,7 +20,7 @@ from ddl_bridge.sdk import Release, SearchQuery, release_identity, substituted
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
-CACHE_FORMAT = 2  # à incrémenter quand l'identité ou le filtrage changent
+CACHE_FORMAT = 3  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass
@@ -75,6 +75,8 @@ def _same_work(a: Release, b: Release) -> bool:
     """Faux si l'année, un identifiant ou la taille connus des deux côtés
     diffèrent : ce ne sont alors pas des miroirs d'un même fichier.
     """
+    if a.provider == b.provider and a.ref != b.ref:
+        return False  # deux références distinctes ne sont pas un miroir prouvé
     if substituted(a.size, b.size):
         return False
     pairs = ((a.year, b.year), (a.imdb_id, b.imdb_id), (a.tmdb_id, b.tmdb_id))
@@ -108,7 +110,7 @@ def group_releases(releases: list[Stored]) -> list[Group]:
     return [group for bucket in groups.values() for group in bucket]
 
 
-def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
+def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int, int]:
     """Écarte les identités sous lesquelles un fournisseur annonce deux choses :
     rien ne dirait à laquelle appartiennent les liens demandés ensuite.
     """
@@ -123,8 +125,25 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int]:
         for name, value in (("imdb", release.imdb_id), ("tmdb", release.tmdb_id)):
             if value and works.setdefault((identity, name), value) != value:
                 refused.add(identity)
-    kept = [r for r in releases if release_identity(r) not in refused]
-    return kept, len(releases) - len(kept)
+    kept: dict[str, Release] = {}
+    ambiguous = duplicates = 0
+    for release in releases:
+        identity = release_identity(release)
+        if identity in refused:
+            ambiguous += 1
+        elif identity in kept:
+            duplicates += 1
+            old = kept[identity]
+            kept[identity] = old.model_copy(
+                update={
+                    "imdb_id": old.imdb_id or release.imdb_id,
+                    "tmdb_id": old.tmdb_id or release.tmdb_id,
+                    "published_at": old.published_at or release.published_at,
+                }
+            )
+        else:
+            kept[identity] = release
+    return list(kept.values()), ambiguous, duplicates
 
 
 def supersede(db: Database, release_id: str) -> None:
@@ -268,7 +287,10 @@ class SearchEngine:
         try:
             raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
             releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
-            releases, ambiguous = without_ambiguity(releases)
+            report.found = len(releases)
+            releases, ambiguous, duplicates = without_ambiguity(releases)
+            if duplicates:
+                report.rejected["doublon_exact"] = duplicates
             if ambiguous:
                 report.rejected["ambigu"] = ambiguous
                 log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
@@ -277,7 +299,6 @@ class SearchEngine:
         except Exception as exc:
             report.ok, report.error = False, type(exc).__name__
             log.warning("fournisseur %s : %s (%s)", instance.id, type(exc).__name__, exc)
-        report.found = len(releases)
         report.duration_ms = int((time.monotonic() - started) * 1000)
         return releases, report
 
@@ -335,8 +356,9 @@ class SearchEngine:
                 rejected: Counter[str] = Counter()
                 for release in releases:
                     reason = reject_reason(release, query)
-                    if reason is None and not profile.accepts(release):
-                        reason = "profil"
+                    if reason is None:
+                        if profile_reason := profile.reject_reason(release):
+                            reason = f"profil_{profile_reason}"
                     if reason:
                         rejected[reason] += 1
                         continue

@@ -79,8 +79,10 @@ def arr_title(stored: Stored) -> str:
         tags.append("FRENCH" if french[0] == "VF" else french[0])
     if "VOSTFR" in r.languages:
         tags.append("VOSTFR")
+    if "VO" in r.languages and not french:
+        tags.append("VO")
     parts += tags
-    parts += [p for p in (r.resolution, r.source, r.video_codec, r.hdr) if p]
+    parts += [p for p in (r.resolution, r.source, r.video_codec, r.hdr, r.audio_codec) if p]
     name = ".".join(parts)
     return f"{name}-{r.group}" if r.group else name
 
@@ -298,6 +300,14 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
     for category in categories:
         attr("category", category)
     attr("guid", f"ddlb-{stored.id}")
+    # Métadonnées déclarées : diagnostic de titres d'affichage identiques.
+    attr("originaltitle", release.name)
+    attr("provider", release.provider)
+    for field in ("resolution", "source", "video_codec", "audio_codec", "hdr"):
+        if value := getattr(release, field):
+            attr(field, value)
+    if release.languages:
+        attr("languages", ",".join(release.languages))
     if release.size:
         attr("size", release.size)
     if release.imdb_id:

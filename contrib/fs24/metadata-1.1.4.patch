@@ -1,0 +1,76 @@
+--- a/providers/fs24/manifest.yaml
++++ b/providers/fs24/manifest.yaml
+@@ -1,7 +1,7 @@
+ sdk_version: "1.0"
+ id: fs24
+ name: FS24 — catalogue authentifié
+-version: 1.1.3
++version: 1.1.4
+ entrypoint: provider:Fs24Provider
+ capabilities: [search, recent, details, links, resolve]
+ domains: []
+--- a/providers/fs24/parsers.py
++++ b/providers/fs24/parsers.py
+@@ -131,13 +131,10 @@
+ 
+ 
+ def langsFor(releaseName, audio=None):
+-    audio = str(audio or "").lower()
+-    name = releaseName.lower()
+-    if audio in ("vf", "vostfr"):
+-        return [audio]
+-    if "multi" in name:
+-        return ["vf", "vostfr"]
+-    return ["vostfr"] if "vostfr" in name else ["vf"]
++    # Compatibilité historique : les langues inconnues ne deviennent pas VF.
++    from ddl_bridge.parsing.release import metadata_languages
++
++    return [tag.lower() for tag in metadata_languages(releaseName, audio)]
+ 
+ 
+ def hostOf(url):
+--- a/providers/fs24/provider.py
++++ b/providers/fs24/provider.py
+@@ -5,12 +5,12 @@
+ import re
+ import time
+ from dataclasses import dataclass
+-from .parsers import Document, clean, val, decodeFsProtectLink, langsFor
++from .parsers import Document, clean, val, decodeFsProtectLink
+ from urllib.parse import urlencode, urljoin, urlsplit
+ 
+ from pydantic import Field, field_validator
+ 
+-from ddl_bridge.parsing.release import parse_release
++from ddl_bridge.parsing.release import metadata_languages, parse_release
+ from ddl_bridge.parsing.text import parse_size
+ from ddl_bridge.providers.builtin.common import release_from_name
+ from ddl_bridge.sdk import (
+@@ -240,11 +240,9 @@
+             return None
+         if item.year and parsed.year and item.year != parsed.year:
+             return None
+-        languages = tuple(lang.upper() for lang in langsFor(edition.name, edition.audio))
+-        if edition.audio.upper() in {"VO", "VFF", "VFQ", "MULTI"}:
+-            languages = (edition.audio.upper(),)
+-        quality = parse_release(edition.quality).resolution
+-        if quality and parsed.resolution and quality != parsed.resolution:
++        languages = metadata_languages(edition.name, edition.audio)
++        quality = parse_release(edition.quality)
++        if quality.resolution and parsed.resolution and quality.resolution != parsed.resolution:
+             return None
+         ref = f"{news}:{item.season if item.season is not None else 'movie'}:{ep}:{edition.id}"
+         return release_from_name(
+@@ -257,7 +255,11 @@
+             episodes=(ep,) if ep else (),
+             languages=languages,
+             size=edition.size,
+-            resolution=quality,
++            resolution=quality.resolution,
++            source=parsed.source or quality.source,
++            video_codec=parsed.video_codec or quality.video_codec,
++            audio_codec=parsed.audio_codec or quality.audio_codec,
++            hdr=parsed.hdr or quality.hdr,
+             page_url=item.page,
+             data={"news": news, "edition": edition.id, "episode": ep, "via": via},
+         )
