@@ -154,6 +154,7 @@ class Services:
             uncertain_hold=max(30.0, 3 * settings.rdt_timeout),
         )
         self.excluded: Counter[str] = Counter()
+        self.last_qualification: dict[str, dict] = {}
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self.started_at = time.time()

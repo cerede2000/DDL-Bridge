@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -76,6 +76,18 @@ class Release(BaseModel):
     published_at: datetime | None = None
     page_url: str | None = None  # page d'origine (provenance)
     data: dict[str, Any] = Field(default_factory=dict)  # privé au fournisseur
+
+
+class SearchOutcome(BaseModel):
+    """Bilan facultatif d'une recherche de métadonnées (SDK 1.x).
+
+    Une source peut rendre ses métadonnées déjà collectées avec `partial`
+    avant son propre délai. `verification_required` n'autorise aucune édition
+    à être publiée. Les liens restent soumis aux contrôles du moteur.
+    """
+
+    status: Literal["complete", "partial", "verification_required"] = "complete"
+    releases: list[Release] = Field(default_factory=list)
 
 
 class Candidate(BaseModel):

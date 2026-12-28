@@ -64,8 +64,9 @@ async def _report(services: Services) -> dict:
                 "id": instance.id,
                 "type": instance.type,
                 "healthy": instance.healthy,
+                "version": instance.manifest.version,
                 "detail": instance.detail,
-                "last_search": vars(last) if last else None,
+                "last_search": last.public() if last else None,
                 "resolutions": dict(services.resolver.stats.get(instance.id, {})),
             }
         )
@@ -76,6 +77,7 @@ async def _report(services: Services) -> dict:
         "provider_errors": services.registry.errors,
         "config_reload": services.config_reload,
         "excluded_candidates": dict(services.excluded),
+        "last_qualification": services.last_qualification,
         "link_delivery": services.rdt is not None,
         "grab_supported": services.settings.grab_supported,
         "renderer": services.renderer is not None,

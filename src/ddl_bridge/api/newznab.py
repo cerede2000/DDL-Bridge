@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from urllib.parse import urlencode
@@ -202,7 +203,7 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 async def usable_groups(
     services: Services, groups: list[Group], offset: int, limit: int, pages: str
-) -> tuple[list[Group], int]:
+) -> tuple[list[Group], int, dict]:
     """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
     Seules les vérifications nouvelles (appel à la source ou sonde) entament le
@@ -214,13 +215,17 @@ async def usable_groups(
     skip = offset if start is None else 0
     needed = skip + limit
     budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
-    deadline = time.monotonic() + services.settings.qualify_budget_seconds
+    started = time.monotonic()
+    deadline = started + services.settings.qualify_budget_seconds
+    excluded: Counter[str] = Counter()
+    stop_reason = "complete"
     usable: list[Group] = []
     position = start or 0
     spent = 0
     while position < len(groups) and len(usable) < needed and spent < budget:
         remaining_time = deadline - time.monotonic()
         if remaining_time <= 0:
+            stop_reason = "timeout"
             break
         group = groups[position]
         try:
@@ -229,9 +234,11 @@ async def usable_groups(
                 remaining_time,
             )
         except TimeoutError:
+            stop_reason = "timeout"
             break
         position += 1
         spent += result.fresh
+        excluded.update(result.excluded)
         if result.usable:
             usable.append(group)
         else:
@@ -251,7 +258,18 @@ async def usable_groups(
                     time.time() + services.settings.cache_ttl_positive,
                 ),
             )
-    return page, total
+    if remaining and stop_reason == "complete":
+        stop_reason = "page_limit" if len(usable) >= needed else "budget_exhausted"
+    report = {
+        "status": stop_reason,
+        "groups_examined": position - (start or 0),
+        "groups_remaining": remaining,
+        "groups_returned": len(page),
+        "fresh_groups": spent,
+        "excluded_candidates": dict(excluded),
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+    return page, total, report
 
 
 def _resume_at(services: Services, groups: list[Group], pages: str, offset: int) -> int | None:
@@ -331,6 +349,7 @@ async def search(services: Services, mode: str, params) -> Response:
         return error(201, "Incorrect parameter")
     wanted = _wanted_categories(params.get("cat"))
     profile = services.arr_profile
+    search_result = None
     if query is None:
         groups = await services.engine.recent(profile)
         if mode == "movie":
@@ -338,10 +357,12 @@ async def search(services: Services, mode: str, params) -> Response:
         elif mode == "tvsearch":
             groups = [g for g in groups if g.primary.release.type == MediaType.SERIES]
     else:
-        groups = (await services.engine.search(profile, query)).groups
+        search_result = await services.engine.search(profile, query)
+        groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
     pages = _pages_key(services, mode, params, limit)
-    page, total = await usable_groups(services, groups, offset, limit, pages)
+    page, total, qualification = await usable_groups(services, groups, offset, limit, pages)
+    services.last_qualification["newznab"] = qualification
 
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
@@ -351,7 +372,12 @@ async def search(services: Services, mode: str, params) -> Response:
     ET.SubElement(channel, f"{{{NEWZNAB_NS}}}response", offset=str(offset), total=str(total))
     for group in page:
         _item(services, channel, group.primary)
-    return _xml(rss, "application/rss+xml")
+    response = _xml(rss, "application/rss+xml")
+    response.headers["X-DDL-Qualification-Status"] = qualification["status"]
+    if search_result is not None:
+        response.headers["X-DDL-Search-Partial"] = str(search_result.partial).lower()
+        response.headers["X-DDL-Search-Cached"] = str(search_result.cached).lower()
+    return response
 
 
 @router.get("/api")

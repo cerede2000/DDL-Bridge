@@ -8,6 +8,7 @@ from ddl_bridge.sdk.contracts import (
     Release,
     Resolution,
     ResolutionState,
+    SearchOutcome,
     SearchQuery,
     valid_candidates,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "Release",
     "Resolution",
     "ResolutionState",
+    "SearchOutcome",
     "SearchQuery",
     "contradiction",
     "edition_key",

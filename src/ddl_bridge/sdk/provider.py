@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
 
-from ddl_bridge.sdk.contracts import Candidate, Release, Resolution, SearchQuery
+from ddl_bridge.sdk.contracts import Candidate, Release, Resolution, SearchOutcome, SearchQuery
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
@@ -55,8 +55,9 @@ class Provider(ABC):
         """Appelé une fois au démarrage."""
 
     @abstractmethod
-    async def search(self, query: SearchQuery) -> list[Release]:
-        """Releases candidates. Le moteur revérifie titre, année et épisode."""
+    async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome:
+        """Métadonnées candidates, ou bilan explicite. Le moteur revérifie
+        titre, année, épisode et qualification, indépendamment de la source."""
 
     async def recent(self, limit: int) -> list[Release]:
         """Nouveautés pour le flux RSS (capacité ``recent``)."""

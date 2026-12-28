@@ -231,15 +231,37 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     result = await services.engine.search(profile, query)
     streams: list[dict] = []
     access = (services.tokens.reference(token), profile.id)
-    deadline = time.monotonic() + services.settings.qualify_budget_seconds
+    started = time.monotonic()
+    deadline = started + services.settings.qualify_budget_seconds
+    examined = 0
+    status = "complete"
     for group in result.groups[:MAX_GROUPS]:
         try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
             streams += await asyncio.wait_for(
                 group_streams(services, group, query, access), deadline - time.monotonic()
             )
         except TimeoutError:
+            status = "timeout"
             break
-    return JSONResponse({"streams": streams}, headers={"Cache-Control": "max-age=60"})
+        examined += 1
+    if status == "complete" and len(result.groups) > MAX_GROUPS:
+        status = "group_limit"
+    services.last_qualification["stremio"] = {
+        "status": status,
+        "groups_examined": examined,
+        "groups_remaining": len(result.groups) - examined,
+        "streams_returned": len(streams),
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+    return JSONResponse(
+        {"streams": streams},
+        headers={
+            "Cache-Control": "no-store" if result.partial or status == "timeout" else "max-age=60",
+            "X-DDL-Search-Partial": str(result.partial).lower(),
+            "X-DDL-Search-Cached": str(result.cached).lower(),
+            "X-DDL-Qualification-Status": status,
+        },
+    )
 
 
 @router.api_route("/play/{opaque}/{filename}", methods=["GET", "HEAD"])

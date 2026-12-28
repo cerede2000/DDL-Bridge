@@ -171,3 +171,47 @@ async def test_health_and_diagnostics_are_private(bridge):
         f"/diagnostics/releases/{rid[:12]}/links", headers={"X-Api-Key": "admin-key"}
     )
     assert links.text.startswith("https://hoster.demo.invalid/")
+
+
+async def test_qualification_timeout_is_reported_without_publishing(bridge, monkeypatch):
+    import asyncio
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(bridge.services.resolver, "qualify", slow)
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", 0.05)
+    response = await bridge.client.get(
+        "/api", params={"t": "movie", "q": "Sintel", "apikey": "nzb-key"}
+    )
+    assert response.headers["X-DDL-Qualification-Status"] == "timeout"
+    assert not ET.fromstring(response.content).findall("channel/item")
+    assert not bridge.services.delivery.list()
+    diagnostics = (
+        await bridge.client.get("/diagnostics.json", headers={"X-API-Key": "admin-key"})
+    ).json()
+    report = diagnostics["last_qualification"]["newznab"]
+    assert report["status"] == "timeout" and report["groups_remaining"] >= 1
+    assert diagnostics["providers"][0]["version"]
+
+
+async def test_qualification_reports_verification_without_exposing_link(bridge):
+    response = await bridge.client.get(
+        "/api", params={"t": "movie", "imdbid": "tt0807840", "apikey": "nzb-key"}
+    )
+    assert not ET.fromstring(response.content).findall("channel/item")
+    assert response.headers["X-DDL-Qualification-Status"] == "complete"
+    report = bridge.services.last_qualification["newznab"]
+    assert report["excluded_candidates"]["interaction_required"] >= 1
+    assert not bridge.services.delivery.list()
+
+
+async def test_cached_search_headers(bridge):
+    params = {"t": "movie", "q": "Sintel", "apikey": "nzb-key"}
+    first = await bridge.client.get("/api", params=params)
+    second = await bridge.client.get("/api", params=params)
+    assert first.headers["X-DDL-Search-Cached"] == "false"
+    assert second.headers["X-DDL-Search-Cached"] == "true"
+    assert (
+        first.headers["X-DDL-Search-Partial"] == second.headers["X-DDL-Search-Partial"] == "false"
+    )

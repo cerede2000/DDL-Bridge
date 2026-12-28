@@ -153,3 +153,113 @@ async def test_concurrent_identical_searches_ask_once(bridge_factory, tmp_path):
     query = movie("Film", 2020)
     await asyncio.gather(*(services.engine.search(Profile(), query) for _ in range(5)))
     assert len(calls) == 1
+
+
+async def test_cached_partial_search_keeps_report_and_short_ttl(bridge_factory, tmp_path):
+    services = await build(
+        bridge_factory,
+        tmp_path,
+        [entry("a", "Film.2020.1080p.WEB")],
+        [entry("b", "Film.2020.720p.WEB")],
+        search_budget_seconds=0.05,
+        cache_ttl_partial=3,
+    )
+    calls = []
+
+    async def slow(query):
+        calls.append(query)
+        await asyncio.sleep(10)
+        return []
+
+    services.registry.get("source1").provider.search = slow
+    q = movie("Film", 2020)
+    fresh = await services.engine.search(Profile(), q)
+    cached = await services.engine.search(Profile(), q)
+    assert fresh.partial and cached.partial and cached.cached
+    assert names(fresh) == names(cached) == ["Film.2020.1080p.WEB"]
+    assert len(calls) == 1
+    assert cached.reports[1].status == "timeout"
+    assert cached.reports[1].cached
+    assert services.engine.last_reports["source1"].cached
+    row = services.db.fetchone("SELECT expires_at FROM search_cache")
+    import time
+
+    assert row and 0 < row["expires_at"] - time.time() <= 3
+
+
+async def test_explicit_partial_metadata_and_verification_outcomes(bridge_factory, tmp_path):
+    from ddl_bridge.sdk import SearchOutcome
+
+    services = await build(
+        bridge_factory,
+        tmp_path,
+        [entry("a", "Film.2020.1080p.WEB")],
+        [entry("b", "Film.2020.720p.WEB")],
+    )
+    partial_provider = services.registry.get("source0").provider
+    blocked_provider = services.registry.get("source1").provider
+    original_partial = partial_provider.search
+    original_blocked = blocked_provider.search
+
+    async def partial(query):
+        return SearchOutcome(status="partial", releases=await original_partial(query))
+
+    async def blocked(query):
+        # Même si une source renvoie par erreur des éditions avec ce statut,
+        # aucune ne doit entrer dans l'index.
+        return SearchOutcome(status="verification_required", releases=await original_blocked(query))
+
+    partial_provider.search = partial
+    blocked_provider.search = blocked
+    result = await services.engine.search(Profile(), movie("Film", 2020))
+    assert result.partial and names(result) == ["Film.2020.1080p.WEB"]
+    assert [r.status for r in result.reports] == ["partial", "verification_required"]
+    assert services.db.fetchone("SELECT 1 FROM releases WHERE provider = 'source1'") is None
+
+
+async def test_search_diagnostics_empty_and_filtered(bridge_factory, tmp_path):
+    services = await build(bridge_factory, tmp_path, [entry("a", "Film.2020.1080p.WEB")])
+    result = await services.engine.search(
+        Profile(id="fr", require_french_audio=True), movie("Film", 2020)
+    )
+    assert result.reports[0].status == "filtered"
+    result = await services.engine.search(Profile(), movie("Absent", 2020))
+    assert result.reports[0].status == "empty"
+
+
+def test_search_report_migration_preserves_existing_data(tmp_path):
+    import sqlite3
+    import time
+
+    from ddl_bridge.db.database import MIGRATIONS, Database
+
+    path = tmp_path / "v4.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+        for script in sorted(MIGRATIONS.glob("*.sql"))[:4]:
+            conn.executescript(script.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations VALUES (?)", (int(script.name[:4]),))
+        conn.execute(
+            "INSERT INTO search_cache VALUES ('default', 'old', '[]', ?)", (time.time() + 100,)
+        )
+        conn.execute("INSERT INTO kv VALUES ('keep', 'value', NULL)")
+        conn.execute(
+            "INSERT INTO resolutions VALUES ('edition', 'link', '{}', ?)", (time.time() + 100,)
+        )
+        conn.execute(
+            "INSERT INTO deliveries (post_url, profile, release_id, title, state, "
+            "next_attempt_at, deadline_at, created_at, updated_at) "
+            "VALUES ('post', 'default', 'edition', 't', 'submitted', 0, 0, 0, 0)"
+        )
+    db = Database(path)
+    try:
+        assert db.fetchone("SELECT 1 FROM search_cache") is None
+        assert db.fetchone("SELECT value FROM kv WHERE key = 'keep'")["value"] == "value"
+        assert db.fetchone("SELECT 1 FROM resolutions WHERE release_id = 'edition'")
+        assert (
+            db.fetchone("SELECT state FROM deliveries WHERE post_url = 'post'")["state"]
+            == "submitted"
+        )
+        assert db.fetchone("SELECT 1 FROM schema_migrations WHERE version = 5")
+    finally:
+        db.close()

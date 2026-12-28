@@ -9,18 +9,18 @@ import logging
 import time
 import weakref
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from ddl_bridge.db.database import Database
 from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.sdk import Release, SearchQuery, release_identity, substituted
+from ddl_bridge.sdk import Release, SearchOutcome, SearchQuery, release_identity, substituted
 from ddl_bridge.search.matching import reject_reason
 
 log = logging.getLogger("ddl_bridge.search")
-CACHE_FORMAT = 3  # à incrémenter quand l'identité ou le filtrage changent
+CACHE_FORMAT = 4  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass
@@ -61,6 +61,22 @@ class ProviderReport:
     duration_ms: int = 0
     error: str = ""
     rejected: dict[str, int] = field(default_factory=dict)
+    cached: bool = False
+
+    @property
+    def status(self) -> str:
+        if not self.ok:
+            return {
+                "delai_depasse": "timeout",
+                "resultat_partiel": "partial",
+                "verification_required": "verification_required",
+            }.get(self.error, "error")
+        if not self.found:
+            return "empty"
+        return "ok" if self.kept else "filtered"
+
+    def public(self) -> dict:
+        return {**asdict(self), "status": self.status}
 
 
 @dataclass
@@ -286,6 +302,14 @@ class SearchEngine:
         releases: list[Release] = []
         try:
             raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
+            if isinstance(raw, SearchOutcome):
+                if raw.status == "verification_required":
+                    report.ok, report.error = False, "verification_required"
+                    raw = []
+                else:
+                    if raw.status == "partial":
+                        report.ok, report.error = False, "resultat_partiel"
+                    raw = raw.releases
             releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
             report.found = len(releases)
             releases, ambiguous, duplicates = without_ambiguity(releases)
@@ -298,24 +322,43 @@ class SearchEngine:
             report.ok, report.error = False, "delai_depasse"
         except Exception as exc:
             report.ok, report.error = False, type(exc).__name__
-            log.warning("fournisseur %s : %s (%s)", instance.id, type(exc).__name__, exc)
+            log.warning("fournisseur %s : %s", instance.id, type(exc).__name__)
         report.duration_ms = int((time.monotonic() - started) * 1000)
+        if report.error == "delai_depasse":
+            log.warning(
+                "fournisseur %s : délai de recherche dépassé (%dms)",
+                instance.id,
+                report.duration_ms,
+            )
         return releases, report
 
-    def _cache_get(self, profile: str, key: str) -> list[Stored] | None:
+    def _cache_get(
+        self, profile: str, key: str
+    ) -> tuple[list[Stored], list[ProviderReport]] | None:
         row = self.db.fetchone(
-            "SELECT release_ids FROM search_cache WHERE profile = ? AND key = ? AND expires_at > ?",
+            "SELECT release_ids, reports FROM search_cache "
+            "WHERE profile = ? AND key = ? AND expires_at > ?",
             (profile, key, time.time()),
         )
         if not row:
             return None
-        return [self.load(i) for i in json.loads(row["release_ids"])]  # type: ignore[misc]
+        items = [self.load(i) for i in json.loads(row["release_ids"])]
+        reports = [replace(ProviderReport(**r), cached=True) for r in json.loads(row["reports"])]
+        return [item for item in items if item is not None], reports
 
-    def _cache_put(self, profile: str, key: str, ids: list[str], ttl: int) -> None:
+    def _cache_put(
+        self, profile: str, key: str, ids: list[str], ttl: int, reports: list[ProviderReport]
+    ) -> None:
         self.db.execute(
-            "INSERT OR REPLACE INTO search_cache (profile, key, release_ids, expires_at) "
-            "VALUES (?, ?, ?, ?)",
-            (profile, key, json.dumps(ids), time.time() + ttl),
+            "INSERT OR REPLACE INTO search_cache (profile, key, release_ids, expires_at, reports) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                profile,
+                key,
+                json.dumps(ids),
+                time.time() + ttl,
+                json.dumps([asdict(report) for report in reports]),
+            ),
         )
 
     def admits(self, profile: Profile, item: Stored) -> bool:
@@ -343,8 +386,15 @@ class SearchEngine:
         async with lock:
             cached = self._cache_get(profile.id, key)
             if cached is not None:
-                cached = [i for i in cached if i is not None and self.admits(profile, i)]
-                return SearchResult(self._finalize(cached), cached=True)
+                items, cached_reports = cached
+                for report in cached_reports:
+                    self.last_reports[report.provider] = report
+                return SearchResult(
+                    self._finalize([i for i in items if self.admits(profile, i)]),
+                    cached_reports,
+                    cached=True,
+                    partial=any(not r.ok for r in cached_reports),
+                )
             instances = self.registry.enabled(profile.providers)
             results = await asyncio.gather(
                 *(self._ask(i, lambda inst: inst.provider.search(query)) for i in instances)
@@ -374,7 +424,7 @@ class SearchEngine:
             ttl = self.ttl_positive if kept else self.ttl_negative
             if partial:
                 ttl = min(ttl, self.ttl_partial)
-            self._cache_put(profile.id, key, list(dict.fromkeys(k.id for k in kept)), ttl)
+            self._cache_put(profile.id, key, list(dict.fromkeys(k.id for k in kept)), ttl, reports)
             return SearchResult(self._finalize(kept), reports, partial=partial)
 
     @staticmethod
