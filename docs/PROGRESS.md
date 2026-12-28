@@ -11,5 +11,7 @@
 - [x] Audit externe de ca8ce07 : corrections P0, P1, P2 (`AUDIT-ca8ce07.md`)
 - [x] Audit externe de 00f212e : quatre P1, deux relectures, MediaFlow sur le
       banc, image par commit (`AUDIT-00f212e.md`)
-- [ ] Audit externe suivant et accord de l'utilisateur avant fusion ou image
+- [x] Audit externe de bd8ec77 : deux anomalies (`AUDIT-bd8ec77.md`), fusion et
+      publication autorisées par l'utilisateur
+- [ ] Recette isolée par l'utilisateur (`recette/`)
 - [ ] Retours de l'essai par l'utilisateur

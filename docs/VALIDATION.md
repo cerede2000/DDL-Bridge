@@ -29,6 +29,7 @@ Trois niveaux, à ne pas confondre :
 | Cache de résolution et profils suivent la configuration, après redémarrage | contrat | `test_audit_00f212e.py` |
 | Fichier d'une autre œuvre ou remplacé sous la même référence refusé | contrat | `test_audit_00f212e.py` |
 | Média à en-tête secret lu à travers MediaFlow (bridge et AIOStreams) | conteneurs | `lab/setup.py`, `test_lab.py` |
+| Expiration d'un verdict en cache ; fichier et épisode signés dans `/play` | contrat | `test_audit_bd8ec77.py` |
 | Image étiquetée par son commit, labels OCI vérifiés | conteneurs | `scripts/image.sh` |
 | Retour à `ca8ce07` sur une base migrée, puis nouvelle mise à jour | conteneurs (manuel) | 2026-12-28 |
 

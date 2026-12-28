@@ -65,6 +65,13 @@ changent rien. Ce qui ne peut pas être apparié sans doute (deux miroirs d'un m
 hébergeur sans `package` ni nom) n'est pas comparé. **Sans aucune taille, un
 remplacement ne se voit que par le nom du fichier** : déclarez `size`.
 
+### Liens temporaires
+
+`expires_at` borne le verdict mis en cache : l'avancer le fait recalculer. Un
+lien `/play` signe le fichier (`filename` ou nom porté par l'URL, `part`,
+épisode) : après renouvellement, seul ce fichier est servi. Donnez `filename` et
+gardez-le d'une URL à l'autre.
+
 La méthode `details(release)` d'un plugin doit renvoyer la release telle que la
 source la décrit maintenant : le bridge l'appelle avant de demander les liens.
 
