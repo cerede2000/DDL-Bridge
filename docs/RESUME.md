@@ -15,6 +15,6 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Publier l'image de test (`git push origin main:publish/test`, workflow
-`publish.yml`), puis traiter les retours d'essai. Publication du code :
-https://github.com/cerede2000/DDL-Bridge (branche `main`).
+Corrections de l'audit sur la branche `fix/audit-ca8ce07` (rapport :
+`AUDIT-ca8ce07.md`). Attendre la relecture de l'utilisateur. **Ne publier aucune
+image sans son accord** (`publish/**`, étiquettes `v*`).
