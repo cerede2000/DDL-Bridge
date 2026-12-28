@@ -391,8 +391,8 @@ async def nzb(release_id: str, request: Request) -> Response:
     if expires < time.time():
         return error(300, "Link expired", 410)
     stored = services.engine.load(release_id)
-    wanted = services.profiles.get(profile) or services.arr_profile
-    if stored is None or not services.engine.admits(wanted, stored):
+    wanted = services.profiles.get(profile)  # profil supprimé : lien mort
+    if stored is None or wanted is None or not services.engine.admits(wanted, stored):
         return error(300, "No such item", 404)
     headers = {"Content-Disposition": f'attachment; filename="{_safe(arr_title(stored))}.nzb"'}
     if request.method == "HEAD":  # un aperçu ne provoque jamais de remise

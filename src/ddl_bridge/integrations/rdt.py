@@ -30,6 +30,8 @@ WAITING_FOR_LINKS = "Waiting for links"
 OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
 FINAL_STATES = ("submitted", "expired", "failed")
 MAX_POST_ATTEMPTS = 3
+# Refus qu'aucune attente ne lèvera : il faut un nouveau grab.
+PERMANENT_REFUSALS = frozenset({"profil_supprime", "fichier_substitue", "release_inconnue"})
 
 
 class RdtError(Exception):
@@ -326,7 +328,10 @@ class DeliveryService:
             return
         links, reason = await self.links_for(delivery.release_id, delivery.profile)
         if not links:
-            await self._waiting_user(delivery, reason or "aucun_lien")
+            if reason in PERMANENT_REFUSALS:
+                self._update(delivery.post_url, state="failed", detail=reason)
+            else:
+                await self._waiting_user(delivery, reason or "aucun_lien")
             return
         if delivery.post_attempts >= MAX_POST_ATTEMPTS:
             self._update(delivery.post_url, state="failed", detail="envois_epuises")
