@@ -14,7 +14,12 @@ trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1' EXIT
 # l'essai porterait sur elle au lieu des sources.
 if [ -z "${DDL_BRIDGE_IMAGE:-}" ]; then
   export DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke
+  REVISION="$(git rev-parse HEAD)"
+  export REVISION
   "${compose[@]}" build ddl-bridge
+  label="$(docker image inspect "$DDL_BRIDGE_IMAGE" \
+    --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+  [ "$label" = "$REVISION" ]
 fi
 
 "${compose[@]}" up -d --wait --wait-timeout 90

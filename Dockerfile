@@ -26,6 +26,9 @@ RUN groupadd --system --gid 10001 bridge \
 COPY --from=build /app/.venv /app/.venv
 # Mention de droits et notices des composants tiers, livrées avec le programme.
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+# Commit dont l'image est construite (« scripts/image.sh » et la CI le fournissent).
+ARG REVISION=inconnue
+LABEL org.opencontainers.image.revision="${REVISION}"
 USER 10001:10001
 EXPOSE 8787
 VOLUME ["/data"]
