@@ -15,12 +15,14 @@ SPEC.loader.exec_module(lab)
 
 
 def task(category: str, ident: int, **extra) -> dict:
+    name = {"radarr": "Sintel.2010.MULTi", "sonarr": "Pioneer.One.S01E01.MULTi"}[category]
     return {
         "torrentId": f"t{ident}",
         "type": 2,
         "category": category,
+        "rdName": name,
         "postUrl": f"http://ddl-bridge:8787/releases/default/{'0' * 31}{ident}",
-        "downloads": [{"path": f"https://hoster.demo.invalid/{ident}/x.mkv", "error": None}],
+        "downloads": [{"path": f"https://hoster.demo.invalid/{ident}/{name}.mkv", "error": None}],
         "error": None,
         **extra,
     }
@@ -55,6 +57,7 @@ BROKEN = {
     "categorie": ([task("radarr", 1), task("radarr", 2)], {}),
     "pas_du_direct": ([task("radarr", 1, type=1), task("sonarr", 2)], {}),
     "autre_url": ([task("radarr", 1, postUrl="http://autre/x"), task("sonarr", 2)], {}),
+    "mauvaise_release": ([task("radarr", 1, rdName="Autre.2010"), task("sonarr", 2)], {}),
     "double_remise": (good(), {"delivered": 3}),
     "remise_en_echec": (good(), {"states": ("submitted", "failed")}),
 }
