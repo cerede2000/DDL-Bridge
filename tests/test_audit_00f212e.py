@@ -6,6 +6,7 @@ autres sont des garde-fous contre les faux refus.
 
 from __future__ import annotations
 
+import logging
 import time
 
 import pytest
@@ -577,3 +578,103 @@ def test_two_processes_can_migrate_at_once(tmp_path):
         with ThreadPoolExecutor(4) as pool:
             for database in pool.map(Database, [path] * 4):
                 database.close()
+
+
+# -- Seconde relecture -------------------------------------------------------
+
+
+EPISODE = "Show.S01E02.FRENCH.720p.WEB-DL-GRP"
+KEPT_AGAIN = {
+    "episode_numerote": (EPISODE, "Episode.02.VF.mkv"),
+    "episode_en_clair": (EPISODE, "Episode 2 FRENCH.mkv"),
+    "numero_seul": (EPISODE, "02.FRENCH.mkv"),
+    "repere_e": (EPISODE, "E02.FRENCH.mkv"),
+    "pack_numerote": (SHOW, "Episode.02.FRENCH.mkv"),
+    "crochet_de_site": (FILM, f"[Torrent911] {FILM}.mkv"),
+    "crochet_d_equipe": (EPISODE, f"[Team] {EPISODE}.mkv"),
+    "disque": (FILM, "CD1.FRENCH.avi"),
+    "rendu_original": (FILM, "original_1080p.mp4"),
+    "lecteur_embarque": (FILM, "embed-1080p.html"),
+    "liste_hls": (FILM, "stream-2-1080p.m3u8"),
+    "premiere_partie_sans_annee": ("Dune.2021.FRENCH.1080p", "Dune.Premiere.Partie.1080p.mkv"),
+}
+REFUSED_AGAIN = {
+    "integrale_d_une_saison": ("Show.S01.INTEGRALE.FRENCH.1080p", "Show.S02E01.FRENCH.1080p.mkv"),
+    "hors_de_la_plage": ("Show.S01-S03.FRENCH.720p", "Show.S05E01.FRENCH.720p.mkv"),
+    "annee_seule_meme_titre": ("Dune.2021.FRENCH.1080p", "Dune.1984.mkv"),
+    "crochet_et_autre_film": (FILM, "[Team] AutreFilm.2020.FRENCH.1080p.mkv"),
+}
+
+
+@pytest.mark.parametrize("case", KEPT_AGAIN)
+def test_usual_names_are_kept(case):
+    name, filename = KEPT_AGAIN[case]
+    assert contradiction(release_from_name("a", name), filename) == ""
+
+
+@pytest.mark.parametrize("case", REFUSED_AGAIN)
+def test_other_works_are_still_refused(case):
+    name, filename = REFUSED_AGAIN[case]
+    assert contradiction(release_from_name("a", name), filename)
+
+
+async def test_withdrawn_links_are_forgotten_at_once(bridge_factory, tmp_path):
+    bridge, release_id = await known(bridge_factory, tmp_path, hoster_film("A"))
+    resolver = bridge.services.resolver
+    item = bridge.services.engine.load(release_id)
+    assert await resolver.candidates(item)
+    catalog_provider(tmp_path, [film([])])
+    assert await resolver.candidates(item, fresh=True) == []
+    assert await resolver.candidates(item) == []
+
+
+async def test_interrupted_send_is_not_repeated_at_once(bridge_factory, tmp_path, rdt):
+    settings = rdt_settings(rdt, rdt_poll_seconds=60)
+    bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **settings)
+    rdt.add_file(await grab(bridge))
+    sent = []
+
+    class Stopped(BaseException):
+        pass
+
+    async def add_links(torrent_id, links):
+        sent.append(links)
+        if len(sent) == 1:
+            raise Stopped  # arrêt du processus pendant l'envoi
+        return 200, ""
+
+    bridge.services.rdt.add_links = add_links
+    with pytest.raises(Stopped):
+        await process(bridge)
+    await process(bridge)
+    assert len(sent) == 1
+
+
+async def test_a_mirror_that_leaves_is_not_a_substitution(bridge_factory, tmp_path, media):
+    small = playable(f"{media}/sized/5000/film.mp4", filename="film.mp4")
+    large = playable(f"{media}/sized/90000/film.mp4", filename="film.mp4")
+    bridge = await bridge_factory([catalog_provider(tmp_path, [film([small])])])
+    seen = []
+    for links in ([small], [small, large], [large], [small]):
+        catalog_provider(tmp_path, [film(links)])
+        bridge.services.resolver._links.clear()
+        bridge.services.db.execute("DELETE FROM resolutions")
+        bridge.services.db.execute("DELETE FROM search_cache")
+        streams = await bridge.streams("tt0000001")
+        seen.append(len(streams))
+    assert seen == [1, 2, 1, 1]
+    assert len(bridge.services.db.fetchall("SELECT id FROM releases")) == 1
+
+
+async def test_bad_remote_link_is_dropped_alone(bridge_factory, tmp_path):
+    from ddl_bridge.providers.builtin.remote_http.provider import RemoteHttpProvider
+
+    provider = RemoteHttpProvider.__new__(RemoteHttpProvider)
+    provider.log = logging.getLogger("test")
+
+    async def call(path, payload):
+        return {"candidates": [{"url": "https://[abc/x"}, {"url": HOSTER + "bon"}]}
+
+    provider._call = call
+    links = await provider.get_links(release_from_name("a", FILM))
+    assert [link.url for link in links] == [HOSTER + "bon"]
