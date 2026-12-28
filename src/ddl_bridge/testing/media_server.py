@@ -70,6 +70,9 @@ class Handler(BaseHTTPRequestHandler):
         type(self).hits.append((self.command, path, self.headers.get("Range", "")))
         if path == "/health":
             return self._send(200, b"ok", "text/plain")
+        sized = re.fullmatch(r"/sized/(\d{3,7})/[\w.-]+", path)
+        if sized:  # deux tailles différentes : deux fichiers différents
+            return self._media(int(sized.group(1)))
         if path.startswith(("/media/", "/head-empty/")):
             return self._media()
         if path.startswith("/private/"):
@@ -111,8 +114,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(302, b"", "text/plain", {"Location": "/loop"})
         return self._send(404, b"not found", "text/plain")
 
-    def _media(self):
+    def _media(self, size: int = 0):
         data = SAMPLE.read_bytes()
+        if size:
+            data = (data + bytes(size))[:size]
         headers = {"Accept-Ranges": "bytes"}
         match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         if not match:
