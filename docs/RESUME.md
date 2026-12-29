@@ -17,7 +17,7 @@ Créer le bundle : `scripts/bundle.sh`.
 
 Stabilisation 0.2.3 (demande du 2026-12-29), branche
 `claude/project-thread-k29hp2`, base `c31dc19` (image `:sha-c31dc19`). Les deux
-lots et la revue sont faits ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md), D48 à
+lots, les deux revues et les validations sont faits ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md), D48 à
 D50). Publication : `git push origin <commit>:publish/<nom>` (jamais `latest`),
 puis la PR 2, **à ne pas fusionner** : l'utilisateur la valide. Aucun déploiement
 chez l'utilisateur.

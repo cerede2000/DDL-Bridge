@@ -71,11 +71,63 @@ Banc jetable `lab/pagination/` : Prowlarr 3.2.1.5871, Sonarr 4.0.20.3014,
 Radarr 7.1.2.11103, publications inventées. Nombre de publications obtenues sur
 le nombre attendu.
 
-<!-- tableau-prowlarr -->
+Image finale (`6b683b6`), comparée à la 0.2.2 (`c31dc19`).
+
+| Scénario | Recherche | Attendu | 0.2.2 | 0.2.3 | Durée 0.2.3 |
+|---|---|---|---|---|---|
+| sources saines | film (Radarr) | 140 | 93 | 140 | 24,1 s |
+| sources saines | saison (Sonarr) | 120 | 81 | 120 | 14,6 s |
+| sources saines | épisode (Sonarr) | 12 | 12 | 12 | 1,4 s |
+| sources saines | interface Prowlarr, deux pages | 140 | 100 + 28 | 100 + 40 | |
+| sources bloquées | film | 60 | 6 | 60 | 32,8 s |
+| sources bloquées | saison | 60 | 10 | 60 | 10,3 s |
+| sources bloquées | épisode | 6 | 6 | 6 | 1,0 s |
+| sources bloquées | interface Prowlarr | 60 | 17 + 43 | 60 + 0 | |
+| publications mortes | film | 112 | 112 | 112 | 11,4 s |
+| publications mortes | saison | 90 | 90 | 90 | 8,5 s |
+| publications mortes | épisode | 9 | 9 | 9 | 0,8 s |
+| publications mortes | interface Prowlarr | 112 | 100 + 12 | 100 + 12 | |
+
+Le total annoncé compte les versions non vérifiées : il reste un majorant
+(`X-DDL-Total-Exact: false`). Avec des sources bloquées, il dépasse le nombre
+rendu, et l'interface de Prowlarr peut proposer une page qui revient vide.
 
 ## Mesures
 
-<!-- mesures -->
+### Isolation (moteur, sources simulées, délai de 1,5 s)
+
+| Fournisseurs (bloqués / sains) | Attendu | 0.2.2 | 0.2.3 |
+|---|---|---|---|
+| 1/1 à 40/1 | 2 | 2 | 2 |
+| 5/5 | 10 | 0 | 10 |
+| 3/1, délai 3 s, latence 0,5 s | 2 | 0 | 2 |
+
+Aucune tâche ne reste après la réponse.
+
+### Pagination (moteur, 60 publications)
+
+| Client | 1re recherche 0.2.2 | 0.2.3 | Recherche suivante 0.2.3 |
+|---|---|---|---|
+| standard, sans coupure | 60 | 60 | 60 |
+| standard, délai coupé | 48 | 48 | 60 (0.2.2 : 48) |
+| Sonarr/Radarr, délai coupé | 8 | 8 | 60 |
+| client qui lit les en-têtes, délai coupé | 60 | 60 | 60 |
+
+Aucun doublon dans aucun cas.
+
+### Charge (sources simulées, budget de 10 s)
+
+Résultats à froid / à la recherche répétée / minimum sur 10 recherches
+simultanées.
+
+| Scénario | 0.2.2 | 0.2.3 |
+|---|---|---|
+| 1 source saine, 60 versions, 50 ms | 24 / 48 / 3 | 32 / 60 / 28 |
+| 3 sources saines, 20 versions, 50 ms | 42 / 60 / 11 | 60 / 60 / 60 |
+| 4 sources bloquées devant 1 saine | 0 / 0 / 0 | 10 / 10 / 10 |
+| latences de 50 ms à 1,5 s | 8 / 16 / 5 | 34 / 38 / 34 |
+
+Appels simultanés au plus : 20 en 0.2.2, 14 en 0.2.3.
 
 ## Limites restantes
 
@@ -95,4 +147,14 @@ le nombre attendu.
 
 ## Validation
 
-<!-- validation -->
+Exécuté sur `6b683b6` :
+
+- suite complète avec couverture, trois fois : 801 réussis, 1 sauté à chaque
+  passage ; 90,82 %, 90,87 % et 90,87 % (0.2.2 : 675 tests, 90,08 %) ;
+- Ruff, format, Mypy, `uv lock --check`, `docker compose config`, ShellCheck ;
+- image : essai de démarrage, plugin externe, rechargement, recréation ;
+- `lab/rollback_test.sh` depuis `c31dc19` et `270489f`, `lab/compose_test.sh` ;
+- chaîne Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams et MediaFlow du lab ;
+- les trois scénarios `lab/pagination/`.
+
+Non exécuté : vrai débrideur, fournisseurs réels, serveur de l'utilisateur.

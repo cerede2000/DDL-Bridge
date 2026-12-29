@@ -101,6 +101,8 @@ Validation locale :
 - [x] Lot 2 : pagination, trois clients d'essai (`test_pagination_clients.py`),
       vrai Prowlarr/Sonarr/Radarr (`lab/pagination/`).
 - [x] Revue Opus : dix défauts corrigés (`test_scheduling_review.py`).
-- [ ] Suite complète trois fois avec couverture, image, publication, PR 2
+- [x] Seconde revue Opus : six défauts corrigés.
+- [x] Suite complète trois fois avec couverture (801 réussis), image, mesures
       ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
+- [ ] Publication de l'image et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
