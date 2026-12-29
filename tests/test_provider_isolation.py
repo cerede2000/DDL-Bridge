@@ -431,3 +431,44 @@ async def test_a_grab_still_tries_a_source_paused_for_failures(
     bridge.services.db.execute("DELETE FROM resolutions")
     response = await bridge.client.get("/" + url.split("://", 1)[1].split("/", 1)[1])
     assert response.status_code == 200, response.text
+
+
+async def test_two_blocked_sources_never_hide_the_cached_one(bridge_factory, tmp_path, monkeypatch):
+    """La part d'une source ne prend pas ce qu'il faut pour atteindre les suivantes."""
+    other = catalog_provider(tmp_path, catalog("autre", "2160p"), name="autre")
+    bridge = await build(bridge_factory, tmp_path, monkeypatch, others=[other])
+
+    async def hang(release):
+        await asyncio.sleep(30)
+
+    for name in ("lente", "autre"):
+        bridge.services.registry.instances[name].provider.get_links = hang
+    for _ in range(4):
+        titles, _, elapsed = await search(bridge, FILM)
+        assert sources(titles) == ["saine"] and elapsed < BUDGET + 1
+
+
+async def test_a_source_blocking_after_a_version_keeps_room_for_the_others(
+    bridge_factory, tmp_path, monkeypatch
+):
+    bridge = await many(bridge_factory, tmp_path, monkeypatch, slow=2, healthy=1)
+    provider = bridge.services.registry.instances["lente"].provider
+    original = provider.get_links
+    assert sorted(sources((await search(bridge, FILM))[0])) == ["lente1", "lente2", "saine1"]
+    bridge.services.resolver._links = {
+        k: v for k, v in bridge.services.resolver._links.items() if "saine" in v[1][0].url
+    }
+    bridge.services.db.execute("DELETE FROM resolutions")
+    answered: list = []
+
+    async def once(release):
+        if answered:  # la première version répond après un quart du délai
+            await asyncio.sleep(30)
+        await asyncio.sleep(BUDGET / 4)
+        answered.append(release)
+        return await original(release)
+
+    provider.get_links = once
+    titles, _, elapsed = await search(bridge, FILM)
+    assert sorted(sources(titles))[-1] == "saine1" and len(titles) == 2
+    assert elapsed < BUDGET + 1

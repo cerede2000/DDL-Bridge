@@ -20,6 +20,11 @@ use_compose_files() {
   # De même pour un « --env-file », qu'un gestionnaire de piles peut avoir ajouté.
   env_files="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' "$cid")"
   if [ -z "${COMPOSE_ENV_FILES:-}" ] && [ -n "$env_files" ]; then
+    IFS=, read -ra list <<<"$env_files"
+    for file in "${list[@]}"; do
+      [ -f "$file" ] ||
+        fail "fichier d'environnement du conteneur introuvable : $file (définir COMPOSE_ENV_FILES pour en choisir d'autres)"
+    done
     export COMPOSE_ENV_FILES="$env_files"
   fi
   [ -z "${COMPOSE_FILE:-}" ] || return 0

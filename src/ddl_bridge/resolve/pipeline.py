@@ -43,7 +43,7 @@ EXPIRY_MARGIN = 60
 FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
 PAUSE_SECONDS = 30
 MAX_SHARES = 3  # quand d'autres attendent, une source a au plus 1/3 du délai
-CACHE_RESERVE = 0.1  # délai gardé aux autres sources quand tout y est déjà connu
+CACHE_RESERVE = 0.1  # part du délai toujours gardée aux sources qui attendent
 MARGIN = 0.25  # secondes avant la fin, pour rendre ce qui est déjà acquis
 RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
@@ -740,7 +740,10 @@ class Resolver:
         turn.current, turn.since, turn.share = source, time.monotonic(), share
         done = len(result.work)
         remaining = turn.deadline - turn.since
-        limit = share - spent if waiting else None
+        limit = None
+        if waiting:  # la part, sans jamais prendre ce qu'il faut pour atteindre les autres
+            reserve = CACHE_RESERVE * turn.budget
+            limit = min(share - spent, max(remaining - reserve, 0.0))
         if before:  # un miroir est déjà utilisable : ne pas le perdre avec la demande
             last = max(remaining - min(MARGIN, 0.05 * turn.budget), 0.0)
             limit = last if limit is None else min(limit, last)
@@ -757,10 +760,10 @@ class Resolver:
                 elapsed = time.monotonic() - turn.since
                 turn.wasted[source] += elapsed
                 turn.stalled.add(source)
-                # Une source qui a déjà servi et n'avait qu'un reste n'est pas en cause.
-                if elapsed >= 0.9 * min(share, turn.budget / 2) or (
-                    waiting and source not in turn.produced
-                ):
+                # En cause seulement si elle a vraiment eu du temps : d'un coup, ou
+                # en tout sans jamais rien donner. Pas pour un reste de délai.
+                due = 0.9 * min(share, turn.budget / 2)
+                if elapsed >= due or (source not in turn.produced and turn.wasted[source] >= due):
                     self.stalled(source)
                 result.excluded["source_lente"] += 1
                 turn.current = None
