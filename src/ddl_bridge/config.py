@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -114,9 +115,9 @@ class Settings(BaseModel):
     flaresolverr_timeout_ms: int = Field(20000, ge=1, le=60000)
     flaresolverr_max_concurrency: int = Field(1, ge=1, le=16)
     flaresolverr_allowed_hosts: tuple[str, ...] = ()
-    # Adresse du filtre imposé au navigateur, vue de FlareSolverr. Vide :
-    # l'adresse du bridge sur le réseau qu'ils partagent, port 8788.
-    flaresolverr_proxy_url: str = ""
+    # Nom ou adresse du bridge vus de FlareSolverr, pour le filtre imposé à son
+    # navigateur. Vide : l'adresse du bridge sur le réseau qu'ils partagent.
+    flaresolverr_proxy_host: str = ""
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
@@ -149,22 +150,13 @@ class Settings(BaseModel):
             raise ValueError("URL sans identifiants ni paramètres attendue")
         return value.rstrip("/")
 
-    @field_validator("flaresolverr_proxy_url")
+    @field_validator("flaresolverr_proxy_host")
     @classmethod
-    def _proxy_url(cls, value: str) -> str:
-        if not value.strip():
-            return ""
-        parts = urlsplit(value.strip())
-        if (
-            parts.scheme != "http"
-            or not parts.hostname
-            or parts.port is None
-            or parts.username
-            or parts.path not in ("", "/")
-            or parts.query
-        ):
-            raise ValueError("adresse attendue : http://nom:port")
-        return value.strip().rstrip("/")
+    def _proxy_host(cls, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,253}|[0-9a-fA-F:]{2,45}", value):
+            raise ValueError("nom d'hôte ou adresse attendu, sans schéma ni port")
+        return value
 
     @property
     def profiles_target(self) -> Path:

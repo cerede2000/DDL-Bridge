@@ -56,7 +56,7 @@ class Fetched:
     body: bytes
     truncated: bool = False
     http_version: str | None = None  # protocole de la réponse, non celui demandé
-    anonymous_get: bool = False  # no cookies, credentials, or custom request headers
+    anonymous_get: bool = False  # ni cookie, secret ou en-tête propre, redirections comprises
 
     @property
     def content_type(self) -> str:
@@ -272,10 +272,13 @@ class SafeHttp:
         current = url
         current_headers = dict(headers or {})
         visited: set[str] = set()
+        anonymous = True  # sur toute la chaîne, pas seulement le dernier saut
         for _hop in range(self.max_redirects + 1):
             result = await self._attempts(
                 method, current, current_headers, json_body, data, content, max_bytes, truncate
             )
+            anonymous = anonymous and result.anonymous_get
+            result.anonymous_get = anonymous
             if not follow_redirects or result.status not in _REDIRECTS:
                 return result
             location = result.headers.get("location")

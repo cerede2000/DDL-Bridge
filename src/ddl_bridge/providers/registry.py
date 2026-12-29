@@ -144,7 +144,7 @@ def _effective_language(
         return default, "global"
     if len({language for _, language in groups}) > 1:
         listed = ", ".join(f"{name} ({language})" for name, language in groups)
-        raise ValueError(
+        raise RegistryError(
             f"search_language ambiguë : groupes {listed} ; la définir sur le fournisseur"
         )
     return groups[0][1], f"groupe {groups[0][0]}"
@@ -180,20 +180,20 @@ class Instance:
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
     module_part, _, class_name = entrypoint.partition(":")
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", module_part) or not class_name:
-        raise ValueError("entrypoint invalide")
+        raise RegistryError("entrypoint invalide")
     path = directory / f"{module_part}.py"
     spec = importlib.util.spec_from_file_location(
         module_name, path, submodule_search_locations=[str(directory)]
     )
     if spec is None or spec.loader is None:
-        raise ValueError("module introuvable")
+        raise RegistryError("module introuvable")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
         cls = getattr(module, class_name)
         if not (isinstance(cls, type) and issubclass(cls, Provider)):
-            raise ValueError("la classe n'hérite pas de Provider")
+            raise RegistryError("la classe n'hérite pas de Provider")
         return cls
     except BaseException:
         _forget_module(module_name)
@@ -318,13 +318,13 @@ class ProviderRegistry:
         manifest = ProviderManifest.load(directory / "manifest.yaml")
         missing = [m for m in manifest.dependencies if importlib.util.find_spec(m) is None]
         if missing:
-            raise ValueError(f"dépendances absentes : {', '.join(missing)}")
+            raise RegistryError(f"dépendances absentes : {', '.join(missing)}")
         # Les modules externes sont isolés par instance : un rechargement
         # n'écrase pas les imports relatifs d'un fournisseur encore utilisé.
         if conf.type in BUILTIN_TYPES:
             module_part, _, class_name = manifest.entrypoint.partition(":")
             if module_part != "provider":
-                raise ValueError("entrypoint intégré invalide")
+                raise RegistryError("entrypoint intégré invalide")
             cls = getattr(importlib.import_module(module_name), class_name)
         else:
             cls = _load_class(directory, manifest.entrypoint, module_name)

@@ -142,10 +142,21 @@ repart des verdicts acquis.
 | | Décision | Raison |
 |---|---|---|
 | D51 | Les domaines rendables sont ceux de chaque fournisseur `allow_render` ; `FLARESOLVERR_ALLOWED_HOSTS` ne fait que restreindre. Contrat changé : vide n'interdit plus tout. | Demande : ne rien redéclarer. Un essai de l'ancien contrat a été remplacé (`test_resolve.py`). |
-| D52 | Un seul service de rendu dans le cœur ; les plugins passent par `self.renderer` (SDK 1.1). | Sessions, limites et contrôle des domaines ne se dupliquent pas. |
+| D52 | Un seul service de rendu dans le cœur ; les plugins passent par `context.renderer` (SDK 1.1). | Sessions, limites et contrôle des domaines ne se dupliquent pas. |
 | D53 | Résultat d'un défi résolu par FlareSolverr jeté ; 401, 403, 429 et vérification humaine jamais renvoyés au navigateur ; aucun cookie transmis. | Aucun contournement d'un contrôle d'accès (invariant 6). |
 | D54 | Les titres localisés s'ajoutent à la requête ; l'identité d'une édition et l'empreinte d'instance n'incluent pas la langue. | Changer de langue ne doit créer ni GUID ni tâche RDT. |
 | D55 | Replis seulement après un résultat vide et sain, quatre titres au plus, et seulement pour les fournisseurs qui les déclarent (`search_titles`). | Pas de requêtes systématiques ni d'insistance sur un refus ; les plugins 1.0 reçoivent la même chose qu'avant. |
 | D56 | Cinemeta reste en anglais : aucune traduction sans clé TMDB. | Vérifié : les paramètres de langue sont ignorés ; ne pas annoncer ce qui n'existe pas. |
 | D57 | Le classement par qualité reste le défaut ; `default_ranking: neutral` le retire. | « Profils facultatifs » sans changer l'ordre vu aujourd'hui par les installations. |
 | D58 | `allow_render` et `search_titles` séparent les caches mais ne retirent pas les références ; `config:sources` reste comparable par la 0.3.0. | La revue : suivre la recette aurait renouvelé tous les GUID du fournisseur. |
+
+## D59 à D63 — Consolidation du SDK 1.1 (0.4.0)
+
+| | Décision | Raison |
+|---|---|---|
+| D59 | Les plugins reçoivent les noms et signatures écrits par Codex (`capability`, `render(source)`, `ProviderOperationError`, `session_for_origin`), portés par le service de rendu de la 0.4.0 ; l'interface `RenderStatus`/`render(url)`, jamais publiée en version, disparaît. | Un seul contrat à transmettre aux mainteneurs de plugins. |
+| D60 | `FLARESOLVERR_EGRESS_VERIFIED` retiré : le bridge donne à chaque `request.get` son proxy filtrant, un port neuf par rendu, et jette un résultat dont la page, à l'arrivée comme au départ, n'y est pas passée. | Une déclaration n'est pas une preuve ; le trafic observé en est une, et le FlareSolverr partagé n'est pas reconfiguré. |
+| D61 | Les limites restantes (boucle locale et `169.254` écrites telles quelles, UDP de WebRTC) sont documentées, pas masquées : FlareSolverr ne permet pas de les fermer. | Chromium ne les envoie à aucun proxy. |
+| D62 | `FLARESOLVERR_ALLOWED_HOSTS` reste facultative et les paramètres d'URL ordinaires restent admis ; seuls ceux qui ressemblent à un secret sont refusés. Deux essais du contrat de départ sont remplacés (`test_sdk_renderer.py`). | Le filtre borne chaque instance ; exiger une liste globale incluse dans chaque instance rendait deux sources incompatibles. |
+| D63 | Seule une réponse 200, HTML, complète et obtenue sans cookie est rendue (règle de Codex). | Le navigateur n'a pas la session : il afficherait autre chose que ce que le plugin a lu. |
+| D64 | Après la revue de sécurité du rendu filtré : port fermé avec chaque rendu, adresse étrangère écartée avant de compter, anonymat exigé sur toute la chaîne de redirections, page qui ne finit pas non imputée au service. Essais : `test_render_isolation.py`. | Un navigateur distant peut survivre à la réponse attendue ; un port réutilisé lui aurait donné les droits du rendu suivant. |

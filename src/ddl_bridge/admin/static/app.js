@@ -166,6 +166,7 @@ function rendererCard(r) {
       ["Durée moyenne", ms(r.average_ms)],
       ["En cours", `${r.in_flight} sur ${r.max_concurrency} · ${r.waiting} en attente`],
       ["Délai maximal", ms(r.timeout_ms)],
+      ["Filtre du navigateur", r.filter ? `${r.filter}${r.filter_refused_peer ? ` · connexion refusée depuis ${r.filter_refused_peer}` : ""}` : "pas encore utilisé"],
       ["Restriction globale", r.global_restriction.length ? r.global_restriction.join(", ") : "aucune (domaines des fournisseurs)"],
     ]),
     h("div", { class: "actions" }, h("button", { type: "button", onclick: run(async () => {
@@ -209,6 +210,7 @@ function providerCard(p) {
       ["Rendu JavaScript", !p.renderer.allow_render ? "non autorisé (allow_render)" : p.renderer.active ? `autorisé · ${p.renderer.domains.join(", ") || "aucun domaine"}` : "autorisé, service désactivé"],
       ["Rendus demandés", p.renderer.requests ? `${p.renderer.requests} · ${p.renderer.rendered} réussis` : "aucun"],
       ["Refus de rendu", p.renderer.refusals],
+      ["Hôtes refusés par le filtre (dernier rendu)", p.renderer.last?.blocked_hosts?.length ? p.renderer.last.blocked_hosts.join(", ") : "aucun"],
       ["Dernier rendu", p.renderer.last ? `${p.renderer.last.status} ${p.renderer.last.detail} · ${p.renderer.last.host} · ${ms(p.renderer.last.duration_ms)} · ${stamp(p.renderer.last.at)}` : "aucun"],
     ]),
     h("details", null, h("summary", null, "Configuration effective (valeurs sensibles masquées)"),

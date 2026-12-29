@@ -43,7 +43,7 @@ from ddl_bridge.net.http import (
 )
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.pages import challenge_page, has_password_field
-from ddl_bridge.resolve.render_proxy import CHECK_HOST, DEFAULT_PORT, Lease, RenderProxy
+from ddl_bridge.resolve.render_proxy import CHECK_HOST, Lease, RenderProxy
 from ddl_bridge.sdk.rendering import RenderCapability, RenderFailure, RenderResult
 from ddl_bridge.search.health import CircuitBreaker, Ticket
 
@@ -61,12 +61,30 @@ SOLVED = "challenge solved"  # message de FlareSolverr quand il a passé un déf
 PAUSE_AFTER_429 = 30
 HTML_TYPES = ("text/html", "application/xhtml+xml")
 _NOT_THE_SOURCE = frozenset({"session_non_transmise", "page_trop_volumineuse", "pas_du_html"})
+# Ce que Chromium demande de lui-même : refusé comme le reste, mais sans
+# intérêt dans le diagnostic d'un fournisseur.
+_BROWSER_OWN_HOSTS = frozenset(
+    {
+        "accounts.google.com",
+        "clients2.google.com",
+        "clientservices.googleapis.com",
+        "content-autofill.googleapis.com",
+        "optimizationguide-pa.googleapis.com",
+        "safebrowsing.googleapis.com",
+        "translate.googleapis.com",
+        "update.googleapis.com",
+        "www.google.com",
+    }
+)
 # Un paramètre qui ressemble à un secret ne part pas vers le navigateur.
 _SECRET_PARAMETER = re.compile(
     r"(^|[_-])(token|session|sessionid|sid|auth|authorization|apikey|api_key|passkey|"
-    r"password|passwd|pwd|secret|jwt|signature)($|[_-])|^key$",
+    r"password|passwd|pwd|secret|jwt|signature|sig|ticket|jsessionid|phpsessid|"
+    r"aspsessionid[a-z]*)($|[_-])|^key$",
     re.IGNORECASE,
 )
+# Le même dans un paramètre de chemin (``/page;jsessionid=…``).
+_SECRET_PATH = re.compile(r";(jsessionid|phpsessid|sid)=", re.IGNORECASE)
 
 
 class Verdict(StrEnum):
@@ -288,7 +306,7 @@ class RenderService:
         allowed_hosts: tuple[str, ...] = (),
         limiter: DomainLimiter | None = None,
         breaker: CircuitBreaker | None = None,
-        proxy_url: str = "",
+        proxy_host: str = "",
     ) -> None:
         self.backend = backend
         self.allowed_hosts = allowed_hosts  # restriction globale facultative
@@ -298,9 +316,7 @@ class RenderService:
         self._lanes: asyncio.Queue[int] = asyncio.Queue()
         for lane in range(lanes):
             self._lanes.put_nowait(lane)
-        parts = urlsplit(proxy_url)
-        port = DEFAULT_PORT if parts.port is None else parts.port
-        self.proxy = RenderProxy(parts.hostname or "", port, lanes)
+        self.proxy = RenderProxy(proxy_host)
         self._pending: set[asyncio.Task] = set()
         self.in_flight = 0
         self.waiting = 0
@@ -379,9 +395,13 @@ class RenderService:
         }
 
     async def close(self) -> None:
-        if self._pending:  # chacun est borné par le délai du navigateur
-            await asyncio.gather(*self._pending, return_exceptions=True)
+        # D'abord couper le réseau des navigateurs, puis abandonner les demandes :
+        # l'arrêt du conteneur n'attend pas un rendu.
         await self.proxy.close()
+        pending = list(self._pending)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         if self.backend is not None:
             await self.backend.close()
 
@@ -408,7 +428,7 @@ class RenderService:
             self.free_lane(lane)
             return Outcome(Verdict.DISABLED, "rendu_desactive")
         try:
-            proxy = await self.open_filter(lane, lease)
+            proxy = await self.open_filter(lease)
         except (OSError, TimeoutError):
             self.free_lane(lane)
             return Outcome(Verdict.UNAVAILABLE, "filtre_indisponible")
@@ -422,7 +442,7 @@ class RenderService:
         def finished(done: asyncio.Task) -> None:
             self._pending.discard(done)
             self.in_flight -= 1
-            self.proxy.release(lane)
+            self.proxy.release(lease)
             self.free_lane(lane)
             if not done.cancelled():
                 done.exception()  # collecte une demande abandonnée
@@ -431,22 +451,23 @@ class RenderService:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            self.proxy.release(lane)
+            current = asyncio.current_task()
+            if task.cancelled() and current is not None and not current.cancelling():
+                return Outcome(Verdict.UNAVAILABLE, "arret_du_bridge")
+            self.proxy.release(lease)
             raise
 
-    async def open_filter(self, lane: int, lease: Lease) -> str:
-        """L'adresse du filtre à donner à FlareSolverr pour cette voie."""
+    async def open_filter(self, lease: Lease) -> str:
+        """L'adresse du filtre à donner à FlareSolverr pour ce rendu."""
         backend = self.backend
         assert backend is not None
         addresses = await asyncio.wait_for(safety.resolve_host(backend.host, backend.port), 5)
         lease.peers = frozenset(addresses)
         lease.refused_port = (backend.host.lower(), backend.port)
-        await self.proxy.start()
-        host = self.proxy.host or await asyncio.to_thread(
-            _local_address, addresses[0], backend.port
-        )
-        self.proxy.open(lane, lease)
-        return self.proxy.url(host, lane)
+        # Le filtre écoute en IPv4 : annoncer l'adresse de cette famille.
+        peer = min(addresses, key=lambda address: ":" in address)
+        host = self.proxy.host or await asyncio.to_thread(_local_address, peer, backend.port)
+        return self.proxy.url(host, await self.proxy.open(lease))
 
     # -- diagnostic -------------------------------------------------------
 
@@ -517,7 +538,7 @@ class RenderService:
             lane, lease, f"http://{CHECK_HOST}/", backend.timeout_ms, 5.0
         )
         if outcome.detail == "filtre_indisponible":
-            step("filtre", False, f"le port {self.proxy.port} du filtre est indisponible")
+            step("filtre", False, "le filtre n'a pas pu ouvrir de port")
             return
         if CHECK_HOST not in lease.seen:
             refused = self.proxy.refused_peer
@@ -675,9 +696,13 @@ class ScopedRenderer:
             return Outcome(Verdict.NOT_ALLOWED, "restriction_globale")
         if host not in self.policy.private_hosts and port not in (None, 80, 443):
             return Outcome(Verdict.NOT_ALLOWED, "port_non_autorise")
-        if parts.fragment or any(
-            _SECRET_PARAMETER.search(name)
-            for name, _ in parse_qsl(parts.query, keep_blank_values=True)
+        if (
+            parts.fragment
+            or _SECRET_PATH.search(parts.path)
+            or any(
+                _SECRET_PARAMETER.search(name)
+                for name, _ in parse_qsl(parts.query, keep_blank_values=True)
+            )
         ):
             return Outcome(Verdict.NOT_ALLOWED, "parametre_sensible")
         return None
@@ -700,7 +725,7 @@ class ScopedRenderer:
             )
         except BlockedDestination:
             return Outcome(Verdict.NOT_ALLOWED, "adresse_interdite")
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, UnicodeError):  # nom impossible à encoder
             return Outcome(Verdict.ERROR, "nom_introuvable")
         return None
 
@@ -750,10 +775,10 @@ class ScopedRenderer:
                 ports=frozenset({80, 443, target or 80}),
             )
             outcome = await service.through_filter(lane, lease, url, budget, grace)
-            call.blocked = tuple(sorted(lease.denied))[:8]
+            call.blocked = tuple(sorted(set(lease.denied) - _BROWSER_OWN_HOSTS))[:8]
             outcome = _through_the_filter(_host(url), lease, outcome)
             judged = True
-            _judge(service.breaker, ticket, outcome)
+            _judge(service.breaker, ticket, outcome, loaded=_host(url) in lease.seen)
         finally:
             if clock is not None:
                 clock.leave()
@@ -780,6 +805,11 @@ class ScopedRenderer:
             return Outcome(
                 refused.verdict, f"apres_redirection_{refused.detail}", status=outcome.status
             )
+        if _host(outcome.url) not in lease.seen:
+            # Chromium ne passe par aucun proxy vers la boucle locale : ce qui
+            # n'est pas passé par le filtre n'est pas rendu au plugin.
+            call.service_fault = True
+            return Outcome(Verdict.UNAVAILABLE, "filtre_non_traverse", status=outcome.status)
         status = outcome.status
         if status == 429:
             self.service.limiter.pause(_host(url), PAUSE_AFTER_429)
@@ -865,12 +895,14 @@ def _direct_refusal(source: Fetched) -> Outcome | None:
     return None
 
 
-def _judge(breaker: CircuitBreaker, ticket: Ticket, outcome: Outcome) -> None:
+def _judge(breaker: CircuitBreaker, ticket: Ticket, outcome: Outcome, *, loaded: bool) -> None:
     """Le service répond-il ? Une page qu'il n'a pas su charger ne dit ni oui ni
-    non ; son silence, lui, est une panne.
+    non. Son silence est une panne, sauf si son navigateur avait demandé la page
+    (``loaded``) : c'est alors elle qui ne finit pas.
     """
     if outcome.verdict in (Verdict.ERROR, Verdict.NOT_ALLOWED) or (
         outcome.detail == "delai_du_navigateur"
+        or (outcome.detail == "service_sans_reponse" and loaded)
     ):
         breaker.release(CIRCUIT, ticket)
     elif outcome.verdict in _SERVICE_FAILURES:
@@ -879,9 +911,8 @@ def _judge(breaker: CircuitBreaker, ticket: Ticket, outcome: Outcome) -> None:
         breaker.success(CIRCUIT, ticket)
 
 
-def renderer_from(settings, limiter: DomainLimiter, *, ephemeral: bool = False) -> RenderService:
-    """``settings`` : ``ddl_bridge.config.Settings``. ``ephemeral`` : commande
-    lancée à côté d'un bridge qui occupe déjà le port du filtre."""
+def renderer_from(settings, limiter: DomainLimiter) -> RenderService:
+    """``settings`` : ``ddl_bridge.config.Settings``."""
     backend = None
     if settings.flaresolverr_enabled and settings.flaresolverr_url:
         backend = FlareSolverr(
@@ -889,12 +920,9 @@ def renderer_from(settings, limiter: DomainLimiter, *, ephemeral: bool = False) 
             timeout_ms=settings.flaresolverr_timeout_ms,
             concurrency=settings.flaresolverr_max_concurrency,
         )
-    service = RenderService(
+    return RenderService(
         backend,
         allowed_hosts=settings.flaresolverr_allowed_hosts,
         limiter=limiter,
-        proxy_url=settings.flaresolverr_proxy_url,
+        proxy_host=settings.flaresolverr_proxy_host,
     )
-    if ephemeral:
-        service.proxy.port = 0
-    return service

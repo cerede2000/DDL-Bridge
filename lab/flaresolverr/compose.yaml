@@ -7,7 +7,7 @@ services:
     image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     networks: [rendu]
 
-  pages:
+  pages: &pages
     image: ${DDL_BRIDGE_IMAGE:?}
     entrypoint: [/app/.venv/bin/python, /lab/pages.py]
     command: []
@@ -22,15 +22,7 @@ services:
       retries: 15
 
   # Un voisin qu'aucun fournisseur n'a le droit de joindre.
-  intrus:
-    image: ${DDL_BRIDGE_IMAGE:?}
-    entrypoint: [/app/.venv/bin/python, /lab/pages.py]
-    command: []
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    volumes: ["./pages.py:/lab/pages.py:ro"]
-    networks: [rendu]
+  intrus: *pages
 
   ddl-bridge:
     image: ${DDL_BRIDGE_IMAGE:?}

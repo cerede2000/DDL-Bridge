@@ -70,7 +70,7 @@ async def _renderer_test(settings: Settings, provider: str | None, url: str | No
     from ddl_bridge.resolve.renderer import renderer_from
 
     limiter = DomainLimiter()
-    service = renderer_from(settings, limiter, ephemeral=True)
+    service = renderer_from(settings, limiter)
     registry = ProviderRegistry(limiter, service)
     try:
         result = await service.self_test()
@@ -137,7 +137,7 @@ async def _render_check(settings: Settings, provider: str, url: str, marker: str
     from ddl_bridge.sdk import SDK_VERSION
 
     limiter = DomainLimiter(settings.domain_concurrency)
-    service = renderer_from(settings, limiter, ephemeral=True)
+    service = renderer_from(settings, limiter)
     registry = ProviderRegistry(limiter, service)
     result = {
         "bridge": __version__,

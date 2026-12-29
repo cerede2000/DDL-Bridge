@@ -34,8 +34,7 @@ class Upstream:
 
 @pytest.fixture
 async def proxy():
-    service = RenderProxy("127.0.0.1", 0, 1)
-    await service.start()
+    service = RenderProxy("127.0.0.1")
     yield service
     await service.close()
 
@@ -51,8 +50,8 @@ def lease(upstream: Upstream | None = None, **changes) -> Lease:
     return Lease(**values)
 
 
-async def ask(proxy: RenderProxy, request: bytes) -> bytes:
-    reader, writer = await asyncio.open_connection("127.0.0.1", proxy.ports[0])
+async def ask(port: int, request: bytes) -> bytes:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
         writer.write(request)
         await writer.drain()
@@ -73,9 +72,9 @@ def status(reply: bytes) -> int:
 async def test_an_allowed_page_passes_and_is_recorded(proxy):
     async with Upstream() as upstream:
         current = lease(upstream)
-        proxy.open(0, current)
+        port = await proxy.open(current)
         url = f"http://127.0.0.1:{upstream.port}/page?q=1"
-        reply = await ask(proxy, get(url, "Proxy-Connection: keep-alive"))
+        reply = await ask(port, get(url, "Proxy-Connection: keep-alive"))
         assert status(reply) == 200 and reply.endswith(b"page")
         assert current.seen == {"127.0.0.1"} and not current.denied
         [sent] = upstream.received
@@ -83,18 +82,20 @@ async def test_an_allowed_page_passes_and_is_recorded(proxy):
         assert b"proxy-connection" not in sent.lower()
 
 
-async def test_nothing_passes_without_a_render(proxy):
-    async with Upstream() as upstream:
-        url = f"http://127.0.0.1:{upstream.port}/"
-        assert status(await ask(proxy, get(url))) == 403
-        assert upstream.received == []
+async def test_nothing_listens_after_a_render(proxy):
+    current = lease()
+    port = await proxy.open(current)
+    proxy.release(current)
+    await asyncio.sleep(0)
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", port)
 
 
 async def test_only_flaresolverr_may_use_the_filter(proxy):
     async with Upstream() as upstream:
-        proxy.open(0, lease(upstream, peers=frozenset({"10.9.8.7"})))
+        port = await proxy.open(lease(upstream, peers=frozenset({"10.9.8.7"})))
         url = f"http://127.0.0.1:{upstream.port}/"
-        assert status(await ask(proxy, get(url))) == 403
+        assert status(await ask(port, get(url))) == 403
         assert proxy.refused_peer == "127.0.0.1" and upstream.received == []
 
 
@@ -113,8 +114,8 @@ async def test_refused_requests(proxy, monkeypatch, target):
         return ["10.0.0.5"] if host == "intranet.test" else ["127.0.0.1"]
 
     monkeypatch.setattr(safety, "resolve_host", resolve)
-    proxy.open(0, lease(private_hosts=frozenset()))
-    assert status(await ask(proxy, get(target))) == 403
+    port = await proxy.open(lease(private_hosts=frozenset()))
+    assert status(await ask(port, get(target))) == 403
 
 
 async def test_a_name_that_rebinds_to_the_inside_is_refused(proxy, monkeypatch):
@@ -128,58 +129,59 @@ async def test_a_name_that_rebinds_to_the_inside_is_refused(proxy, monkeypatch):
     async with Upstream() as upstream:
         monkeypatch.setattr(safety, "resolve_host", resolve)
         current = lease(upstream, private_hosts=frozenset({"site.test"}))
-        proxy.open(0, current)
+        port = await proxy.open(current)
         url = f"http://site.test:{upstream.port}/"
-        assert status(await ask(proxy, get(url))) == 200
+        assert status(await ask(port, get(url))) == 200
         current.private_hosts = frozenset()
-        assert status(await ask(proxy, get(url))) == 403
+        assert status(await ask(port, get(url))) == 403
         assert len(upstream.received) == 1
 
 
 async def test_a_second_request_on_the_same_connection_is_not_forwarded(proxy):
     async with Upstream() as upstream:
-        proxy.open(0, lease(upstream))
+        port = await proxy.open(lease(upstream))
         url = f"http://127.0.0.1:{upstream.port}/"
-        await ask(proxy, get(url) + get("http://autre.test/secret"))
+        await ask(port, get(url) + get("http://autre.test/secret"))
         assert len(upstream.received) == 1
 
 
 async def test_chunked_bodies_are_refused(proxy):
     async with Upstream() as upstream:
-        proxy.open(0, lease(upstream))
+        port = await proxy.open(lease(upstream))
         url = f"http://127.0.0.1:{upstream.port}/"
-        reply = await ask(proxy, get(url, "Transfer-Encoding: chunked"))
+        reply = await ask(port, get(url, "Transfer-Encoding: chunked"))
         assert status(reply) == 403 and upstream.received == []
 
 
 async def test_a_tunnel_reaches_only_an_allowed_host(proxy):
     async with Upstream() as upstream:
         current = lease(upstream)
-        proxy.open(0, current)
-        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.ports[0])
+        port = await proxy.open(current)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(f"CONNECT 127.0.0.1:{upstream.port} HTTP/1.1\r\n\r\n".encode())
         assert b" 200 " in await reader.readuntil(b"\r\n\r\n")
         writer.write(b"GET /tls HTTP/1.1\r\n\r\n")
         assert (await asyncio.wait_for(reader.read(), 5)).endswith(b"page")
         writer.close()
-        refused = await ask(proxy, b"CONNECT autre.test:443 HTTP/1.1\r\n\r\n")
+        refused = await ask(port, b"CONNECT autre.test:443 HTTP/1.1\r\n\r\n")
         assert status(refused) == 403 and current.denied["autre.test"] == 1
 
 
 async def test_the_end_of_a_render_closes_its_connections(proxy):
     async with Upstream() as upstream:
-        proxy.open(0, lease(upstream))
-        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.ports[0])
+        current = lease(upstream)
+        port = await proxy.open(current)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(f"CONNECT 127.0.0.1:{upstream.port} HTTP/1.1\r\n\r\n".encode())
         await reader.readuntil(b"\r\n\r\n")
-        proxy.release(0)
+        proxy.release(current)
         assert await asyncio.wait_for(reader.read(), 5) == b""
         writer.close()
 
 
 async def test_the_check_page_is_served_by_the_filter_itself(proxy):
     current = lease(check_page=b"<div>ok</div>", allows=lambda host: False)
-    proxy.open(0, current)
-    reply = await ask(proxy, get(f"http://{CHECK_HOST}/"))
+    port = await proxy.open(current)
+    reply = await ask(port, get(f"http://{CHECK_HOST}/"))
     assert status(reply) == 200 and reply.endswith(b"<div>ok</div>")
     assert current.seen == {CHECK_HOST}

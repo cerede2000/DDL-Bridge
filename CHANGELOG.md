@@ -4,9 +4,14 @@
 
 ### Ajouté
 - **FlareSolverr existant** : domaines déduits des fournisseurs qui ont
-  `allow_render`, interface `renderer` dans le SDK 1.1, erreurs typées, état en
-  console et commande `ddl-bridge renderer-test`
-  ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+  `allow_render`, état en console, commandes `ddl-bridge renderer-test` et
+  `ddl-bridge render-check` ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+- **Filtre réseau du navigateur** : à chaque rendu, le bridge impose à
+  FlareSolverr son propre proxy, limité aux domaines du fournisseur ; un résultat
+  qui n'y est pas passé est jeté.
+- **SDK 1.1** : `context.renderer`, `ProviderOperationError` et
+  `OperationSignal`, `session_for_origin`, stade `details`, exemple
+  `examples/providers/example_render` ([docs/PROVIDERS.md](docs/PROVIDERS.md)).
 - **Langue des titres** : `DDL_SEARCH_LANGUAGE` (`fr-FR`), `search_language` par
   fournisseur ou par groupe, `TMDB_LANGUAGE`, replis de titre
   ([docs/LANGUES.md](docs/LANGUES.md)).

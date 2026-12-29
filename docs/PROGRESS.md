@@ -151,3 +151,12 @@ Docker à faire. Aucune publication/deploiement.
 - [x] Tests synthétiques des contrôles et des routes privées.
 - [ ] Construction/recette Docker et Chromium réel (non disponibles localement).
 - [ ] Fusion Claude et adaptation/reprise métier de chaque plugin.
+
+### 0.4.0 — FlareSolverr externe, langues, SDK 1.1 (2026-12-29)
+
+- [x] FlareSolverr partagé, domaines déduits des fournisseurs, `renderer-test`.
+- [x] Langue des titres cherchés, par fournisseur ou groupe.
+- [x] SDK 1.1 fusionné avec la branche Codex : un seul contrat, `render-check`.
+- [x] Filtre réseau imposé au navigateur ; `FLARESOLVERR_EGRESS_VERIFIED` retiré.
+- [x] Revue de sécurité (Opus) du rendu filtré : huit défauts corrigés.
+- [ ] Publication de l'image et recette par l'utilisateur.

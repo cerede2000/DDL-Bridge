@@ -240,7 +240,7 @@ def solver_settings(endpoint: str, **extra) -> dict:
         "flaresolverr_enabled": True,
         "flaresolverr_url": endpoint,
         "flaresolverr_timeout_ms": 3000,
-        "flaresolverr_proxy_url": "http://127.0.0.1:0",
+        "flaresolverr_proxy_host": "127.0.0.1",
         **extra,
     }
 
@@ -269,7 +269,7 @@ def anonymous(url: str, body: bytes = b"<noscript>JavaScript</noscript>") -> Fet
 def service_for(endpoint: str, **backend) -> RenderService:
     return RenderService(
         FlareSolverr(endpoint, **backend),
-        proxy_url="http://127.0.0.1:0",
+        proxy_host="127.0.0.1",
         limiter=DomainLimiter(),
     )
 

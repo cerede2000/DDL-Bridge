@@ -42,7 +42,7 @@ async def configured(bridge_factory, tmp_path, monkeypatch):
     async def build(**overrides):
         settings = dict(
             flaresolverr_enabled=True,
-            flaresolverr_proxy_url="http://127.0.0.1:0",
+            flaresolverr_proxy_host="127.0.0.1",
             flaresolverr_allowed_hosts=("catalog.example",),
             flaresolverr_timeout_ms=70,
             circuit_cooldown_seconds=0,

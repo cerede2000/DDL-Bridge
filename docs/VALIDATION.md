@@ -45,8 +45,11 @@ Trois niveaux, à ne pas confondre :
 | Verdicts antérieurs à une réinitialisation ignorés | contrat | `test_breaker_reset.py` |
 | Sauvegarde, mise à jour, retour arrière (depuis `270489f` et `98e14d6`) | conteneurs (manuel) | `lab/rollback_test.sh`, 2026-12-29 |
 | Image essayée avant publication, `:test` posé après relecture | CI | `publish.yml` |
-| Domaines rendables, SDK de rendu, erreurs typées, console | contrat | `test_renderer.py` |
-| Vrai FlareSolverr 3.5.2 : auto-essai, rendu jusqu'à Newznab, domaine refusé, panne et reprise, sans navigateur manuel | conteneurs, CI | `lab/flaresolverr_test.sh` |
+| Domaines rendables, SDK de rendu, console | contrat | `test_renderer.py` |
+| SDK 1.1 : registre et moteur réels, 422, sessions, cache, annulation, remise unique | contrat | `test_sdk_renderer.py` |
+| Filtre du navigateur : hôtes, ports, rebinding, origine, fin de rendu | contrat | `test_render_proxy.py` |
+| Isolation entre rendus : port neuf, connexions étrangères, adresse finale, page qui ne finit pas, secrets d'URL, arrêt | contrat | `test_render_isolation.py` |
+| Vrai FlareSolverr 3.5.2 : filtre traversé, rendu jusqu'à Newznab, `render-check`, page qui tente de sortir de ses domaines, panne et reprise | conteneurs, CI | `lab/flaresolverr_test.sh` |
 | Langues, groupes, replis, cache par langue, identités inchangées | contrat | `test_language.py` |
 | Mise à jour depuis `c3677b4` (0.3.0) puis retour arrière : GUID, NZB, remises | conteneurs (manuel) | `lab/rollback_test.sh c3677b4`, 2026-12-29 |
 | Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams avec la 0.4.0 | conteneurs (manuel) | `lab/run_lab.sh`, 2026-12-29 |
@@ -106,8 +109,10 @@ l'utilisateur.
 derrière un reverse proxy.
 
 **FlareSolverr** : essayé avec la 3.5.2 et des pages synthétiques, pas sur un
-site réel ni avec votre instance. Avec une instance existante, le filtrage réseau
-du profil `browser` ne s'applique pas ; un refus que seul le navigateur voit
-(403 sans marque dans la page) n'est pas reconnu.
+site réel ni avec votre instance. La boucle locale de son conteneur, les
+adresses `169.254` écrites telles quelles et l'UDP de WebRTC échappent au filtre
+(voir [FLARESOLVERR.md](FLARESOLVERR.md#ce-que-le-filtre-ne-couvre-pas)). Un
+refus que seul le navigateur voit (403 sans marque dans la page) n'est pas
+reconnu.
 
 **Plate-forme** : Linux amd64 uniquement.

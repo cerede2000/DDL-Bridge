@@ -200,32 +200,9 @@ Aucune dépendance n'est installée automatiquement.
 
 Ajouts facultatifs ; un plugin 1.0 fonctionne sans changement.
 
-**Titres par langue** : capacité `search_titles`, `query.search_title` et
-`query.language`. Voir [LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin).
-
-**Rendu JavaScript** : `self.renderer`, avec `allow_render: true` sur
-l'instance. Le plugin ne connaît ni l'adresse du service, ni ses limites.
-
-```python
-from ddl_bridge.sdk import RenderStatus
-
-# Toujours essayer la requête directe d'abord.
-page = await self.http.get(url)
-if "resultats" not in page.text() and self.renderer.available():
-    rendered = await self.renderer.render(url)
-    if rendered.ok:
-        html = rendered.html
-    else:
-        # rendered.status : disabled, not_allowed, unavailable, timeout,
-        # invalid_response, error, interaction_required, auth_required,
-        # forbidden, rate_limited.
-        ...
-```
-
-`render` ne lève pas pour ces cas : il rend un résultat typé, et le bridge
-retient la cause. Une recherche dont le rendu a échoué n'est ni comptée ni
-gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
-`Candidate(needs_render=True)` passent par le même service.
+- **Titres par langue** : capacité `search_titles`, `query.search_title` et
+  `query.language`. Voir [LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin).
+- **Rendu JavaScript, erreurs typées, sessions** : [plus bas](#sdk-11--rendu-public-avant-la-création-dun-candidat).
 
 ## Profils de filtrage
 
@@ -233,6 +210,19 @@ Filtres, classement et limites de `config/profiles.yaml` : voir
 [PROFILES.md](PROFILES.md).
 
 ## SDK 1.1 — rendu public avant la création d'un candidat
+
+Le plugin ne connaît ni l'adresse de FlareSolverr ni ses limites : il remet au
+bridge la réponse HTTP qu'il a reçue, si elle a besoin de JavaScript.
+
+```python
+self.http.clear_cookies()  # le rendu n'accepte qu'un GET anonyme
+page = await self.http.get(url)
+if 'id="resultats"' not in page.text():  # votre marqueur métier
+    rendered = await self.context.renderer.render(page)
+    if rendered.ok:
+        html = rendered.text()
+    # sinon rendered.failure : voir le tableau ci-dessous
+```
 
 `ProviderContext(provider_id, config, http, logger, renderer=None)` reste
 compatible avec les quatre arguments du SDK 1.0. Le registre (y compris lors
@@ -265,19 +255,38 @@ Signatures (asynchrones) :
 - `PageRenderer.capability(url: str) -> RenderCapability` : vérifie configuration,
   politique et résolution DNS actuelle ; `allowed` ne prouve pas que le service
   est joignable. `reason` est un `RenderFailure` en cas de refus.
-- `PageRenderer.render(source: Fetched) -> RenderResult` : GET anonyme, public,
-  sans paramètres dans l'URL ni fragment ; le `source` doit être la réponse du
-  GET initial reçu avec `self.http`. Le plugin ne transmet ni identifiant,
-  jeton, cookie, URL signée, ni valeur confidentielle dans le chemin. Il doit
-  connaître le marqueur JavaScript métier, distinct d'une vérification humaine.
-- `RenderResult` : `source_status: int`, `status: int | None` (site après rendu,
-  si le service le fournit), `final_url: str | None` (contrôlée, absente en cas de
-  refus), `content: bytes`, `content_type: str | None` (HTML, pas un MIME média),
+- `PageRenderer.render(source: Fetched) -> RenderResult` : `source` est la
+  réponse d'un GET reçue avec `self.http`, **en 200, en HTML, complète et sans
+  cookie ni en-tête d'authentification**. Son adresse ne porte ni fragment,
+  ni identifiants, ni paramètre ressemblant à un secret (`sid`, `token`,
+  `apikey`…) ; `?q=film&page=2` convient. Le plugin doit connaître le marqueur
+  JavaScript métier, distinct d'une vérification humaine.
+- `RenderResult` : `source_status: int`, `status: int | None` (statut annoncé
+  par le service de rendu), `final_url: str | None` (contrôlée, absente en cas
+  d'échec), `content: bytes`, `content_type: str | None` (`text/html`),
   `truncated: bool`, `duration_ms: int`, `failure: RenderFailure | None`,
-  `retry_after: float | None`; `ok` et `text()` (UTF-8). Limite DOM 512 Kio,
-  enveloppe API 2 Mio. Un résultat tronqué ou en échec ne contient pas de HTML
-  exploitable. Ne jamais journaliser la réponse, le chemin ni le contenu.
-  Les erreurs attendues sont retournées, `asyncio.CancelledError` se propage.
+  `retry_after: float | None` ; `ok` et `text()` (UTF-8). Limite DOM 512 Kio,
+  enveloppe API 2 Mio. Un résultat en échec ne contient aucun HTML. Ne jamais
+  journaliser la réponse, le chemin ni le contenu. Les échecs attendus sont
+  retournés, `asyncio.CancelledError` se propage.
+
+| `RenderFailure` | Sens |
+|---|---|
+| `disabled` | FlareSolverr non configuré |
+| `instance_denied` | `allow_render` absent, ou instance rechargée |
+| `destination_denied` | hors des domaines de l'instance, adresse interne, port, paramètre sensible |
+| `unsafe_egress` | le rendu n'est pas passé par le filtre du bridge : résultat jeté |
+| `not_html`, `too_large` | la réponse directe ou le DOM ne convient pas |
+| `http_error` | la page a répondu autre chose que 200 (`source_status`) |
+| `human_verification` | vérification humaine : lever `InteractionRequired` |
+| `authentication_required` | page de connexion, ou réponse obtenue avec des cookies |
+| `rate_limited` | 429 ; respecter `retry_after` |
+| `unavailable`, `timeout`, `invalid_response` | le service de rendu ou le chargement a échoué |
+
+Le bridge retient la cause : une recherche dont le rendu a échoué n'est ni
+comptée ni gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
+`Candidate(needs_render=True)` passent par le même service.
+
 - `InteractionRequired(InteractionSignal(stage=..., reason=..., http_status=...))`
   avant tout `Candidate`, pendant `search`, `details`, `get_links` et `resolve`.
   `stage` vaut `search`, `login`, `details`, `links` ou `resolve` ; `reason` vaut

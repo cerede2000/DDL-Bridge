@@ -15,8 +15,10 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-0.4.0 (FlareSolverr externe, langue des titres) : après les contrôles, publication
-par `publish/<nom>`, vérification du digest GHCR et mise à jour de la PR.
+0.4.0 (FlareSolverr externe, langue des titres, SDK 1.1 consolidé avec la branche
+`feature/sdk-central-renderer-c3677b4`, filtre réseau du navigateur) : après les
+contrôles, publication par `publish/<nom>`, vérification du digest GHCR, mise à
+jour de la PR et contrat final pour l'agent Loadix.
 Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
 l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
 Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.

@@ -152,7 +152,7 @@ def solver():
 def renderer_settings(endpoint: str, hosts: str = "127.0.0.1", enabled: bool = True) -> dict:
     return {
         "flaresolverr_enabled": enabled,
-        "flaresolverr_proxy_url": "http://127.0.0.1:0",
+        "flaresolverr_proxy_host": "127.0.0.1",
         "flaresolverr_url": endpoint,
         "flaresolverr_allowed_hosts": hosts,
         "flaresolverr_timeout_ms": 1000,

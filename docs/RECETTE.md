@@ -74,6 +74,10 @@ networks:
     name: RESEAU_TROUVE
 ```
 
+FlareSolverr doit pouvoir joindre le bridge sur ce réseau : c'est là que passe
+le filtre du navigateur (un port neuf par rendu, **rien à publier**). Rien à
+configurer.
+
 S'il existe déjà un bloc `networks:` au premier niveau, y ajouter seulement
 `rendu`. Sur les fournisseurs qui ont besoin de JavaScript, dans
 `providers.yaml` : `allow_render: true`. Puis vérifier, sans rien démarrer :
@@ -105,9 +109,10 @@ docker compose exec ddl-bridge ddl-bridge check
 docker compose exec ddl-bridge ddl-bridge renderer-test
 ```
 
-Cinq lignes `ok` (dns, connexion, api, rendu, javascript), puis la liste
+Six lignes `ok` (dns, connexion, api, filtre, rendu, javascript), puis la liste
 `rendu autorisé` avec les domaines de chaque fournisseur. Elle doit nommer les
-vôtres et aucun autre.
+vôtres et aucun autre. Si seule `filtre` échoue, FlareSolverr ne joint pas le
+bridge : voir [FLARESOLVERR.md](FLARESOLVERR.md#le-filtre-réseau-imposé-au-navigateur).
 
 Facultatif, avec une page d'un de ces fournisseurs (même chemin que le SDK) :
 

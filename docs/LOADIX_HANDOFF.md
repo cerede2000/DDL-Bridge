@@ -8,7 +8,8 @@ son numéro de version : vérifier le commit effectif et la capacité.
    SDK 1.1. Le plugin doit importer uniquement depuis `ddl_bridge.sdk`.
 2. Exemple exécutable : `examples/providers/example_render/provider.py`.
    JSON direct valide → zéro rendu ; HTML public avec marqueur JS métier →
-   `await self.context.renderer.render(response)`. Le contexte peut avoir un
+   `await self.context.renderer.render(response)`, où `response` vient d'un GET
+   sans cookie (`self.http.clear_cookies()` avant). Le contexte peut avoir un
    renderer absent dans un ancien constructeur autonome. Une vérification
    humaine, un refus HTTP ou un résultat incomplet n'est jamais un résultat vide.
 3. Vérification avant candidat :
@@ -24,13 +25,14 @@ son numéro de version : vérifier le commit effectif et la capacité.
    génération, respecte Retry-After, vérifie toute reprise officiellement.
    Le bridge ne conserve aucun cookie de navigateur ni jeton de vérification.
 5. YAML : `id: loadix`, `type: loadix`, `enabled: true`, `trusted: true` après
-   relecture, `allow_render: false` tant que le confinement n'est pas attesté ;
-   `allow_render: true` seulement pour les pages publiques autorisées, après
-   validation du déploiement. Domaines et clés de configuration dérivent du vrai
-   manifeste et du modèle Pydantic de Loadix (pas de valeurs inventées).
-6. Révision : le numéro du SDK est `1.1`, l'image déployée précédente 0.3.0
-   n'inclut pas cette interface. Voir le commit de livraison et la commande
-   `render-check` dans [INTEGRATIONS.md](INTEGRATIONS.md). Aucun déploiement
+   relecture, `allow_render: true` seulement si des pages publiques l'exigent.
+   Le bridge filtre lui-même le trafic du navigateur vers les domaines de
+   l'instance : déclarer tous ceux dont la page a besoin. Domaines et clés de
+   configuration dérivent du vrai manifeste et du modèle Pydantic de Loadix (pas
+   de valeurs inventées).
+6. Révision : le numéro du SDK est `1.1`, le Bridge est en 0.4.0 ; l'image
+   0.3.0 déployée auparavant n'inclut pas cette interface. Voir le commit de
+   livraison et la commande `render-check` dans [FLARESOLVERR.md](FLARESOLVERR.md). Aucun déploiement
    ni téléchargement réel n'est réalisé par cette évolution.
 
 ## Prompt complémentaire pour l'agent qui maintient Loadix
@@ -45,8 +47,8 @@ ne rajoute jamais un appel FlareSolverr direct pour compenser.
 - Cartographie catalogue, détails, connexion officielle, récupération de lien,
   expiration/reprise. Catalogue public JSON : client HTTP central, zéro rendu.
   HTML public : uniquement si un marqueur métier prouve le besoin JS, `renderer`
-  disponible et autorisé. Respecter les refus, le budget et la restriction GET
-  anonyme sans paramètres. Le renderer ne prend pas en charge les sessions
+  disponible et autorisé. Respecter les refus, le budget et la restriction : GET
+  sans cookie, en 200 HTML, sans paramètre ressemblant à un secret. Le renderer ne prend pas en charge les sessions
   privées ni les challenges ; ne pas le solliciter pour un login ou une révélation.
 - Partir de la réponse observée 422 `validation_failed` + `turnstileToken`,
   vérifier le schéma exact sans exposer de valeur sensible, puis utiliser

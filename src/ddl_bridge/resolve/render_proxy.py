@@ -1,10 +1,11 @@
 """Filtre imposé au navigateur de FlareSolverr, rendu par rendu.
 
 FlareSolverr accepte un proxy par demande : le bridge lui impose le sien. Chaque
-voie (un port) ne sert qu'un rendu à la fois, n'accepte que les hôtes de
-l'instance qui l'a demandé, résout lui-même les noms et se connecte à l'adresse
-vérifiée (pas de rebinding possible). Le rendu n'est retenu que si la voie a vu
-passer la demande de la page : sinon le navigateur a pris un autre chemin.
+rendu a son port neuf, fermé avec lui : un navigateur resté en vie n'hérite pas
+des droits du rendu suivant. Le filtre n'accepte que les hôtes de l'instance qui
+l'a demandé, résout lui-même les noms et se connecte à l'adresse vérifiée (pas
+de rebinding possible). Le rendu n'est retenu que si le filtre a vu passer la
+demande de la page : sinon le navigateur a pris un autre chemin.
 
 Ce que Chromium n'envoie jamais à un proxy (boucle locale, adresses 169.254,
 WebRTC en UDP) n'est pas filtré ici : voir docs/FLARESOLVERR.md.
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -30,9 +31,9 @@ CHECK_HOST = "ddl-render-check.invalid"
 MAX_HEADER = 32 * 1024
 MAX_BODY = 1024 * 1024
 MAX_LEASE_BYTES = 32 * 1024 * 1024
-MAX_CONNECTIONS = 64
+MAX_CONNECTIONS = 64  # par rendu
 IDLE_SECONDS = 30
-DEFAULT_PORT = 8788
+RECENT_PORTS = 256  # pas rouverts de sitôt
 
 
 @dataclass
@@ -49,92 +50,90 @@ class Lease:
     denied: Counter = field(default_factory=Counter)
     transferred: int = 0
     writers: set = field(default_factory=set)
+    connections: int = 0
+    port: int = 0  # posé par le filtre
+    closed: bool = False
+    server: asyncio.Server | None = None
 
 
 class RenderProxy:
-    def __init__(self, host: str, port: int, lanes: int) -> None:
+    def __init__(self, host: str) -> None:
         self.host = host  # vide : l'adresse du bridge vers FlareSolverr
-        self.port = port  # 0 : ports libres
-        self.lanes = max(1, lanes)
-        self.ports: list[int] = []
         self.address = ""  # dernière adresse donnée, pour le diagnostic
         self.refused_peer = ""  # dernière origine écartée, pour le diagnostic
-        self._servers: list[asyncio.Server] = []
-        self._leases: dict[int, Lease] = {}
-        self._connections = 0
-        self._starting = asyncio.Lock()
+        self._leases: dict[int, Lease] = {}  # port → rendu en cours
+        self._recent: deque[int] = deque(maxlen=RECENT_PORTS)
 
-    async def start(self) -> None:
-        """Lève ``OSError`` si un port est pris : le rendu est alors refusé."""
-        async with self._starting:
-            if self._servers:
-                return
-            servers: list[asyncio.Server] = []
-            ports: list[int] = []
-            try:
-                for lane in range(self.lanes):
-                    server = await asyncio.start_server(
-                        self._listener(lane),
-                        "0.0.0.0",  # noqa: S104 - jamais publié hors du réseau Docker
-                        self.port + lane if self.port else 0,
-                        limit=MAX_HEADER,
-                    )
-                    servers.append(server)
-                    ports.append(server.sockets[0].getsockname()[1])
-            except OSError:
-                for server in servers:
-                    server.close()
-                raise
-            self._servers, self.ports = servers, ports
+    async def open(self, lease: Lease) -> int:
+        """Un port neuf pour ce rendu. Lève ``OSError`` s'il n'y en a pas."""
+        passed: list[asyncio.Server] = []
+        try:
+            while True:
+                server = await asyncio.start_server(
+                    self._listener(lease),
+                    "0.0.0.0",  # noqa: S104 - jamais publié hors du réseau Docker
+                    0,
+                    limit=MAX_HEADER,
+                )
+                port = server.sockets[0].getsockname()[1]
+                if port not in self._recent:
+                    break
+                passed.append(server)
+        finally:
+            for other in passed:
+                other.close()
+        lease.server, lease.port = server, port
+        self._recent.append(port)
+        self._leases[port] = lease
+        return port
 
-    def _listener(self, lane: int):
+    def _listener(self, lease: Lease):
         async def listener(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            await self._handle(lane, reader, writer)
+            await self._handle(lease, reader, writer)
 
         return listener
 
-    def url(self, host: str, lane: int) -> str:
-        self.address = f"http://{f'[{host}]' if ':' in host else host}:{self.ports[lane]}"
+    def url(self, host: str, port: int) -> str:
+        self.address = f"http://{f'[{host}]' if ':' in host else host}:{port}"
         return self.address
 
-    def open(self, lane: int, lease: Lease) -> None:
-        self._leases[lane] = lease
-
-    def release(self, lane: int) -> None:
-        lease = self._leases.pop(lane, None)
-        if lease is not None:
-            for writer in list(lease.writers):
-                writer.close()
+    def release(self, lease: Lease) -> None:
+        lease.closed = True
+        self._leases.pop(lease.port, None)
+        if lease.server is not None:
+            lease.server.close()
+        for writer in list(lease.writers):
+            writer.close()
 
     async def close(self) -> None:
-        for lane in list(self._leases):
-            self.release(lane)
-        for server in self._servers:
-            server.close()
-        self._servers, self.ports = [], []
+        for lease in list(self._leases.values()):
+            self.release(lease)
 
     # -- une connexion du navigateur ----------------------------------------
 
     async def _handle(
-        self, lane: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self, lease: Lease, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         remote: asyncio.StreamWriter | None = None
-        lease: Lease | None = None
-        self._connections += 1
+        counted = False
         try:
-            if self._connections > MAX_CONNECTIONS:
-                return
-            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), IDLE_SECONDS)
-            lease = self._leases.get(lane)
-            if lease is None:
-                return await _answer(writer, 403)
             peer = str((writer.get_extra_info("peername") or ("",))[0])
             peer = peer.removeprefix("::ffff:")
             if peer not in lease.peers:
+                # Écarté sans rien prendre au rendu, ni place ni octets.
                 self.refused_peer = peer
                 log.warning("filtre de rendu : connexion refusée depuis %s", peer)
+                await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
                 return await _answer(writer, 403)
+            if lease.closed or lease.connections >= MAX_CONNECTIONS:
+                return
+            lease.connections += 1
+            counted = True
             lease.writers.add(writer)
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), IDLE_SECONDS)
+            if lease.transferred > MAX_LEASE_BYTES:
+                return await _answer(writer, 403)
+            lease.transferred += len(head)
             lines = head.decode("latin-1").split("\r\n")
             method, target, _ = lines[0].split(" ", 2)
             tunnel = method == "CONNECT"
@@ -156,7 +155,11 @@ class RenderProxy:
             except (BlockedDestination, OSError, TimeoutError):
                 lease.denied[host] += 1
                 return await _answer(writer, 403)
+            if lease.closed:  # le rendu a pu finir pendant la résolution
+                return
             upstream, remote = await asyncio.wait_for(asyncio.open_connection(checked[0], port), 10)
+            if lease.closed:
+                return
             lease.writers.add(remote)
             if tunnel:
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -173,11 +176,11 @@ class RenderProxy:
         ):
             pass
         finally:
-            self._connections -= 1
+            if counted:
+                lease.connections -= 1
             for stream in (writer, remote):
                 if stream is not None:
-                    if lease is not None:
-                        lease.writers.discard(stream)
+                    lease.writers.discard(stream)
                     stream.close()
 
     async def _forward(self, lease, lines, parts, reader, writer, upstream, remote) -> None:
@@ -200,11 +203,16 @@ class RenderProxy:
         if not 0 <= length <= MAX_BODY:
             return await _answer(writer, 403)
         request = "\r\n".join([f"{method} {path} HTTP/1.1", *kept, "Connection: close"])
-        remote.write(request.encode("latin-1") + b"\r\n\r\n")
+        body = b""
         if length:
-            remote.write(await asyncio.wait_for(reader.readexactly(length), IDLE_SECONDS))
+            body = await asyncio.wait_for(reader.readexactly(length), IDLE_SECONDS)
+        if lease.closed:
+            return
+        lease.transferred += length
+        remote.write(request.encode("latin-1") + b"\r\n\r\n" + body)
         await remote.drain()
         response = await asyncio.wait_for(upstream.readuntil(b"\r\n\r\n"), IDLE_SECONDS)
+        lease.transferred += len(response)
         status, *headers = response[:-4].split(b"\r\n")
         headers = [h for h in headers if not h.lower().startswith(b"connection:")]
         writer.write(b"\r\n".join([status, *headers, b"Connection: close"]) + b"\r\n\r\n")
