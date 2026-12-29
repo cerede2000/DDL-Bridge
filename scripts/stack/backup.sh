@@ -34,6 +34,7 @@ keep="ddl-bridge-retour:$moment"
 docker tag "$image_id" "$keep"
 {
   echo "image=$image_ref"
+  echo "id=$image_id"
   echo "digest=$digest"
   echo "locale=$keep"
   echo "revision=$revision"
@@ -71,6 +72,7 @@ while IFS='=' read -r name path; do
 done <<<"$environment"
 
 [ -f "$out/data/ddl-bridge.sqlite" ] || fail "base absente de la sauvegarde"
+[ -z "${BACKUP_RECORD:-}" ] || echo "$(pwd)/$out" >"$BACKUP_RECORD"
 echo "Sauvegarde : $(pwd)/$out"
 echo "Image en service : $image_ref"
 echo "Digest : ${digest:-aucun (image locale)} ; copie locale : $keep"

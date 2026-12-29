@@ -38,6 +38,14 @@ image="$(value locale)"
 if [ -n "$digest" ] && docker pull "$digest" >/dev/null 2>&1; then
   image="$digest"
 fi
+# Un tag par commit ne bouge pas : le garder, plus lisible, s'il désigne
+# toujours la même image.
+reference="$(value image)"
+saved_id="$(value id)"
+if [ -n "$saved_id" ] && [[ "$reference" == *:sha-* ]] &&
+  [ "$(docker image inspect --format '{{.Id}}' "$reference" 2>/dev/null || true)" = "$saved_id" ]; then
+  image="$reference"
+fi
 docker image inspect "$image" >/dev/null 2>&1 || fail "image d'avant introuvable : $image"
 
 # L'ancienne version refuse les champs qu'elle ne connaît pas : vérifier avant
@@ -53,9 +61,11 @@ fi
 
 cd "$stack"
 use_compose_files
-check_image_line
 cid="$(docker compose ps -aq "$service" | head -n1)"
 [ -n "$cid" ] || fail "aucun conteneur pour le service « $service »"
+# Vérifié avant tout arrêt, avec le Python de l'image en service.
+trap discard_plan EXIT
+plan_image "$(docker inspect --format '{{.Image}}' "$cid")" "$image"
 mount_of() {
   docker inspect --format \
     "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{if eq .Type \"volume\"}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}" \
@@ -82,6 +92,7 @@ fi
 options=("${@:2}")
 step=sauvegarde
 resume() {
+  discard_plan
   case "$step" in
     sauvegarde) docker compose start "$service" >/dev/null || true ;;
     restauration)
@@ -139,7 +150,7 @@ else
     aside /cible-config
   fi
 fi
-set_image "$image"
+apply_image "$image"
 step=demarrage
-start_and_check
+start_and_check "$image" || fail "le service d'avant n'est pas sain : « docker compose logs $service »"
 echo "Retour effectué. L'état d'avant le retour est dans la dernière « sauvegarde-… »."
