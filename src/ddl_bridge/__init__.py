@@ -2,6 +2,6 @@
 
 import os
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 # Commit de l'image, fourni à la construction.
 __revision__ = os.environ.get("DDL_BRIDGE_REVISION") or "inconnue"
