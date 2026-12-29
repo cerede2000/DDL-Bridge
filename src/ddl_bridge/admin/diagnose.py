@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ddl_bridge.admin import views
 from ddl_bridge.api.newznab import arr_title, build_query, quota_for
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
@@ -115,6 +116,23 @@ def _verdict(result: Qualification, outcome: str) -> dict:
     }
 
 
+def _titles(media: Media | None, wanted: set[str]) -> dict | None:
+    """Les titres connus de l'œuvre et leur origine, pour les langues utilisées."""
+    if media is None:
+        return None
+    return {
+        "canonical": media.title,
+        "original": media.original_title,
+        "english": media.english_title,
+        "localized": {tag: media.localized_title(tag) for tag in sorted(wanted)},
+        "aliases": list(media.titles),
+        "provenance": media.provenance or "requete",
+        "imdb": media.imdb_id,
+        "tmdb": media.tmdb_id,
+        "year": media.year,
+    }
+
+
 async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
     name = wanted.profile or services.arr_profile.id
     base = services.profiles.get(name)
@@ -198,6 +216,8 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
     return {
         "query": query.model_dump(mode="json", exclude_none=True),
         "criteria": _criteria(profile),
+        "languages": views.languages(services),
+        "titles": _titles(query.media, {i.search_language for i in instances}),
         "providers": [r.report.public() for r in results],
         "groups": groups,
         "groups_total": len(ranked),

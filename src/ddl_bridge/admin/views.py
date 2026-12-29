@@ -58,6 +58,18 @@ def integrations(services: Services) -> dict:
     }
 
 
+def languages(services: Services) -> dict:
+    settings = services.settings
+    sources = ["tmdb"] if settings.tmdb_api_key else []
+    sources += ["cinemeta"] if settings.cinemeta_enabled else []
+    return {
+        "search": settings.ddl_search_language,
+        "tmdb": settings.tmdb_language or settings.ddl_search_language,
+        "tmdb_override": bool(settings.tmdb_language),
+        "metadata_sources": sources,
+    }
+
+
 def dashboard(services: Services) -> dict:
     instances = services.registry.instances.values()
     cache = services.engine.cache.statistics()
@@ -78,6 +90,7 @@ def dashboard(services: Services) -> dict:
         "cache": cache,
         "integrations": integrations(services),
         "renderer": services.renderer.status(),
+        "languages": languages(services),
         "deliveries": deliveries_by_state(services),
         "excluded_candidates": dict(services.excluded),
         "config_reload": services.config_reload,
@@ -114,6 +127,9 @@ def provider(services: Services, instance) -> dict:
         "configuration": declared,
         "circuit_breaker": services.engine.breaker.state(instance.id),
         "renderer": services.renderer.provider_status(instance.renderer),
+        "search_language": instance.search_language,
+        "language_origin": instance.language_origin,
+        "search_titles": instance.search_titles,
         "feed_circuit_breaker": services.engine.breaker.state(f"{instance.id}:recent"),
         "last_search": last.public() if last else None,
         "exclusions": _exclusions(services, instance.id),

@@ -136,6 +136,8 @@ async function dashboard() {
       ["FlareSolverr", i.flaresolverr ? "actif" : "inactif"],
       ["TMDB", i.tmdb ? "clé configurée" : "sans clé"],
       ["Cinemeta", i.cinemeta],
+      ["Langue des titres", d.languages.search],
+      ["Langue demandée à TMDB", i.tmdb ? `${d.languages.tmdb}${d.languages.tmdb_override ? " (TMDB_LANGUAGE)" : ""}` : "sans objet"],
       ["Notification", i.webhook ? "configurée" : "non configurée"],
     ])),
     h("h2", null, "Rendu JavaScript"),
@@ -191,6 +193,7 @@ function providerCard(p) {
       ["Dernier contrôle", p.last_check ? `${p.last_check.ok === null ? "non vérifié (donner un titre pour une vraie recherche)" : p.last_check.ok ? "réussi" : `échec : ${p.last_check.detail}`} · ${stamp(p.last_check.at)}` : "aucun"],
       ["Dernière erreur", m.last_error ? `${m.last_error} · ${stamp(m.last_error_at)}` : "aucune"],
       ["Dernier succès", stamp(m.last_success_at)],
+      ["Langue des titres", `${p.search_language} · ${p.language_origin}${p.search_titles ? " · replis pris en charge" : " · plugin sans choix du titre"}`],
       ["HTTP demandé", p.http.requested],
       ["HTTP négocié", p.http.negotiated],
       ["Coupe-circuit", `${p.circuit_breaker.consecutive_failures} échec(s) de suite · reprise dans ${p.circuit_breaker.retry_in_seconds} s · dernière cause ${p.circuit_breaker.last_failure_kind || "aucune"}`],
@@ -245,9 +248,22 @@ function searchReport(report) {
   const out = [];
   out.push(h("p", { class: "dim" }, "Rien n'est publié : ni flux des nouveautés, ni index, ni NZB, ni tâche RDT."));
   out.push(h("h2", null, `Sources (${report.duration_ms} ms)`));
-  out.push(card(null, table(["Source", "État", "Cache", "Reçus", "Retenus", "Durée", "Écartés", "Erreur"],
-    report.providers.map((p) => [p.provider, p.status, p.cached ? "oui" : "non", p.found, p.kept, ms(p.duration_ms), text(p.rejected),
+  out.push(card(null, table(["Source", "État", "Langue", "Titres demandés", "Cache", "Reçus", "Retenus", "Durée", "Écartés", "Erreur"],
+    report.providers.map((p) => [p.provider, p.status, p.language || "—", p.queries && p.queries.length ? p.queries.join(" → ") : "—", p.cached ? "oui" : "non", p.found, p.kept, ms(p.duration_ms), text(p.rejected),
       [p.error, p.error_kind].filter(Boolean).join(" / ") || "—"]))));
+  if (report.titles) {
+    const t = report.titles;
+    out.push(h("h2", null, "Titres de l'œuvre"));
+    out.push(card(null, pairs([
+      ["Titre canonique (Arr)", t.canonical || "inconnu"],
+      ["Titre original", t.original || "inconnu"],
+      ["Titre anglais", t.english || "inconnu"],
+      ...Object.entries(t.localized).map(([tag, value]) => [`Titre ${tag}`, value || "traduction absente"]),
+      ["Alias", t.aliases.join(" · ") || "aucun"],
+      ["Source", t.provenance],
+      ["Identifiants", [t.imdb, t.tmdb ? `tmdb ${t.tmdb}` : null, t.year].filter(Boolean).join(" · ") || "aucun"],
+    ])));
+  }
   out.push(h("h2", null, "Critères appliqués"));
   out.push(card(null, pairs([["Profil", report.criteria.profile], ["Filtres et préférences", report.criteria.declared],
     ["Ordre de classement", report.criteria.ranking.length ? report.criteria.ranking : "ordre par défaut (résolution, source, taille)"],

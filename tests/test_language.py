@@ -527,3 +527,55 @@ async def test_a_text_search_is_never_translated(bridge_factory, tmp_path, tmdb)
     await services.engine.search(Profile(), SearchQuery(text="Very Bad Trip"))
     assert asked(services) == ["Very Bad Trip"]
     assert Tmdb.requests == []
+
+
+async def test_the_console_explains_languages_and_titles(bridge_factory, tmp_path, tmdb):
+    bridge = await bridge_factory(
+        [titles_provider(tmp_path, "Lendemain de veille", search_language="fr-CA")],
+        tmdb_api_key="k",
+    )
+    local(bridge.services, tmdb)
+    await bridge.client.post(
+        "/admin/api/login", json={"key": "admin-key"}, headers={"origin": "http://bridge.test"}
+    )
+    session = (await bridge.client.get("/admin/api/session")).json()
+    headers = {"x-csrf-token": session["csrf"], "origin": "http://bridge.test"}
+    reply = await bridge.client.post(
+        "/admin/api/search", json={"kind": "movie", "imdb": "tt1119646"}, headers=headers
+    )
+    report = reply.json()
+    assert report["languages"] == {
+        "search": "fr-FR",
+        "tmdb": "fr-FR",
+        "tmdb_override": False,
+        "metadata_sources": ["tmdb"],
+    }
+    assert report["titles"]["canonical"] == "The Hangover"
+    assert report["titles"]["localized"] == {"fr-CA": "Lendemain de veille"}
+    assert report["titles"]["provenance"] == "tmdb"
+    [source] = report["providers"]
+    assert (source["language"], source["queries"]) == ("fr-CA", ["Lendemain de veille"])
+    [card] = (await bridge.client.get("/admin/api/providers")).json()["providers"]
+    assert (card["search_language"], card["language_origin"]) == ("fr-CA", "fournisseur")
+    assert card["search_titles"]
+
+
+@pytest.mark.parametrize(
+    ("ranking", "order"), [("quality", ["2160p", "720p"]), ("neutral", ["720p", "2160p"])]
+)
+async def test_quality_ranking_can_be_turned_off(bridge_factory, tmp_path, ranking, order):
+    entries = [
+        {"id": name, "name": f"Film.Test.2026.VFF.{name}.WEB-DL", "links": [], "year": 2026}
+        for name in ("720p", "2160p")
+    ]
+    bridge = await bridge_factory([catalog_provider(tmp_path, entries)])
+    services = bridge.services
+    query = SearchQuery(text="Film Test", media_type=MediaType.MOVIE)
+    result = await services.engine.search(Profile(default_ranking=ranking), query)
+    found = [g.primary.release.resolution for g in result.groups]
+    if ranking == "quality":
+        assert found == order
+    else:
+        # Ordre stable, sans égard à la qualité : celui des identifiants.
+        ids = [g.primary.id for g in result.groups]
+        assert ids == sorted(ids)

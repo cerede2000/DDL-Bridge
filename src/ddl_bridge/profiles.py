@@ -141,6 +141,9 @@ class Profile(BaseModel):
     hdr_order: tuple[str, ...] = ()
     provider_priority: tuple[str, ...] = ()
     sort: tuple[SortCriterion, ...] = ()
+    # Sans préférence, « quality » garde l'ordre résolution, source, taille ;
+    # « neutral » ne privilégie aucune qualité (ordre stable).
+    default_ranking: Literal["quality", "neutral"] = "quality"
     # -- limites (0 : aucune) ----------------------------------------------
     max_results: int = Field(default=0, ge=0, le=1000)
     max_per_resolution: int = Field(default=0, ge=0, le=1000)

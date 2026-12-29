@@ -310,7 +310,7 @@ def quality_order(group: Group, profile: Profile | None = None) -> tuple:
         r.season or 0,
         r.episodes,
         preference(profile, r) if profile else (),
-        *default_order(r),
+        *(() if profile and profile.default_ranking == "neutral" else default_order(r)),
         group.primary.id,  # ordre stable d'une page à l'autre
     )
 
