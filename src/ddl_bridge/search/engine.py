@@ -18,7 +18,14 @@ from ddl_bridge.net.http import observe
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.sdk import Release, SearchOutcome, SearchQuery, release_identity, substituted
+from ddl_bridge.sdk import (
+    InteractionRequired,
+    Release,
+    SearchOutcome,
+    SearchQuery,
+    release_identity,
+    substituted,
+)
 from ddl_bridge.search.health import CircuitBreaker, Ticket, classify, failed_only, feed
 from ddl_bridge.search.matching import reject_reason
 from ddl_bridge.search.metrics import Metrics
@@ -70,6 +77,7 @@ class ProviderReport:
     cached: bool = False
     error_kind: str = ""  # timeout, network, server, auth, forbidden, rate_limited…
     retry_after: float | None = None
+    interaction: dict | None = None
 
     @property
     def status(self) -> str:
@@ -392,6 +400,8 @@ class SearchEngine:
                         if raw.status == "verification_required":
                             report.ok, report.error = False, "verification_required"
                             report.error_kind = "verification_required"
+                            if raw.interaction:
+                                report.interaction = raw.interaction.model_dump()
                             raw = []
                         else:
                             if raw.status == "partial":
@@ -406,6 +416,10 @@ class SearchEngine:
                     if ambiguous:
                         report.rejected["ambigu"] = ambiguous
                         log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
+                except InteractionRequired as exc:
+                    report.ok, report.error = False, "verification_required"
+                    report.error_kind = "verification_required"
+                    report.interaction = exc.signal.model_dump()
                 except TimeoutError as exc:
                     failure = exc
                     report.ok, report.error = False, "delai_depasse"

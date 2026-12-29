@@ -21,6 +21,7 @@ READS = (
     "cache",
     "profiles",
     "rdt",
+    "interactions",
     "maintenance",
     "export",
 )
@@ -35,6 +36,7 @@ WRITES = {
     "profiles/apply": {"content": "profiles: {}", "base_hash": "0" * 64, "confirm": True},
     "rdt/test": {},
     "rdt/progress": {"release": "0" * 32, "profile": "arr"},
+    "interactions/resume": {"id": "0" * 32, "generation": 0},
     "logout": {},
 }
 SECRET = "jeton-tres-secret"
@@ -194,7 +196,7 @@ async def test_dashboard_providers_and_masked_configuration(bridge_factory, tmp_
     )
     dashboard = (await bridge.client.get("/admin/api/dashboard", headers=KEY)).json()
     assert dashboard["providers"] == {"loaded": 1, "available": 1, "load_errors": 0}
-    assert dashboard["database"]["ok"] and dashboard["database"]["schema"] == 7
+    assert dashboard["database"]["ok"] and dashboard["database"]["schema"] == 9
     assert dashboard["search"]["requests"] == 1
     for path in READS:
         response = await bridge.client.get(f"/admin/api/{path}", headers=KEY)

@@ -104,3 +104,13 @@ Validation locale :
 - [ ] Suite complète trois fois avec couverture, image, publication, PR 2
       ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## Branche isolée feature/interaction-delivery — 2026-12-29
+
+- [x] CAS de remise RDT, tentative persistée et réconciliation sans renvoi aveugle.
+- [x] Sélection stricte, provenance, contrôles des miroirs au dernier instant.
+- [x] Signaux SDK optionnels, attente SQLite après grab, API privée de reprise/annulation.
+- [x] Recette locale ciblée, matrice des références et limites dans INTERACTION-DELIVERY-LAB.md.
+- [ ] Fusion après lot de Claude, image Docker, validation des versions réelles des plugins.
+- [ ] Adaptations autorisées par plugin pour une session reprise et preuve applicative.
+- [ ] Coordination navigateur dédiée, file avant grab, édition équivalente et nouvelle intention explicite.

@@ -75,6 +75,11 @@ class ProfilesApply(ProfilesContent):
     confirm: bool = False
 
 
+class InteractionAction(_Strict):
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    generation: int = Field(ge=0)
+
+
 class DeliveryRef(_Strict):
     release: str = Field(pattern=r"^[0-9a-f]{32}$")
     profile: str = Field(max_length=80)
@@ -457,3 +462,49 @@ async def rdt_progress(request: Request) -> Response:
             "bytes_total": item.bytes_total,
         }
     )
+
+
+@router.get("/api/interactions")
+async def interactions(request: Request) -> Response:
+    services, _, _ = _guard(request)
+    return JSONResponse({"interactions": services.interactions.list()})
+
+
+@router.post("/api/interactions/resume")
+async def resume_interaction(request: Request) -> Response:
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
+    wanted = await _body(request, InteractionAction)
+    async with services.configuration.read():
+        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
+        if (
+            not row
+            or services.refusal(row["release_id"], row["profile"])
+            or services.refusal(row["member_id"], row["profile"])
+        ):
+            raise HTTPException(409, "interaction_inactive")
+        instance = services.registry.get(row["provider"])
+        if not instance or not services.interactions.resume(
+            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+        ):
+            raise HTTPException(409, "interaction_inactive")
+    security.audit("interaction_reprise", "ok", wanted.id[:8], principal=principal)
+    return JSONResponse({"status": "resume_requested"})
+
+
+@router.post("/api/interactions/cancel")
+async def cancel_interaction(request: Request) -> Response:
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
+    wanted = await _body(request, InteractionAction)
+    async with services.configuration.read():
+        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
+        if not row:
+            raise HTTPException(409, "interaction_inactive")
+        instance = services.registry.get(row["provider"])
+        if not instance or not services.interactions.cancel(
+            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+        ):
+            raise HTTPException(409, "interaction_inactive")
+    security.audit("interaction_annulation", "ok", wanted.id[:8], principal=principal)
+    return JSONResponse({"status": "cancelled"})

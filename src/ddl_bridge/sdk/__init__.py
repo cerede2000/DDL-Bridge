@@ -2,6 +2,7 @@
 
 from ddl_bridge.sdk.contracts import (
     Candidate,
+    InteractionSignal,
     LinkDelivery,
     Media,
     MediaType,
@@ -19,12 +20,20 @@ from ddl_bridge.sdk.identity import (
     substituted,
 )
 from ddl_bridge.sdk.manifest import SDK_VERSION, ProviderManifest
-from ddl_bridge.sdk.provider import HealthStatus, Provider, ProviderContext, ProviderError
+from ddl_bridge.sdk.provider import (
+    HealthStatus,
+    InteractionRequired,
+    Provider,
+    ProviderContext,
+    ProviderError,
+)
 
 __all__ = [
     "SDK_VERSION",
     "Candidate",
     "HealthStatus",
+    "InteractionRequired",
+    "InteractionSignal",
     "LinkDelivery",
     "Media",
     "MediaType",

@@ -12,8 +12,9 @@ from collections import Counter
 from ddl_bridge.config import Settings
 from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
-from ddl_bridge.integrations.rdt import DeliveryService, RdtClient
+from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
 from ddl_bridge.metadata.resolver import MetadataResolver
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -34,7 +35,7 @@ def one_package_per_hoster(result: Qualification) -> list[str]:
     """RDT télécharge tous les liens de l'hébergeur retenu : un seul
     conditionnement par hébergeur, les autres hébergeurs servant de miroirs.
     """
-    links: list[str] = []
+    links = SelectedLinks()
     used: set[str] = set()
     for package in result.packages:
         urls = [r.url for r in package.resolutions if r.url]
@@ -42,8 +43,10 @@ def one_package_per_hoster(result: Qualification) -> list[str]:
         if hosts & used:
             continue
         used |= hosts
-        links += urls
-    return list(dict.fromkeys(links))
+        links.extend(url for url in urls if url not in links)
+        if urls:
+            links.sources[package.member.id] = package.member.release.provider
+    return links
 
 
 def _resolution_settings(settings: Settings) -> str:
@@ -63,6 +66,7 @@ class Services:
         self.settings = settings
         data = settings.data_dir
         self.db = Database(data / "ddl-bridge.sqlite")
+        self.interactions = Interactions(self.db)
         self.newznab_key = ensure_secret(data, "newznab_api_key", settings.newznab_api_key)
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
         if len(self.admin_key) < 16:
@@ -188,6 +192,13 @@ class Services:
             return None
         return self.profiles.get(name) or (self.profiles["default"] if name == "default" else None)
 
+    def interaction_fingerprint(self, instance: Instance, profile_id: str) -> str:
+        profile = self.profiles.get(profile_id)
+        rules = profile.model_dump_json() if profile else ""
+        return hashlib.sha256(
+            (self.interactions.fingerprint(instance) + rules).encode()
+        ).hexdigest()
+
     def siblings(self, item: Stored, profile: Profile) -> list[Stored]:
         """La release et ses éditions identiques chez d'autres fournisseurs ;
         vide si le profil ou ses fournisseurs ne l'admettent plus.
@@ -195,16 +206,25 @@ class Services:
         if not self.engine.admits(profile, item):
             return []
         rows = self.db.fetchall(
-            "SELECT id FROM releases WHERE media_type = ? AND norm_title = "
-            "(SELECT norm_title FROM releases WHERE id = ?) AND season IS ? LIMIT 200",
-            (item.release.type, item.id, item.release.season),
+            "SELECT id FROM releases WHERE media_type = ? AND season IS ? AND superseded = 0 "
+            "AND (norm_title = (SELECT norm_title FROM releases WHERE id = ?) "
+            "OR (imdb_id IS NOT NULL AND imdb_id = ?) OR (tmdb_id IS NOT NULL AND tmdb_id = ?)) "
+            "ORDER BY provider, id",
+            (
+                item.release.type,
+                item.release.season,
+                item.id,
+                item.release.imdb_id,
+                item.release.tmdb_id,
+            ),
         )
         stored = [
             s
             for row in rows
             if (s := self.engine.load(row["id"])) and self.engine.admits(profile, s)
         ]
-        stored.sort(key=lambda s: s.id != item.id)  # la release demandée reste principale
+        # Le primaire reste la référence, même si sa position a changé en base.
+        stored = [item, *(s for s in stored if s.id != item.id)]
         for group in group_releases(stored):
             if group.primary.id == item.id:
                 return group.members
@@ -223,14 +243,49 @@ class Services:
             return [], SUBSTITUTED
         if not self.engine.admits(profile, item):
             return [], "hors_profil"
+        members = self.siblings(item, profile)
+        eligible = []
+        waiting = False
+        for member in members:
+            instance = self.registry.get(member.release.provider)
+            if instance and self.interactions.waiting(
+                release_id,
+                profile_id,
+                member.id,
+                self.interaction_fingerprint(instance, profile_id),
+            ):
+                waiting = True
+            else:
+                eligible.append(member)
         result = await self.resolver.qualify(
-            self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
+            eligible, frozenset({ResolutionState.HOSTER_LINK}), fresh=True
         )
         if refused := self.refusal(release_id, profile_id):  # apparu pendant la vérification
             return [], refused
+        # Un miroir peut être retiré pendant la qualification d'un autre.
+        result.packages = [
+            package
+            for package in result.packages
+            if not self.refusal(package.member.id, profile_id)
+        ]
         links = one_package_per_hoster(result)
         if links:
+            self.interactions.close(release_id, profile_id)
             return links, ""
+        for member in eligible:
+            signal = result.interactions.get(member.id)
+            instance = self.registry.get(member.release.provider)
+            if signal and instance and not self.refusal(member.id, profile_id):
+                self.interactions.record(
+                    release_id,
+                    profile_id,
+                    member.id,
+                    instance.id,
+                    self.interaction_fingerprint(instance, profile_id),
+                    signal,
+                )
+        if waiting or result.interactions:
+            return [], "interaction_required"
         reason = result.excluded.most_common(1)
         return [], reason[0][0] if reason else "aucun_lien"
 
@@ -427,6 +482,7 @@ class Services:
     async def _housekeeping(self) -> None:
         while not self._stop.is_set():
             self.db.purge_expired()
+            self.interactions.expire()
             try:
                 await asyncio.wait_for(self._stop.wait(), 600)
             except TimeoutError:

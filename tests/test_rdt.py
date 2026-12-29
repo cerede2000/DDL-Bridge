@@ -75,14 +75,20 @@ async def test_background_loop_delivers(bridge_factory, tmp_path, rdt):
 
 
 @pytest.mark.parametrize("denied", [401, 403])
-async def test_relogin_once_when_session_expires(bridge_factory, tmp_path, rdt, denied):
+async def test_no_blind_replay_if_session_expires_during_post(
+    bridge_factory, tmp_path, rdt, denied
+):
     rdt.denied = denied
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **rdt_settings(rdt))
     rdt.add_file(await grab(bridge))
     rdt.expire_sessions = True
-    assert await process(bridge) == "submitted"
+    assert await process(bridge) == "waiting_rdt"
+    # La reconnexion reste autorisée en lecture, pas une répétition du POST.
+    assert await process(bridge) == "waiting_rdt"
     assert rdt.logins == 2
-    assert len(rdt.link_posts) == 1
+    assert rdt.calls.count("POST /Api/Torrents/DdlLinks") == 1
+    assert not rdt.link_posts
+    assert only(bridge.services.delivery).send_state == "uncertain"
 
 
 async def test_bad_password_keeps_waiting(bridge_factory, tmp_path, rdt):
@@ -115,14 +121,15 @@ async def test_restart_after_uncertain_post(bridge_factory, tmp_path, rdt):
     assert len(rdt.link_posts) == 1
 
 
-async def test_refused_post_is_retried_then_abandoned(bridge_factory, tmp_path, rdt):
+async def test_ambiguous_server_error_is_not_replayed(bridge_factory, tmp_path, rdt):
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **rdt_settings(rdt))
     rdt.add_file(await grab(bridge))
     rdt.post_status = 500
     for _ in range(3):
         assert await process(bridge) == "waiting_rdt"
-    assert await process(bridge) == "failed"
-    assert len(rdt.link_posts) == 3
+    assert await process(bridge) == "waiting_rdt"
+    assert len(rdt.link_posts) == 1
+    assert only(bridge.services.delivery).send_state == "uncertain"
 
 
 async def test_identity_is_stable_and_unique(bridge_factory, tmp_path, rdt):
@@ -275,15 +282,15 @@ async def test_direct_http_is_not_offered_to_arr(bridge_factory, tmp_path, media
     assert await bridge.items(t="movie", imdbid="tt0000001") == []
 
 
-async def test_new_grab_rearms_only_finished_delivery(bridge_factory, tmp_path, rdt):
+async def test_new_grab_preserves_accepted_delivery(bridge_factory, tmp_path, rdt):
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **rdt_settings(rdt))
     rdt.add_file(await grab(bridge))
     post = only(bridge.services.delivery).post_url
     await process(bridge)
     before = bridge.services.delivery.get(post)
     await grab(bridge)
-    # RDT déduplique : la tâche est alimentée, donc confirmée sans renvoi.
-    assert only(bridge.services.delivery).state == "pending"
+    # Le bridge lui-même conserve le verdict accepté.
+    assert only(bridge.services.delivery).state == "submitted"
     assert await process(bridge) == "submitted"
     assert len(rdt.link_posts) == 1
     assert only(bridge.services.delivery).deadline_at >= before.deadline_at > time.time()

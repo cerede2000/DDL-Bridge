@@ -13,7 +13,14 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
 
-from ddl_bridge.sdk.contracts import Candidate, Release, Resolution, SearchOutcome, SearchQuery
+from ddl_bridge.sdk.contracts import (
+    Candidate,
+    InteractionSignal,
+    Release,
+    Resolution,
+    SearchOutcome,
+    SearchQuery,
+)
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
@@ -21,6 +28,14 @@ if TYPE_CHECKING:
 
 class ProviderError(Exception):
     """Erreur fonctionnelle d'un fournisseur ; le message ne contient pas de secret."""
+
+
+class InteractionRequired(ProviderError):
+    """À lever au lieu d'une liste vide quand le service exige une action officielle."""
+
+    def __init__(self, signal: InteractionSignal) -> None:
+        super().__init__(signal.reason)
+        self.signal = signal
 
 
 @dataclass

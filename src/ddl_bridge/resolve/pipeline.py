@@ -32,7 +32,15 @@ from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
 from ddl_bridge.resolve.renderer import BrowserRenderer
-from ddl_bridge.sdk import Candidate, Release, Resolution, contradiction, substituted
+from ddl_bridge.sdk import (
+    Candidate,
+    InteractionRequired,
+    InteractionSignal,
+    Release,
+    Resolution,
+    contradiction,
+    substituted,
+)
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.search.engine import Stored, supersede
 
@@ -142,6 +150,7 @@ class Qualification:
     failed: bool = False  # la source n'a pas répondu correctement
     unknown: bool = False  # sans appel, rien ne permet de conclure
     transient: bool = False  # refusée pour une raison peut-être passagère
+    interactions: dict[str, InteractionSignal] = field(default_factory=dict)
 
     @property
     def fresh(self) -> bool:
@@ -295,6 +304,7 @@ class Resolver:
         fresh: bool = False,
         work: set[str] | None = None,
         failed: set[str] | None = None,
+        interactions: dict[str, InteractionSignal] | None = None,
     ) -> list[Candidate]:
         instance = self.registry.get(item.release.provider)
         if instance is None or item.superseded:
@@ -309,14 +319,16 @@ class Resolver:
             return []  # source en panne : ne rien dépenser pour elle
         if work is not None:
             work.add(item.id)
-        links, ok = await self._shared(instance, item, fresh)
+        links, ok, signal = await self._shared(instance, item, fresh)
         if not ok and failed is not None:
             failed.add(item.id)  # un échec n'est pas une liste vide
+        if signal is not None and interactions is not None:
+            interactions[item.id] = signal
         return list(links)
 
     async def _shared(
         self, instance: Instance, item: Stored, fresh: bool
-    ) -> tuple[list[Candidate], bool]:
+    ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Les demandes simultanées d'une même version attendent le même appel ;
         il n'est interrompu que lorsque plus personne ne l'attend."""
         key = (item.id, fresh)
@@ -377,30 +389,35 @@ class Resolver:
         await self._drop(task)
         raise Crowded if waited >= timeout / 2 else TimeoutError
 
-    async def _ask(self, instance: Instance, item: Stored) -> tuple[list[Candidate], bool]:
+    async def _ask(
+        self, instance: Instance, item: Stored
+    ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         try:
             current = await self._bounded(instance.provider.details(item.release), instance.timeout)
             links = await self._bounded(instance.provider.get_links(item.release), instance.timeout)
         except Crowded:
             log.warning("quota réseau occupé pour %s", instance.id)
-            return [], False
+            return [], False, None
+        except InteractionRequired as exc:  # ni panne ni réponse vide
+            self.stats.setdefault(instance.id, Counter())[State.INTERACTION_REQUIRED.value] += 1
+            return [], True, exc.signal
         except asyncio.CancelledError:
             if _ours():
                 raise
             log.warning("liens de %s : tâche du plugin interrompue", instance.id)
             self._failed(instance.id)
-            return [], False
+            return [], False, None
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
             self._failed(instance.id)
-            return [], False
+            return [], False, None
         self._failures.pop(instance.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
         if not item.superseded:  # une liste vide aussi remplace l'ancienne
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links))
-        return links, True
+        return links, True, None
 
     def _failed(self, name: str, table: dict[str, tuple[int, float]] | None = None) -> None:
         table = self._failures if table is None else table
@@ -603,6 +620,10 @@ class Resolver:
             result = await self._bounded(
                 self._resolve(instance, item.release, candidate), instance.timeout * 2
             )
+        except InteractionRequired as exc:
+            result = Resolution(
+                state=State.INTERACTION_REQUIRED, detail=exc.signal.reason, interaction=exc.signal
+            )
         except Crowded:
             return Resolution(state=State.ERROR, detail=CROWDED)  # rien à retenir
         except asyncio.CancelledError:
@@ -622,6 +643,9 @@ class Resolver:
         except Exception as exc:
             log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
             result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        if result.state in (State.HOSTER_LINK, State.PLAYABLE_HTTP, State.PLAYABLE_HLS):
+            if not result.url or not await self._still_allowed(instance, result):
+                result = Resolution(state=State.ERROR, detail="destination_interdite")
         if result.url:  # la destination peut révéler un autre fichier
             path = urlsplit(result.url).path.rsplit("/", 1)[-1]
             result = await self._other_edition(item, path) or result
@@ -807,7 +831,12 @@ class Resolver:
         self, member: Stored, states: frozenset[State], fresh: bool, result: Qualification
     ) -> None:
         failed: set[str] = set()
-        links = await self.candidates(member, fresh=fresh, work=result.work, failed=failed)
+        links = await self.candidates(
+            member, fresh=fresh, work=result.work, failed=failed, interactions=result.interactions
+        )
+        if member.id in result.interactions:
+            result.excluded[State.INTERACTION_REQUIRED.value] += 1
+            result.transient = True
         refreshed = False
         for name, candidates in split_packages(links)[:MAX_PACKAGES]:
             if not is_complete(candidates):
@@ -823,7 +852,11 @@ class Resolver:
                 if resolution.state == State.EXPIRED and attempt and not refreshed:
                     refreshed = True  # une seule nouvelle tentative auprès de la source
                     renewed = await self.candidates(
-                        member, fresh=True, work=result.work, failed=failed
+                        member,
+                        fresh=True,
+                        work=result.work,
+                        failed=failed,
+                        interactions=result.interactions,
                     )
                     for other in dict(split_packages(renewed)).get(name, []):
                         if (other.part, other.filename) == (candidate.part, candidate.filename):
@@ -837,11 +870,18 @@ class Resolver:
                 ] += 1
                 if resolution.detail == "source_en_pause":
                     result.unknown = True
+                if resolution.state == State.INTERACTION_REQUIRED:
+                    result.interactions[member.id] = resolution.interaction or InteractionSignal(
+                        stage="resolve", reason="human_verification"
+                    )
                 if resolution.state not in states:
                     result.excluded[resolution.state.value] += 1
                     if resolution.detail == CROWDED:
                         failed.add(member.id)
-                    if resolution.state == State.RATE_LIMITED or resolution.detail in TRANSIENT:
+                    if (
+                        resolution.state in (State.RATE_LIMITED, State.INTERACTION_REQUIRED)
+                        or resolution.detail in TRANSIENT
+                    ):
                         result.transient = True
                     complete = False
                     break
