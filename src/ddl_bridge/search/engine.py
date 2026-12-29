@@ -192,6 +192,13 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int, int]
     return list(kept.values()), ambiguous, duplicates
 
 
+def _detached(items: list[Stored]) -> list[Stored]:
+    """Des copies : la vérification marque ``superseded`` sur l'objet qu'elle
+    reçoit, et ce qui est gardé ou partagé ne doit pas en hériter. La release,
+    jamais modifiée en place, reste commune."""
+    return [copy.copy(item) for item in items]
+
+
 def supersede(db: Database, release_id: str) -> None:
     """La source a changé de fichier : cette release ne désigne plus rien.
 
@@ -483,8 +490,7 @@ class SearchEngine:
         if kept is None or kept[0] <= time.monotonic():
             return None
         report = replace(kept[2], cached=True, rejected=dict(kept[2].rejected))
-        # Une copie : la vérification peut marquer une édition comme remplacée.
-        return ProviderResult([copy.copy(item) for item in kept[1]], report, key)
+        return ProviderResult(_detached(kept[1]), report, key)
 
     def forget_previews(self) -> None:
         self._previews.clear()
@@ -525,7 +531,7 @@ class SearchEngine:
                 # Obtenu pendant l'attente, sans avoir été gardé en cache.
                 shared = flight.result
                 report = replace(shared.report, rejected=dict(shared.report.rejected))
-                return ProviderResult(list(shared.items), report, key)
+                return ProviderResult(_detached(shared.items), report, key)
             if publish:
                 metrics.cache_misses += 1
             ticket = self.breaker.acquire(instance.id)
@@ -557,7 +563,7 @@ class SearchEngine:
                 items, report.ok, report.error = [], False, type(exc).__name__
                 report.error_kind = "provider"
             flight.result = ProviderResult(
-                list(items), replace(report, rejected=dict(report.rejected)), key
+                _detached(items), replace(report, rejected=dict(report.rejected)), key
             )
             flight.done_at = time.monotonic()
             return ProviderResult(items, report, key)
@@ -580,7 +586,7 @@ class SearchEngine:
         self._previews.pop(key, None)
         if ttl > 0:
             saved = replace(report, rejected=dict(report.rejected))
-            self._previews[key] = (time.monotonic() + ttl, list(items), saved)
+            self._previews[key] = (time.monotonic() + ttl, _detached(items), saved)
             while len(self._previews) > MAX_PREVIEWS:
                 del self._previews[next(iter(self._previews))]
 
