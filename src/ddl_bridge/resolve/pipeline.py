@@ -21,9 +21,11 @@ from ddl_bridge.net.http import (
     DomainLimiter,
     Fetched,
     FetchError,
+    QueueClock,
     RateLimited,
     SafeHttp,
     TooManyRedirects,
+    queued_time,
 )
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.parsing.release import parse_release
@@ -44,6 +46,10 @@ FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
 PAUSE_SECONDS = 30
 RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
+CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
+# Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
+TRANSIENT = frozenset({"delai_depasse", "erreur_reseau", CROWDED})
+CANCEL_GRACE = 0.25  # attente maximale d'un appel interrompu qui tarde à rendre la main
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
 DECLARED_TOLERANCE = 0.12
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
@@ -135,6 +141,7 @@ class Qualification:
     verdicts: dict[str, Counter[str]] = field(default_factory=dict)  # par groupe, cache compris
     failed: bool = False  # la source n'a pas répondu correctement
     unknown: bool = False  # sans appel, rien ne permet de conclure
+    transient: bool = False  # refusée pour une raison peut-être passagère
 
     @property
     def fresh(self) -> bool:
@@ -185,6 +192,28 @@ def searching() -> Iterator[None]:
         _SEARCH.reset(token)
 
 
+class Crowded(TimeoutError):
+    """Délai dépassé surtout à attendre le quota du domaine."""
+
+
+async def _within(call: Awaitable, timeout: float):
+    """``wait_for``, qui distingue une source lente d'un quota occupé."""
+    clock = queued_time.get()
+    before = clock.seconds() if clock else 0.0
+    try:
+        return await asyncio.wait_for(call, timeout)
+    except TimeoutError:
+        if clock and clock.seconds() - before >= timeout / 2:
+            raise Crowded from None
+        raise
+
+
+def _ours() -> bool:
+    """L'interruption vient-elle de nous, et non d'une tâche propre au plugin ?"""
+    task = asyncio.current_task()
+    return task is None or task.cancelling() > 0
+
+
 class ReadOnly:
     """La base, sans les écritures."""
 
@@ -224,6 +253,7 @@ class Resolver:
         self._stall_marks: dict[str, float] = {}  # dernier dépassement compté
         # Un seul appel à la source par version, quel que soit le nombre d'attentes.
         self._flights: dict[tuple[str, bool], list] = {}
+        self._lingering: set[asyncio.Task] = set()  # interrompus, pas encore rendus
         self.stats: dict[str, Counter] = {}
 
     def observer(self) -> Resolver:
@@ -237,6 +267,7 @@ class Resolver:
         view._stalls = dict(self._stalls)
         view._stall_marks = dict(self._stall_marks)
         view._flights = {}
+        view._lingering = set()
         view.stats = {}
         return view
 
@@ -303,29 +334,53 @@ class Resolver:
         key = (item.id, fresh)
         flight = self._flights.get(key)
         if flight is None:
-            task = asyncio.create_task(self._ask(instance, item))
-            flight = self._flights[key] = [task, 0]
-        task = flight[0]
+            clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
+            token = queued_time.set(clock)
+            try:
+                task = asyncio.create_task(self._ask(instance, item))
+            finally:
+                queued_time.reset(token)
+            flight = self._flights[key] = [task, 0, clock]
+        task, clock = flight[0], flight[2]
         flight[1] += 1
+        mine, joined = queued_time.get(), clock.seconds()
         try:
             return await asyncio.shield(task)
         finally:
+            if mine is not None:
+                mine.add(clock.seconds() - joined)
             flight[1] -= 1
             if not flight[1] or task.done():
                 if self._flights.get(key) is flight:
                     del self._flights[key]
                 if not flight[1] and not task.done():
-                    task.cancel()
-                    await asyncio.wait([task])
+                    await self._drop(task)
+
+    async def _drop(self, task: asyncio.Task) -> None:
+        """Interrompre un appel sans attendre indéfiniment qu'il rende la main."""
+        task.cancel()
+        self._lingering.add(task)
+        task.add_done_callback(self._forget)
+        await asyncio.wait([task], timeout=CANCEL_GRACE)
+
+    def _forget(self, task: asyncio.Task) -> None:
+        self._lingering.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.warning("appel interrompu : %s", type(error).__name__)
 
     async def _ask(self, instance: Instance, item: Stored) -> tuple[list[Candidate], bool]:
         try:
-            current = await asyncio.wait_for(
-                instance.provider.details(item.release), instance.timeout
-            )
-            links = await asyncio.wait_for(
-                instance.provider.get_links(item.release), instance.timeout
-            )
+            current = await _within(instance.provider.details(item.release), instance.timeout)
+            links = await _within(instance.provider.get_links(item.release), instance.timeout)
+        except Crowded:
+            log.warning("quota réseau occupé pour %s", instance.id)
+            return [], False
+        except asyncio.CancelledError:
+            if _ours():
+                raise
+            log.warning("liens de %s : tâche du plugin interrompue", instance.id)
+            self._failed(instance.id)
+            return [], False
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
             self._failed(instance.id)
@@ -535,11 +590,27 @@ class Resolver:
             return Resolution(state=State.ERROR, detail="source_en_pause")
         if work is not None:
             work.add(key)
+        clock = queued_time.get() or QueueClock()
+        token = queued_time.set(clock)
+        before = clock.seconds()
+        task = asyncio.create_task(self._resolve(instance, item.release, candidate))
+        queued_time.reset(token)
         try:
-            result = await asyncio.wait_for(
-                self._resolve(instance, item.release, candidate), instance.timeout * 2
-            )
+            done, _ = await asyncio.wait([task], timeout=instance.timeout * 2)
+            if not done:
+                if clock.seconds() - before >= instance.timeout:
+                    await self._drop(task)
+                    return Resolution(state=State.ERROR, detail=CROWDED)
+                raise TimeoutError
+            if task.cancelled():  # une tâche du plugin, pas la demande
+                result = Resolution(state=State.ERROR, detail="delai_depasse")
+            else:
+                result = task.result()
+        except asyncio.CancelledError:
+            await self._drop(task)
+            raise
         except TimeoutError:
+            await self._drop(task)
             result = Resolution(state=State.ERROR, detail="delai_depasse")
         except RateLimited:
             result = Resolution(state=State.RATE_LIMITED, detail="limite_de_debit")
@@ -768,6 +839,10 @@ class Resolver:
                     result.unknown = True
                 if resolution.state not in states:
                     result.excluded[resolution.state.value] += 1
+                    if resolution.detail == CROWDED:
+                        failed.add(member.id)
+                    if resolution.state == State.RATE_LIMITED or resolution.detail in TRANSIENT:
+                        result.transient = True
                     complete = False
                     break
                 resolutions.append(resolution)

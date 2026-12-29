@@ -1,21 +1,24 @@
 """Vérifier les versions d'une demande : une file par source, en parallèle.
 
-Chaque source a sa file, dans l'ordre du classement, et au plus deux
-vérifications à la fois. Une source bloquée n'occupe que ses propres places :
-le délai de la demande est le même pour tous, personne ne le consomme à la
-place d'un autre. Voir D48 (``docs/DECISIONS.md``) pour les garanties.
+Chaque source a sa file, dans l'ordre du classement, une place qui n'est qu'à
+elle et, s'il en reste, une seconde. Une source bloquée n'occupe que ses
+propres places : le délai de la demande est le même pour tous, personne ne le
+consomme à la place d'un autre. Au-delà de ``SLOTS`` sources, les places
+tournent. Voir D48 (``docs/DECISIONS.md``) pour les garanties.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from bisect import bisect_left, insort
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from math import ceil
 
-from ddl_bridge.net.http import queued_time
+from ddl_bridge.net.http import QueueClock, queued_time
 from ddl_bridge.resolve.pipeline import Qualification, Resolver, searching
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.search.engine import Group, Stored
@@ -85,13 +88,13 @@ class Walk:
         self.first_success = first_success
         self.members = [[Member(i, m) for m in g.members] for i, g in enumerate(self.groups)]
         self.loads: dict[str, Load] = {}
-        self.charged: set[int] = set()  # groupes qui ont coûté une vérification
+        self.charged: dict[str, set[int]] = {}  # par source : groupes qui lui ont coûté
         self.capped = False
         self.duration = 0.0
-        self._usable: set[int] = set()
+        self._usable: list[int] = []  # groupes utilisables, dans l'ordre du classement
+        self._seen: dict[int, Qualification] = {}  # fusion par groupe, tant que rien ne change
         self._running: dict[Member, asyncio.Timeout] = {}
         self._superfluous: set[Member] = set()
-        self._unstarted: set[str] = set()
         self._merged: list[Qualification] = []
         self._end = 0.0
         self._slice: float | None = None
@@ -106,22 +109,26 @@ class Walk:
             for name in {m.stored.release.provider for m in members}:
                 self._load(name).groups += 1
         with searching():
-            await self._known()
+            try:  # un titre à demander peut appeler le réseau : même délai
+                async with asyncio.timeout_at(self._end):
+                    await self._known()
+            except TimeoutError:
+                pass
             lanes: dict[str, deque[Member]] = {}
             for members in self.members:
                 for member in members:
                     if not member.settled:
                         lanes.setdefault(member.stored.release.provider, deque()).append(member)
-            self._unstarted = set(lanes)
-            if len(lanes) > SLOTS:  # plus de sources que de places : chacune son tour
+            crowded = len(lanes) > SLOTS
+            if crowded:  # plus de sources que de places : des tours à tour de rôle
                 self._slice = max(self._end - loop.time(), 0.0) / ceil(len(lanes) / SLOTS)
-            slots = asyncio.Semaphore(SLOTS)
-            workers = max(1, min(WORKERS, self.resolver.limiter.concurrency))
+            # Sinon chaque source a sa place, et le reste sert aux secondes.
+            slots = asyncio.Semaphore(SLOTS if crowded else SLOTS - len(lanes))
+            workers = 1 if crowded else max(1, min(WORKERS, self.resolver.limiter.concurrency))
             async with asyncio.TaskGroup() as group:
-                # Une première place par source avant toute seconde.
-                for _ in range(workers):
-                    for name, lane in lanes.items():
-                        group.create_task(self._qualify_lane(name, lane, slots))
+                for name, lane in lanes.items():
+                    for extra in range(min(workers, len(lane))):
+                        group.create_task(self._qualify_lane(name, lane, slots, owner=not extra))
         self._blame()
         self._merged = [self._merge(members) for members in self.members]
         self.duration = time.monotonic() - started
@@ -141,56 +148,69 @@ class Walk:
                     continue
                 self._load(member.stored.release.provider).cached += 1
                 self._settle(member, result)
+            await asyncio.sleep(0)  # beaucoup de verdicts connus : rendre la main
 
-    async def _qualify_lane(self, name: str, lane: deque[Member], slots: asyncio.Semaphore) -> None:
-        load = self._load(name)
+    async def _qualify_lane(
+        self, name: str, lane: deque[Member], slots: asyncio.Semaphore, *, owner: bool
+    ) -> None:
+        """``owner`` : la place propre de la source, qu'elle ne partage pas."""
         loop = asyncio.get_running_loop()
-        while lane:
-            if self.resolver.paused(name):
-                while lane:
-                    lane.popleft().reason = PAUSE
-                return
-            member = lane.popleft()
-            if not self._useful(member.group):
-                member.reason = UNNEEDED
-                continue
-            async with slots:
-                self._unstarted.discard(name)
-                if loop.time() >= self._end:
-                    member.reason = TIMEOUT
-                    load.short += 1
-                    continue
-                if not self._useful(member.group):
-                    member.reason = UNNEEDED
-                    continue
-                if self.resolver.paused(name):
-                    member.reason = PAUSE
-                    continue
-                if not self._charge(name, member.group):
-                    member.reason = CAP
-                    self.capped = True
-                    continue
-                await self._attempt(load, member)
+        turn = self._slice  # durée d'un tour ; ``None`` : les places suffisent
+        shared = turn is not None or not owner
+        try:
+            while lane and not self._drained(name, lane):
+                async with slots if shared else nullcontext():
+                    began = loop.time()
+                    while lane and not self._drained(name, lane):
+                        await self._next(name, lane)
+                        if not shared:
+                            continue
+                        # Rendre la place : à chaque version, ou en fin de tour.
+                        if turn is None or (loop.time() - began >= turn and slots.locked()):
+                            break
+        finally:
+            if owner and turn is None:
+                slots.release()  # source terminée : sa place sert aux autres
 
-    def _charge(self, name: str, index: int) -> bool:
-        if self.cap is None or index in self.charged:
-            self.charged.add(index)
-            return True
-        # Une vérification reste réservée à chaque source qui n'a pas commencé.
-        if len(self.charged) + len(self._unstarted - {name}) >= self.cap:
+    def _drained(self, name: str, lane: deque[Member]) -> bool:
+        if not self.resolver.paused(name):
             return False
-        self.charged.add(index)
+        while lane:
+            lane.popleft().reason = PAUSE
         return True
 
-    async def _attempt(self, load: Load, member: Member) -> None:
+    async def _next(self, name: str, lane: deque[Member]) -> None:
+        load = self._load(name)
+        member = lane.popleft()
+        if asyncio.get_running_loop().time() >= self._end:
+            member.reason = TIMEOUT
+            load.short += 1
+        elif not self._useful(member.group):
+            member.reason = UNNEEDED
+        elif not self._charge(name, member.group):
+            member.reason = CAP
+            self.capped = True
+        else:
+            await self._attempt(name, load, member)
+
+    def _charge(self, name: str, index: int) -> bool:
+        """Le plafond vaut par source : aucune ne consomme celui d'une autre, et
+        la rapidité de l'une ne décide pas des versions examinées chez l'autre."""
+        charged = self.charged.setdefault(name, set())
+        if self.cap is not None and index not in charged and len(charged) >= self.cap:
+            return False
+        charged.add(index)
+        return True
+
+    async def _attempt(self, name: str, load: Load, member: Member) -> None:
         loop = asyncio.get_running_loop()
         result = Qualification()
         began = time.monotonic()
         deadline = self._end
         if self._slice is not None:
             deadline = min(deadline, loop.time() + self._slice)
-        queued = [0.0]
-        token = queued_time.set(queued)
+        clock = QueueClock()
+        token = queued_time.set(clock)
         load.verified += 1
         cut = False
         try:
@@ -207,23 +227,24 @@ class Walk:
         finally:
             queued_time.reset(token)
             elapsed = time.monotonic() - began
+            queued = clock.seconds()
             load.seconds += elapsed
-            load.queued += queued[0]
+            load.queued += queued
         if not result.work and not any(
-            m.result and m.result.work for m in self.members[member.group]
+            m.result and m.result.work
+            for m in self.members[member.group]
+            if m.stored.release.provider == name
         ):
-            self.charged.discard(member.group)
+            self.charged[name].discard(member.group)
         if cut:
-            member.result = result  # les conditionnements déjà complets restent acquis
-            if result.packages:
-                self._usable.add(member.group)
+            self._record(member, result)  # les conditionnements déjà complets restent
             if member in self._superfluous:
                 member.reason = UNNEEDED
                 load.cancelled += 1
                 return
             member.reason = TIMEOUT
             load.cut += 1
-            if elapsed - queued[0] >= self.budget / 2:
+            if elapsed - queued >= self.budget / 2:
                 load.slow_since = began
             else:
                 load.short += 1
@@ -232,32 +253,43 @@ class Walk:
             load.answered = True
         self._settle(member, result)
 
-    def _settle(self, member: Member, result: Qualification) -> None:
+    def _record(self, member: Member, result: Qualification) -> None:
         member.result = result
+        self._seen.pop(member.group, None)
+        if result.packages and not self._is_usable(member.group):
+            insort(self._usable, member.group)
+
+    def _is_usable(self, index: int) -> bool:
+        place = bisect_left(self._usable, index)
+        return place < len(self._usable) and self._usable[place] == index
+
+    def _settle(self, member: Member, result: Qualification) -> None:
+        self._record(member, result)
         # Un échec n'est pas une liste vide : la version reste sans verdict.
         member.settled = not result.failed
         if result.failed:
             member.reason = FAILURE
         if not result.packages:
             return
-        self._usable.add(member.group)
         now = asyncio.get_running_loop().time()
         for other, scope in self._running.items():
             if other is not member and other not in self._superfluous:
-                if not self._useful(other.group):
+                # Déjà au bout de son délai, elle ne se reprogramme plus.
+                if not scope.expired() and not self._useful(other.group):
                     self._superfluous.add(other)
                     scope.reschedule(now)
 
     def _useful(self, index: int) -> bool:
-        if self.first_success and index in self._usable:
+        if self.first_success and self._is_usable(index):
             return False
         if self.gate is None:
             return True
-        above = [(self.groups[i], self._merge(self.members[i])) for i in self._above(index)]
+        above = []
+        for i in self._usable[: bisect_left(self._usable, index)]:
+            if (merged := self._seen.get(i)) is None:
+                merged = self._seen[i] = self._merge(self.members[i])
+            above.append((self.groups[i], merged))
         return self.gate(above, self.groups[index])
-
-    def _above(self, index: int) -> list[int]:
-        return sorted(i for i in self._usable if i < index)
 
     def _blame(self) -> None:
         """Une source qui a répondu repart de zéro ; une source restée muette
@@ -283,6 +315,7 @@ class Walk:
             merged.packages += member.result.packages
             merged.excluded.update(member.result.excluded)
             merged.work |= member.result.work
+            merged.transient |= member.result.transient
             for provider, counts in member.result.verdicts.items():
                 merged.verdicts.setdefault(provider, Counter()).update(counts)
         return merged
@@ -304,9 +337,7 @@ class Walk:
     def unverified(self) -> bool:
         """Des versions restent sans verdict alors qu'elles pouvaient compter."""
         return any(
-            not m.settled and m.reason in (TIMEOUT, PAUSE, FAILURE, CAP)
-            for members in self.members
-            for m in members
+            not m.settled and m.reason != UNNEEDED for members in self.members for m in members
         )
 
     @property

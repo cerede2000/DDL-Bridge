@@ -426,7 +426,7 @@ async def test_waiting_for_the_domain_quota_is_not_held_against_a_source(
     bridge = await build(bridge_factory, tmp_path, monkeypatch, [("t", "1080p", 1)])
 
     async def queued(release):
-        queued_time.get()[0] += BUDGET  # tout le temps passé à attendre son tour
+        queued_time.get().add(BUDGET)  # tout le temps passé à attendre son tour
         await asyncio.sleep(30)
 
     provider(bridge, "t").get_links = queued

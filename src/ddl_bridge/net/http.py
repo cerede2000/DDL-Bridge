@@ -89,8 +89,36 @@ class Exchange:
 
 _observed: ContextVar[list[Exchange] | None] = ContextVar("ddl_http_exchanges", default=None)
 MAX_OBSERVED = 32
-# Temps passé à attendre le quota d'un domaine : il n'est pas imputé à la source.
-queued_time: ContextVar[list[float] | None] = ContextVar("ddl_http_queued", default=None)
+
+
+class QueueClock:
+    """Temps passé à attendre le quota d'un domaine : il n'est pas imputé à la
+    source. Des attentes simultanées ne comptent qu'une fois, et la valeur est
+    lisible pendant l'attente."""
+
+    def __init__(self) -> None:
+        self._total = 0.0
+        self._waiting = 0
+        self._since = 0.0
+
+    def enter(self) -> None:
+        if not self._waiting:
+            self._since = time.monotonic()
+        self._waiting += 1
+
+    def leave(self) -> None:
+        self._waiting -= 1
+        if not self._waiting:
+            self._total += time.monotonic() - self._since
+
+    def add(self, seconds: float) -> None:
+        self._total += seconds
+
+    def seconds(self) -> float:
+        return self._total + (time.monotonic() - self._since if self._waiting else 0.0)
+
+
+queued_time: ContextVar[QueueClock | None] = ContextVar("ddl_http_queued", default=None)
 
 
 @contextmanager
@@ -246,13 +274,21 @@ class SafeHttp:
         for attempt in range(1, attempts + 1):
             self.limiter.check(host)
             try:
-                waiting = time.monotonic()
-                async with self.limiter.semaphore(host):
-                    if (queued := queued_time.get()) is not None:
-                        queued[0] += time.monotonic() - waiting
+                semaphore = self.limiter.semaphore(host)
+                clock = queued_time.get()
+                if clock is not None:
+                    clock.enter()
+                try:
+                    await semaphore.acquire()
+                finally:  # une attente interrompue compte aussi
+                    if clock is not None:
+                        clock.leave()
+                try:
                     result = await self._once(
                         method, url, headers, json_body, data, content, max_bytes, truncate
                     )
+                finally:
+                    semaphore.release()
             except (httpx.HTTPError, httpcore.ConnectError, OSError) as exc:
                 if attempt >= attempts:
                     raise FetchError(f"erreur réseau ({type(exc).__name__})") from exc

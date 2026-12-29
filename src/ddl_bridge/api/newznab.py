@@ -253,7 +253,10 @@ async def usable_groups(
     todo = [
         g
         for g in groups
-        if not any(m.id in emitted or m.id in dead for m in g.members) and not quota.full(g)
+        # Un miroir revenu depuis garde sa chance même si son pair était mort.
+        if not any(m.id in emitted for m in g.members)
+        and not all(m.id in dead for m in g.members)
+        and not quota.full(g)
     ]
 
     def room(above: list[tuple[Group, Qualification]], group: Group) -> bool:
@@ -289,7 +292,7 @@ async def usable_groups(
         decided += outcome != "open"
         if outcome != "usable":
             services.excluded.update(result.excluded)
-        if outcome == "dead":
+        if outcome == "dead" and not result.transient:
             newly_dead |= {m.id for m in group.members}
         # Version principale retirée entre-temps : son lien ne serait pas honoré.
         elif outcome == "usable" and not services.resolver.retired(group.primary):

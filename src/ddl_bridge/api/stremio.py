@@ -280,6 +280,8 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     def room(above: list[tuple[Group, Qualification]], group: Group) -> bool:
         """Les limites du profil comptent les flux que donneront les groupes
         utilisables classés devant."""
+        if len(above) >= MAX_GROUPS:
+            return False
         total, per_resolution = 0, Counter[str | None]()
         for other, found in above:
             count = min(len(_playable(services, found, query)), MAX_PER_GROUP)
@@ -315,6 +317,9 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
                 for provider, counts in found.verdicts.items():
                     verdicts.setdefault(provider, Counter()).update(counts)
                 decided = walk.outcome(index, found) != "open"
+                if decided and examined >= MAX_GROUPS:
+                    status = "group_limit"
+                    break
                 examined += decided
                 resolution = group.primary.release.resolution
                 full = rules.max_results and len(streams) >= rules.max_results
