@@ -1,76 +1,260 @@
 # Contrat à transmettre à l'agent Loadix
 
-Le noyau est basé sur Bridge 0.3.0 (`c3677b40daaac0d85638b88d121571ce7f7243e7`)
-et expose le SDK 1.1. Ne pas utiliser une image 0.3.0 choisie uniquement par
-son numéro de version : vérifier le commit effectif et la capacité.
+Le noyau est DDL Bridge 0.4.0, SDK `1.1`. L'image 0.3.0 (`c3677b4`) n'inclut
+pas cette interface : vérifier le commit effectif, pas seulement le numéro.
 
-1. Imports, signatures et erreurs : voir [PROVIDERS.md](PROVIDERS.md), section
-   SDK 1.1. Le plugin doit importer uniquement depuis `ddl_bridge.sdk`.
-2. Exemple exécutable : `examples/providers/example_render/provider.py`.
-   JSON direct valide → zéro rendu ; HTML public avec marqueur JS métier →
-   `await self.context.renderer.render(response)`, où `response` vient d'un GET
-   sans cookie (`self.http.clear_cookies()` avant). Le contexte peut avoir un
-   renderer absent dans un ancien constructeur autonome. Une vérification
-   humaine, un refus HTTP ou un résultat incomplet n'est jamais un résultat vide.
-3. Vérification avant candidat :
-   `raise InteractionRequired(InteractionSignal(stage="login", reason="human_verification", http_status=422))`
-   depuis `search`; même signature avec `stage="links"` depuis `get_links`.
-   Conserver le 422 et le stade. Un 422 avec un autre champ donne
-   `ProviderOperationError(OperationSignal(stage="login", reason="validation_failed", http_status=422))`.
-   La fixture présente une structure **représentative**, à confronter à la
-   structure métier exacte sur les réponses déjà collectées.
-4. Session : `self.http.session_for_origin(official_origin)` une fois par
-   compte/origine. Ne jamais rendre un login ou une révélation authentifiée.
-   Le plugin coordonne renouvellement et expiration avec un verrou et une
-   génération, respecte Retry-After, vérifie toute reprise officiellement.
-   Le bridge ne conserve aucun cookie de navigateur ni jeton de vérification.
-5. YAML : `id: loadix`, `type: loadix`, `enabled: true`, `trusted: true` après
-   relecture, `allow_render: true` seulement si des pages publiques l'exigent.
-   Le bridge filtre lui-même le trafic du navigateur vers les domaines de
-   l'instance : déclarer tous ceux dont la page a besoin. Domaines et clés de
-   configuration dérivent du vrai manifeste et du modèle Pydantic de Loadix (pas
-   de valeurs inventées).
-6. Révision : le numéro du SDK est `1.1`, le Bridge est en 0.4.0 ; l'image
-   0.3.0 déployée auparavant n'inclut pas cette interface. Voir le commit de
-   livraison et la commande `render-check` dans [FLARESOLVERR.md](FLARESOLVERR.md). Aucun déploiement
-   ni téléchargement réel n'est réalisé par cette évolution.
+Exemple exécutable, sans compte, lien ni réseau extérieur :
 
-## Prompt complémentaire pour l'agent qui maintient Loadix
+```bash
+uv run python examples/sdk11_demo.py   # registre et moteur réels, faux site local
+```
 
-Tu maintiens uniquement le plugin Loadix. Le noyau DDL Bridge fournit le SDK 1.1 :
-pars de la révision de livraison exacte indiquée par Benjamin, inspecte ses
-imports publics et l'exemple `examples/providers/example_render`. Ne republie
-pas le noyau, ne déploie rien et ne modifie aucun autre plugin. Préserve les
-changements concurrents. Si le SDK actif est encore 1.0, signale la divergence ;
-ne rajoute jamais un appel FlareSolverr direct pour compenser.
+```
+SDK 1.1
+champ         état=error                  publiés=0 motif=validation_failed
+direct        état=ok                     publiés=1
+javascript    état=error                  publiés=0 motif=render_failed/disabled
+verification  état=verification_required  publiés=0 interaction=human_verification
+```
 
-- Cartographie catalogue, détails, connexion officielle, récupération de lien,
-  expiration/reprise. Catalogue public JSON : client HTTP central, zéro rendu.
-  HTML public : uniquement si un marqueur métier prouve le besoin JS, `renderer`
-  disponible et autorisé. Respecter les refus, le budget et la restriction : GET
-  sans cookie, en 200 HTML, sans paramètre ressemblant à un secret. Le renderer ne prend pas en charge les sessions
-  privées ni les challenges ; ne pas le solliciter pour un login ou une révélation.
-- Partir de la réponse observée 422 `validation_failed` + `turnstileToken`,
-  vérifier le schéma exact sans exposer de valeur sensible, puis utiliser
+Le plugin exécuté est
+[`examples/providers/example_render`](../examples/providers/example_render) :
+JSON direct sans rendu, 422 `turnstileToken` en vérification humaine, autre 422
+en `validation_failed`, page JavaScript publique par le rendu central.
+
+## Consignes pour l'agent du plugin
+
+Tu maintiens uniquement le plugin Loadix. Pars de la révision indiquée dans le
+contrat ci-dessous, inspecte ses imports publics et l'exemple. Ne republie pas
+le noyau, ne déploie rien et ne modifie aucun autre plugin. Préserve les
+changements concurrents. Si le SDK actif est encore `1.0`, signale la
+divergence ; n'ajoute jamais un appel FlareSolverr direct pour compenser.
+
+- Cartographie le catalogue, les détails, la connexion officielle, la
+  récupération de lien, l'expiration et la reprise. Catalogue JSON public :
+  `self.http`, aucun rendu.
+- HTML public : rendu seulement si un marqueur métier prouve le besoin de
+  JavaScript. Jamais pour une connexion, une révélation ou une page de compte.
+- Pars de la réponse observée 422 `validation_failed` + `turnstileToken`,
+  vérifie le schéma exact sans exposer de valeur sensible, puis lève
   `InteractionRequired` avec `stage="login"` ou `stage="links"` et
-  `http_status=422`. Ne pas confondre 422 sur un autre champ, 403 simple,
-  401 sans session, session expirée, 429/Retry-After ou JSON invalide.
-  Ne jamais retourner `[]` à la place de l'erreur. Aucun jeton/cookie de
-  vérification ne doit être généré, exporté, capturé ou rejoué.
-- Implémenter une session officielle seulement si le service l'autorise :
-  `session_for_origin`, une session par compte/origine, expiration explicite,
-  renouvellement single-flight avec verrou/double contrôle + génération,
-  invalidation sur changement d'identifiants ou configuration, pause Retry-After,
-  zéro boucle de reconnexion. Reprise métier uniquement après action officielle,
-  jamais par réutilisation d'un état navigateur. Si aucun chemin officiellement
-  autorisé ne permet la révélation, conclure opération bloquée, sans contournement.
-- Fournir les fixtures et tests contrôlés du vrai registre + moteur : JSON
-  direct, HTML JS autorisé, renderer indisponible/refusé/hors délai, 422 connexion
-  et révélation, autres statuts, session et concurrence, cache, aucun secret,
-  miroir sain et aucun doublon de remise RDT simulée. Ne pas réaliser de
-  téléchargement ni utiliser de vrais identifiants pendant les tests.
-- Livrable : fichiers modifiés, diff, commit exact, version SDK, résultats des
-  tests, configuration minimale `providers.yaml` réellement validée contre le
-  modèle du plugin, et limites. Si une contrainte du contrat nécessite un autre
-  changement du noyau, la remonter séparément avec une fixture reproductible
-  et ne pas la contourner.
+  `http_status=422`. Ne confonds pas avec un 422 sur un autre champ, un 403, un
+  401 sans session, une session expirée, un 429 ou un JSON invalide. Ne renvoie
+  jamais `[]` à la place de l'erreur. Aucun jeton ni cookie de vérification
+  n'est produit, exporté, capturé ou rejoué.
+- Session officielle seulement si le service l'autorise : une par compte et par
+  origine, expiration explicite, un seul renouvellement à la fois (verrou,
+  double contrôle, génération), invalidation si les identifiants ou la
+  configuration changent, respect de `Retry-After`, aucune boucle de
+  reconnexion. Si aucun chemin autorisé ne permet la révélation, conclure que
+  l'opération est bloquée.
+- Fournis des tests contrôlés avec le vrai registre et le vrai moteur : JSON
+  direct, HTML JavaScript autorisé, rendu indisponible, refusé ou hors délai,
+  422 à la connexion et à la révélation, autres statuts, session et concurrence,
+  cache, aucun secret, miroir sain, aucune remise RDT en double (simulée). Aucun
+  téléchargement ni identifiant réel.
+- Livrable : fichiers modifiés, diff, commit exact, version du SDK, résultats
+  des tests, configuration `providers.yaml` validée contre le modèle du plugin,
+  limites. Si le contrat oblige à changer le noyau, remonte-le à part avec une
+  reproduction, sans le contourner.
+
+## Contrat final à transmettre à l'agent Loadix
+
+**Révision** : dépôt `cerede2000/DDL-Bridge`, commit `COMMIT`, image
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA`. Bridge 0.4.0, SDK `1.1`. Un
+manifeste `sdk_version: "1.0"` reste chargé sans changement.
+
+**Imports** : uniquement depuis `ddl_bridge.sdk`.
+
+### Classe du plugin
+
+```python
+class Provider(ABC):
+    config_model: ClassVar[type[BaseModel]]
+    def __init__(self, context: ProviderContext) -> None
+    # posés par __init__ : self.context, self.config, self.http, self.log, self.renderer
+    async def initialize(self) -> None
+    async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome   # obligatoire
+    async def resume_search(self, query: SearchQuery, request: InteractionResume) -> list[Release] | SearchOutcome
+    async def recent(self, limit: int) -> list[Release]
+    async def details(self, release: Release) -> Release
+    async def get_links(self, release: Release) -> list[Candidate]                # obligatoire
+    async def resume_interaction(self, release: Release, request: InteractionResume) -> list[Candidate]
+    async def resolve(self, release: Release, candidate: Candidate) -> Candidate | Resolution
+    async def healthcheck(self) -> HealthStatus
+    async def close(self) -> None
+
+@dataclass
+class ProviderContext:
+    provider_id: str
+    config: Any
+    http: SafeHttp
+    logger: logging.Logger
+    renderer: PageRenderer | None = None
+```
+
+`context.renderer` est fourni par le registre et utilisable pendant `search`,
+`details`, `get_links` et `resolve`, limité aux domaines de l'instance.
+`self.renderer` en est le raccourci.
+
+### HTTP et sessions
+
+```python
+class SafeHttp:
+    async def request(self, method: str, url: str, *, headers: Mapping[str, str] | None = None,
+                      json_body: Any = None, data: Any = None, content: bytes | None = None,
+                      max_bytes: int = 2 * 1024 * 1024, truncate: bool = False,
+                      follow_redirects: bool = True) -> Fetched
+    async def get(self, url: str, **kwargs: Any) -> Fetched
+    async def post(self, url: str, **kwargs: Any) -> Fetched
+    def session_for_origin(self, url: str) -> SafeHttp   # cookies isolés, une seule origine
+    def clear_cookies(self) -> None
+
+@dataclass
+class Fetched:
+    status: int
+    url: str
+    headers: httpx.Headers
+    body: bytes
+    truncated: bool = False
+    http_version: str | None = None
+    anonymous_get: bool = False   # posé par SafeHttp : GET sans cookie ni en-tête propre
+    content_type: str             # propriété
+    def text(self) -> str
+    def json(self) -> Any
+
+def parse_retry_after(value: str | None) -> float | None
+```
+
+Une session obtenue par `session_for_origin` est fermée avec le client parent.
+Ne la créez qu'une fois par compte et par origine.
+
+### Rendu
+
+```python
+class PageRenderer(Protocol):
+    async def capability(self, url: str) -> RenderCapability
+    async def render(self, source: Fetched) -> RenderResult
+
+@dataclass(frozen=True)
+class RenderCapability:
+    allowed: bool
+    reason: RenderFailure | None = None
+
+@dataclass(frozen=True)
+class RenderResult:
+    source_status: int
+    status: int | None = None
+    final_url: str | None = None
+    content: bytes = b""
+    content_type: str | None = None
+    truncated: bool = False
+    duration_ms: int = 0
+    failure: RenderFailure | None = None
+    retry_after: float | None = None
+    ok: bool                      # propriété : aucun échec, complet, non vide
+    def text(self) -> str
+```
+
+`RenderFailure` : `disabled`, `instance_denied`, `unsafe_egress`,
+`destination_denied`, `not_html`, `http_error`, `human_verification`,
+`authentication_required`, `rate_limited`, `unavailable`, `timeout`,
+`invalid_response`, `too_large`.
+
+Conditions pour que `render(source)` parte : `source` vient de `self.http`, en
+200, HTML, complète, GET sans cookie ni identifiant sur toute la chaîne de
+redirections ; adresse sans fragment ni paramètre ressemblant à un secret ;
+port 80 ou 443 (sauf `private_hosts`) ; domaine de l'instance ;
+`allow_render: true`. `capability(url)` vérifie la configuration et le DNS, pas
+la disponibilité du service. Un échec attendu est retourné, jamais levé ;
+l'annulation se propage. DOM limité à 512 Kio.
+
+### Erreurs typées
+
+```python
+class ProviderError(Exception)
+class InteractionRequired(ProviderError):
+    def __init__(self, signal: InteractionSignal) -> None
+class ProviderOperationError(ProviderError):
+    def __init__(self, signal: OperationSignal) -> None
+
+class InteractionSignal(BaseModel):   # figé, champs en plus refusés
+    stage: Literal["search", "login", "details", "links", "resolve"]
+    reason: Literal["human_verification", "session_expired", "authentication_required"]
+    http_status: int | None = None
+    expires_at: float | None = None
+
+class OperationSignal(BaseModel):     # figé, champs en plus refusés
+    stage: Literal["search", "login", "details", "links", "resolve"]
+    reason: Literal["validation_failed", "forbidden", "unauthorized", "rate_limited",
+                    "invalid_json", "http_error", "render_failed", "network", "timeout"]
+    http_status: int | None = None
+    retry_after: float | None = None  # 0 à 86400
+    render_failure: RenderFailure | None = None
+
+class InteractionResume(BaseModel):
+    id: str
+    signal: InteractionSignal
+```
+
+Lever avant de créer un `Candidate`. Le statut HTTP d'origine est conservé. Un
+blocage n'est pas « aucun résultat » et ne retire ni les autres sources ni les
+autres miroirs.
+
+### Modèles
+
+`SearchQuery`, `Media`, `Release`, `SearchOutcome`, `Candidate`, `Resolution`,
+`ResolutionState` et `MediaType` sont définis dans
+[`sdk/contracts.py`](../src/ddl_bridge/sdk/contracts.py). Les champs nouveaux du
+SDK 1.1 sont facultatifs. Recherche par langue : capacité `search_titles`,
+`query.search_title` et `query.language` (voir [LANGUES.md](LANGUES.md)).
+
+### Manifeste et configuration
+
+```yaml
+# /config/providers/loadix/manifest.yaml
+sdk_version: "1.1"
+id: loadix
+name: Loadix
+version: 1.0.0              # la version du plugin
+entrypoint: provider:Loadix # le nom réel de la classe
+capabilities: [search, links]
+domains: []                 # les domaines fixes dont les pages ont besoin
+timeout_seconds: 15
+```
+
+```yaml
+# providers.yaml
+- id: loadix
+  type: loadix
+  enabled: true
+  trusted: true             # après relecture du code
+  allow_render: true        # seulement si des pages publiques l'exigent
+  domains: []               # domaines ajoutés par l'installation
+  config: {}                # selon le modèle Pydantic du plugin
+```
+
+### Réseau et diagnostic
+
+- Sans FlareSolverr, rien à faire : `render` répond `disabled`.
+- Avec : `FLARESOLVERR_ENABLED=true`,
+  `FLARESOLVERR_URL=http://flaresolverr:8191/v1`, un réseau Docker commun aux
+  deux conteneurs, aucun port à publier. Le bridge impose son filtre au
+  navigateur ; déclarez tous les domaines dont la page a besoin, les autres sont
+  refusés. Détails : [FLARESOLVERR.md](FLARESOLVERR.md).
+- Recette sans secret, sans RDT ni téléchargement :
+
+```bash
+docker compose exec ddl-bridge ddl-bridge render-check \
+  --provider loadix --url https://PAGE_PUBLIQUE --marker TEXTE
+```
+
+### Limites
+
+- Aucune vérification humaine n'est automatisée ; un défi résolu de lui-même
+  par FlareSolverr est jeté.
+- Aucune session de compte dans le navigateur : une page privée ne se rend pas.
+- La boucle locale du conteneur FlareSolverr, les adresses `169.254` écrites
+  telles quelles et l'UDP de WebRTC échappent au filtre.
+- Essayé avec FlareSolverr 3.5.2 et des pages de test, pas avec Loadix ni un
+  site réel.
