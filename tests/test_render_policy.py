@@ -3,6 +3,8 @@ widgets Turnstile à clé d'essai."""
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -11,7 +13,9 @@ from ddl_bridge.net.http import DomainLimiter, Fetched
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.providers.registry import ProviderRegistry
 from ddl_bridge.resolve.pages import only_test_turnstile
+from ddl_bridge.resolve.render_proxy import Lease, RenderProxy
 from ddl_bridge.resolve.renderer import (
+    FlareSolverr,
     Outcome,
     RenderRules,
     RenderService,
@@ -204,6 +208,99 @@ async def test_test_widget_needs_the_instance_to_allow_it(renderers, where):
     assert (await lab.render(fetched(html=source))).ok
 
 
+@pytest.mark.parametrize(
+    "host", ["challenges.cloudflare.com", "js.hcaptcha.com", "www.recaptcha.net"]
+)
+async def test_the_browser_cannot_load_a_verification_service(renderers, host):
+    """Même listé dans les domaines, hors recette : aucun défi n'est résolu."""
+    real, _ = renderers(RULES)
+    real.policy = HostPolicy(("recette.example", host))
+    assert not real._filter_allows(host)
+    assert real._filter_allows("recette.example")
+    lab, _ = renderers(RenderRules(RULES.pages, turnstile_test=True))
+    lab.policy = HostPolicy(("recette.example", host))
+    assert lab._filter_allows(host)
+
+
+class Wanderer(Browser):
+    """La page renvoie ailleurs avant de revenir : seule l'adresse finale reste."""
+
+    async def request(self, url, budget, grace=5.0, proxy="", **extra):
+        for lease in self.service.proxy._leases.values():
+            lease.offpage += 1
+        return await super().request(url, budget, grace, proxy, **extra)
+
+
+async def test_an_intermediate_navigation_outside_the_pages_voids_the_render(renderers):
+    renderer, browser = renderers(RULES, Wanderer())
+    result = await renderer.render(fetched())
+    assert result.failure is RenderFailure.DESTINATION_DENIED
+    assert not result.content and browser.calls
+
+
+async def test_the_filter_refuses_an_http_navigation_outside_the_pages(monkeypatch):
+    async def resolve(*args):
+        return ["127.0.0.1"]
+
+    monkeypatch.setattr(safety, "resolve_host", resolve)
+
+    async def origin(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(origin, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    proxy = RenderProxy("127.0.0.1")
+    rules = RenderRules((f"http://lab.example:{port}/p/",))
+    lease = Lease(
+        allows=lambda host: True,
+        private_hosts=frozenset({"lab.example"}),
+        ports=frozenset({port}),
+        peers=frozenset({"127.0.0.1"}),
+        page_ok=rules.eligible,
+    )
+    filter_port = await proxy.open(lease)
+
+    async def ask(path: str, accept: str) -> bytes:
+        reader, writer = await asyncio.open_connection("127.0.0.1", filter_port)
+        writer.write(
+            f"GET http://lab.example:{port}{path} HTTP/1.1\r\n"
+            f"Host: lab.example\r\nAccept: {accept}\r\n\r\n".encode()
+        )
+        answer = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        return answer.split(b"\r\n")[0]
+
+    try:
+        assert b"200" in await ask("/p/fiche", "text/html,application/xhtml+xml")
+        assert b"200" in await ask("/style.css", "text/css,*/*;q=0.1")
+        assert lease.offpage == 0
+        assert b"403" in await ask("/compte/supprimer", "text/html,*/*")
+        assert lease.offpage == 1
+    finally:
+        await proxy.close()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_flaresolverr_receives_no_session_and_no_cookie(monkeypatch):
+    sent: list[dict] = []
+    solver = FlareSolverr("http://solver.example:8191/v1", timeout_ms=20000)
+
+    async def command(payload, limit):
+        sent.append(payload)
+        return 200, {"status": "error", "message": "essai"}
+
+    monkeypatch.setattr(solver, "command", command)
+    try:
+        await solver.request(PAGE, 20000, proxy="http://127.0.0.1:1", wait=2)
+    finally:
+        await solver.close()
+    assert set(sent[0]) == {"cmd", "url", "maxTimeout", "disableMedia", "proxy", "waitInSeconds"}
+
+
 async def test_a_real_widget_stays_refused_in_the_lab(renderers):
     real = '<div class="cf-turnstile" data-sitekey="0x4AAAAAAAabcdef"></div>'
     rules = RenderRules(RULES.pages, turnstile_test=True)
@@ -247,6 +344,11 @@ def instance(**extra) -> dict:
         {"render_pages": ["https://autre.example/a"]},  # hors des domaines
         {"render_turnstile_test": True, "allow_render": True},
         {"render_turnstile_test": True, "render_pages": ["https://recette.example/a"]},
+        {  # hôte public : ce n'est pas une recette
+            "render_turnstile_test": True,
+            "allow_render": True,
+            "render_pages": ["https://recette.example/a"],
+        },
         {"render_wait_seconds": 11},
     ],
 )
@@ -259,7 +361,8 @@ def test_refused_policy(tmp_path, extra):
 def test_the_policy_changes_the_cache_but_not_the_releases(tmp_path):
     def loaded(**extra):
         registry = ProviderRegistry(DomainLimiter())
-        registry.load(tmp_path, [instance(**extra)])
+        # Recette : les clés d'essai ne sont permises que sur private_hosts.
+        registry.load(tmp_path, [instance(private_hosts=["recette.example"], **extra)])
         assert not registry.errors
         return registry.instances["recette"]
 

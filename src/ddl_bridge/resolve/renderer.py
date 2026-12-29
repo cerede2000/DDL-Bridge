@@ -83,6 +83,9 @@ _SECRET_PARAMETER = re.compile(
     r"aspsessionid[a-z]*)($|[_-])|^key$",
     re.IGNORECASE,
 )
+# Services de vérification humaine : le navigateur ne les charge que pour une
+# instance de recette à clés d'essai. Sans eux, aucun défi réel n'est résolu.
+CHALLENGE_HOSTS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net")
 # Le même dans un paramètre de chemin (``/page;jsessionid=…``).
 _SECRET_PATH = re.compile(r";(jsessionid|phpsessid|sid)=", re.IGNORECASE)
 
@@ -804,6 +807,8 @@ class ScopedRenderer:
             checked = self.policy.check_url(f"http://{literal}/")
         except (BlockedDestination, ValueError):
             return False
+        if not self.rules.turnstile_test and any(host_matches(checked, d) for d in CHALLENGE_HOSTS):
+            return False
         return not self.revoked and self.service.restriction_allows(checked)
 
     async def _address_refusal(self, url: str) -> Outcome | None:
@@ -865,10 +870,13 @@ class ScopedRenderer:
                 allows=self._filter_allows,
                 private_hosts=self.policy.private_hosts,
                 ports=frozenset({80, 443, target or 80}),
+                page_ok=self.rules.eligible if self.rules.pages else None,
             )
             outcome = await service.through_filter(lane, lease, url, budget, grace, wait)
             call.blocked = tuple(sorted(set(lease.denied) - _BROWSER_OWN_HOSTS))[:8]
             outcome = _through_the_filter(_host(url), lease, outcome)
+            if lease.offpage:  # la page a mené le navigateur ailleurs
+                outcome = Outcome(Verdict.NOT_ALLOWED, "navigation_hors_pages")
             judged = True
             _judge(service.breaker, ticket, outcome, loaded=_host(url) in lease.seen)
         finally:

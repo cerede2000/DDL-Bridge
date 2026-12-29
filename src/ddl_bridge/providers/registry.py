@@ -378,6 +378,10 @@ class ProviderRegistry:
                 raise RegistryError("render_pages : https obligatoire hors private_hosts")
         if conf.render_turnstile_test and not (conf.allow_render and conf.render_pages):
             raise RegistryError("render_turnstile_test demande allow_render et render_pages")
+        if conf.render_turnstile_test and not all(
+            policy.check_url(page) in private for page in conf.render_pages
+        ):
+            raise RegistryError("render_turnstile_test : recette sur private_hosts uniquement")
         rules = RenderRules(conf.render_pages, conf.render_wait_seconds, conf.render_turnstile_test)
         renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, rules)
         context = ProviderContext(

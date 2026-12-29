@@ -46,6 +46,10 @@ class Lease:
     peers: frozenset[str] = frozenset()  # adresses d'où FlareSolverr se présente
     check_page: bytes | None = None
     refused_port: tuple[str, int] | None = None  # FlareSolverr lui-même
+    # Pages désignées : en HTTP clair, une navigation hors d'elles est refusée.
+    # En HTTPS, le filtre ne voit que l'hôte.
+    page_ok: Callable[[str], bool] | None = None
+    offpage: int = 0
     seen: set[str] = field(default_factory=set)
     denied: Counter = field(default_factory=Counter)
     transferred: int = 0
@@ -188,6 +192,13 @@ class RenderProxy:
         viser un autre hôte, doit repasser le contrôle."""
         method = lines[0].split(" ", 1)[0]
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        if (
+            lease.page_ok is not None
+            and _navigation(lines)
+            and not lease.page_ok(f"http://{parts.netloc}{path}")
+        ):
+            lease.offpage += 1
+            return await _answer(writer, 403)
         length = 0
         kept = []
         for line in lines[1:]:
@@ -217,6 +228,15 @@ class RenderProxy:
         headers = [h for h in headers if not h.lower().startswith(b"connection:")]
         writer.write(b"\r\n".join([status, *headers, b"Connection: close"]) + b"\r\n\r\n")
         await _both(lease, (upstream, writer), (reader, None))
+
+
+def _navigation(lines: list[str]) -> bool:
+    """Le navigateur demande un document (page ou cadre), pas une ressource."""
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "accept":
+            return value.strip().lower().startswith("text/html")
+    return False
 
 
 async def _both(lease: Lease, *pipes) -> None:
