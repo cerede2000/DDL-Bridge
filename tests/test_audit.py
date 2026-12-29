@@ -439,10 +439,17 @@ async def test_old_player_link_follows_the_profile(bridge_factory, tmp_path, med
 def test_notices_are_shipped_in_the_image():
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    final = dockerfile.rsplit("\nFROM ", 1)[1]
-    for name in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
-        assert f"!{name}" in ignore
-        assert re.search(rf"^COPY .*{re.escape(name)}", final, re.MULTILINE), name
+    stages = {"base": ""}
+    for stage in dockerfile.split("\nFROM ")[1:]:
+        header, _, body = stage.partition("\n")
+        parent, _, name = header.split()
+        stages[name] = stages.get(parent, "") + "\n" + body
+    for target in ("manual-browser", "final"):
+        for name in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
+            assert f"!{name}" in ignore
+            assert re.search(rf"^COPY .*{re.escape(name)}", stages[target], re.MULTILINE), name
+    assert "COPY contrib/manual-browser/LICENSE-Playwright.txt" in stages["manual-browser"]
+    assert "playwright install" not in stages["final"]
 
 
 def test_project_licence_is_stated():

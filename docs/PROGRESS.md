@@ -121,3 +121,12 @@ Voir [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) : console,
 attentes avant/après grab, hooks SDK, sélection prépublication et tests
 synthétiques. Fusion avec Claude, adaptation des plugins réels et recette
 Docker à faire. Aucune publication/deploiement.
+
+### Lot isolé — navigateur embarqué
+
+- [x] Console interactive, contrôleur Chromium, sessions et fermeture isolées.
+- [x] Proxy de sortie HTTPS limité par session, DNS et adresses publiques.
+- [x] Overlay Compose optionnel, deux clés distinctes et sandbox.
+- [x] Tests synthétiques des contrôles et des routes privées.
+- [ ] Construction/recette Docker et Chromium réel (non disponibles localement).
+- [ ] Fusion Claude et adaptation/reprise métier de chaque plugin.

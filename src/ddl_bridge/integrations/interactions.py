@@ -193,6 +193,18 @@ class Interactions:
                 )
             )
 
+    def release_open(self, ident: str, generation: int, fingerprint: str) -> bool:
+        """Close a browser without signalling success; release the account reservation."""
+        with self.db.transaction():
+            self.expire()
+            return bool(
+                self.db.execute(
+                    "UPDATE interactions SET state='waiting', generation=generation+1 "
+                    "WHERE id=? AND generation=? AND fingerprint=? AND state='opened'",
+                    (ident, generation, fingerprint),
+                )
+            )
+
     def skip(self, ident: str, generation: int, fingerprint: str) -> bool:
         with self.db.transaction():
             self.expire()

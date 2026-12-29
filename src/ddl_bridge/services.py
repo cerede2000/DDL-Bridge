@@ -15,6 +15,7 @@ from ddl_bridge.db.database import Database
 from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
+from ddl_bridge.manual_browser.client import Lease, ManualBrowser
 from ddl_bridge.metadata.resolver import MetadataResolver
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -68,6 +69,13 @@ class Services:
         data = settings.data_dir
         self.db = Database(data / "ddl-bridge.sqlite")
         self.interactions = Interactions(self.db)
+        self.manual_browser = None
+        if settings.manual_browser_enabled:
+            if len(settings.manual_browser_key) < 32 or not settings.manual_browser_url:
+                raise ValueError("MANUAL_BROWSER_KEY (32 caractères) et URL requis")
+            self.manual_browser = ManualBrowser(
+                settings.manual_browser_url, settings.manual_browser_key
+            )
         self.newznab_key = ensure_secret(data, "newznab_api_key", settings.newznab_api_key)
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
         if len(self.admin_key) < 16:
@@ -201,6 +209,11 @@ class Services:
                 self.interactions.fingerprint(instance)
                 + rules
                 + str(instance.declared.get("interaction_url") or "")
+                + (
+                    json.dumps(instance.declared.get("interaction_browser_hosts"))
+                    if instance.declared.get("interaction_browser_hosts")
+                    else ""
+                )
             ).encode()
         ).hexdigest()
 
@@ -278,6 +291,32 @@ class Services:
             and instance.id in {inst.id for inst in self.engine.instances_for(profile, None)}
         )
 
+    def browser_current(self, lease: Lease) -> bool:
+        if not self.manual_browser or not self.manual_browser.current(lease):
+            return False
+        row = next((r for r in self.interactions.list() if r["id"] == lease.interaction), None)
+        return bool(
+            row
+            and row["state"] == "opened"
+            and row["generation"] == lease.generation
+            and self.interaction_current(row)
+        )
+
+    async def close_browser(self, lease: Lease) -> None:
+        if self.manual_browser:
+            await self.manual_browser.close_lease(lease)
+            self.interactions.release_open(lease.interaction, lease.generation, lease.fingerprint)
+
+    async def reap_browsers(self):
+        if self.manual_browser:
+            await asyncio.gather(
+                *(
+                    self.close_browser(lease)
+                    for lease in tuple(self.manual_browser.leases.values())
+                    if not self.browser_current(lease)
+                )
+            )
+
     async def retry_before(self, ident: str) -> None:
         """Une vérification autorisée sans création de tâche, après clic administrateur."""
         async with self.configuration.read():
@@ -340,6 +379,7 @@ class Services:
     async def _interaction_loop(self) -> None:
         while not self._stop.is_set():
             self.interactions.expire()
+            await self.reap_browsers()
             rows = self.db.fetchall(
                 "SELECT id FROM interactions WHERE kind!='delivery' AND state='resume' "
                 "ORDER BY created_at LIMIT 4"
@@ -680,6 +720,10 @@ class Services:
     async def close(self) -> None:
         self._stop.set()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self.manual_browser:
+            for lease in tuple(self.manual_browser.leases.values()):
+                await self.close_browser(lease)
+            await self.manual_browser.close()
         await self.registry.close()
         await self.resolver.close()
         await self.metadata.close()

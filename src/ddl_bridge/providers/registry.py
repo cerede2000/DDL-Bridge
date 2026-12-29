@@ -49,6 +49,16 @@ class InstanceConfig(BaseModel):
     allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
     interaction_url: str = ""
+    interaction_browser_hosts: tuple[str, ...] = ()
+
+    @field_validator("interaction_browser_hosts")
+    @classmethod
+    def _browser_hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from ddl_bridge.manual_browser.protocol import MAX_HOSTS, valid_host
+
+        if len(value) >= MAX_HOSTS or any(not valid_host(h) for h in value):
+            raise ValueError("noms DNS explicites requis")
+        return tuple(dict.fromkeys(value))
 
     @field_validator("interaction_url")
     @classmethod
@@ -248,7 +258,7 @@ class ProviderRegistry:
         context = ProviderContext(
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )
-        conf_json = conf.model_dump_json(exclude={"interaction_url"})
+        conf_json = conf.model_dump_json(exclude={"interaction_url", "interaction_browser_hosts"})
         fingerprint = hashlib.sha256(
             f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
         ).hexdigest()

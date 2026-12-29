@@ -36,3 +36,11 @@ Le lot [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) complète
 la remise unique. Rebaser après la livraison Claude, résoudre les migrations
 et les conflits de qualification, obtenir les sources exactes des plugins et
 valider en lab avant toute publication.
+
+### Navigateur embarqué
+
+Voir [MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md). Branche isolée, pas de
+publication. Valider les deux images et la recette Chromium dans le lab.
+Fusionner ensuite le dernier travail de Claude ; vérifier les signaux et
+les hooks de reprise par plugin. Ne transférer aucun état navigateur
+ou jeton de vérification au SDK.

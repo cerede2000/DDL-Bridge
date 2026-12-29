@@ -434,6 +434,136 @@ async function rdt() {
 
 // -- Validations officielles -------------------------------------------------
 
+// A pixel-only viewport with local, explicit human inputs. External page HTML
+// never runs in the administration origin, no storage or clipboard export.
+function browserPanel(row) {
+  const panel = h("section", {class: "manual-browser"});
+  const screen = h("img", {class: "manual-browser-screen", tabindex: "0", draggable: "false", alt: "Vue du navigateur isolé"});
+  const status = h("p", {class: "dim", role: "status"}, "Connexion au navigateur…");
+  const field = h("input", {type: "password", maxlength: "256", autocomplete: "off", placeholder: "Texte à saisir dans le champ sélectionné", "aria-label": "Texte à envoyer au navigateur"});
+  const key = encodeURIComponent(row.id);
+  let live = true, objectURL = "", pending = 0, queue = Promise.resolve();
+  const dispose = () => {
+    live = false;
+    if (objectURL) URL.revokeObjectURL(objectURL);
+    objectURL = "";
+    screen.removeAttribute("src");
+    field.value = "";
+  };
+  const failed = message => {
+    dispose();
+    status.textContent = message;
+  };
+  const poll = async () => {
+    if (!live || !panel.isConnected) { dispose(); return; }
+    try {
+      const result = await fetch("api/interactions/browser/frame?id=" + key, {credentials: "same-origin", cache: "no-store"});
+      if (!result.ok || !result.headers.get("content-type")?.startsWith("image/jpeg")) throw new Error("Session fermée ou indisponible.");
+      const blob = await result.blob();
+      if (!live || !panel.isConnected) { dispose(); return; }
+      if (blob.size > 1500000) throw new Error("Image trop grande.");
+      const next = URL.createObjectURL(blob);
+      const old = objectURL;
+      objectURL = next;
+      screen.src = next;
+      if (old) URL.revokeObjectURL(old);
+      status.textContent = "Navigateur actif • Cliquez dans la page, puis utilisez le clavier. Inactivité : 2 min.";
+      setTimeout(poll, 750);
+    } catch (error) { failed(error.message); }
+  };
+  const send = event => {
+    if (!live || (pending >= 32 && event.kind !== "up")) return;
+    pending += 1;
+    queue = queue.then(async () => {
+      if (!live || !panel.isConnected) return;
+      await api("interactions/browser/input?id=" + key, event);
+    }).catch(error => failed(error.message)).finally(() => { pending -= 1; });
+  };
+  const point = event => {
+    const rect = screen.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1119, Math.floor((event.clientX - rect.left) * 1120 / rect.width)));
+    const y = Math.max(0, Math.min(719, Math.floor((event.clientY - rect.top) * 720 / rect.height)));
+    return {x, y};
+  };
+  let pointer = null, lastPoint = {x: 0, y: 0}, movedAt = 0;
+  screen.addEventListener("pointerdown", event => {
+    if (!event.isTrusted || !screen.naturalWidth || event.button !== 0 || pointer !== null || pending >= 32) return;
+    event.preventDefault();
+    screen.focus();
+    pointer = event.pointerId;
+    screen.setPointerCapture(pointer);
+    lastPoint = point(event);
+    send({kind: "down", ...lastPoint});
+  });
+  screen.addEventListener("pointermove", event => {
+    if (!event.isTrusted || !screen.naturalWidth || performance.now() - movedAt < 250) return;
+    if (pointer !== null && pointer !== event.pointerId) return;
+    movedAt = performance.now();
+    lastPoint = point(event);
+    send({kind: "move", ...lastPoint});
+  });
+  const endPointer = event => {
+    if (!event.isTrusted || pointer !== event.pointerId) return;
+    if (event.type === "pointerup") lastPoint = point(event);
+    pointer = null;
+    send({kind: "up", ...lastPoint});
+  };
+  screen.addEventListener("pointerup", endPointer);
+  screen.addEventListener("pointercancel", endPointer);
+  screen.addEventListener("lostpointercapture", endPointer);
+  // Throttle wheel bursts; individual mouse actions remain explicit.
+  let wheelAt = 0;
+  screen.addEventListener("wheel", event => {
+    if (!event.isTrusted || !screen.naturalWidth) return;
+    event.preventDefault();
+    if (performance.now() - wheelAt < 100) return;
+    wheelAt = performance.now();
+    const delta = Math.round(event.deltaY * (event.deltaMode === 1 ? 16 : 1));
+    send({kind: "scroll", ...point(event), delta: Math.max(-1200, Math.min(1200, delta))});
+  }, {passive: false});
+  const special = new Set(["Backspace", "Delete", "Enter", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+  screen.addEventListener("keydown", event => {
+    if (!event.isTrusted || !live || event.isComposing || event.altKey || event.metaKey) return;
+    if (event.ctrlKey) {
+      if (event.key.toLowerCase() !== "a" && event.key !== "Backspace") return;
+      event.preventDefault();
+      send({kind: "key", key: "Control+" + (event.key === "Backspace" ? event.key : "a")});
+    } else if (special.has(event.key)) {
+      event.preventDefault();
+      send({kind: "key", key: event.shiftKey && event.key === "Tab" ? "Shift+Tab" : event.key});
+    } else if ([...event.key].length === 1) {
+      event.preventDefault();
+      send({kind: "text", text: event.key});
+    }
+  });
+  const control = (label, endpoint) => h("button", {type: "button", onclick: run(async () => {
+    await api("interactions/" + endpoint, {id: row.id, generation: row.generation});
+    dispose();
+    notice(endpoint === "resume" ? "Vérification demandée au fournisseur ; le navigateur est fermé." : "Navigateur fermé.", "good");
+    await render();
+  })}, label);
+  const typeText = event => {
+    event.preventDefault();
+    if (!event.isTrusted) return;
+    const value = field.value;
+    field.value = "";
+    if (value) send({kind: "text", text: value});
+  };
+  panel.append(
+    h("div", {class: "manual-browser-toolbar"},
+      h("button", {type: "button", onclick: event => { if (event.isTrusted) send({kind: "back"}); }}, "Retour"),
+      h("button", {type: "button", onclick: event => { if (event.isTrusted) send({kind: "reload"}); }}, "Actualiser la page"),
+      control("Fermer sans valider", "browser/close"),
+      control("Vérifier et reprendre", "resume")),
+    screen, status,
+    h("form", {class: "manual-browser-toolbar", onsubmit: typeText}, field,
+      h("button", {type: "submit"}, "Saisir")),
+    h("p", {class: "dim"}, "Cette vue est privée. La validation reste manuelle ; aucun cookie ni jeton de vérification n’est transmis au plugin.")
+  );
+  setTimeout(poll, 150);
+  return panel;
+}
+
 async function interactions() {
   const data = await api("interactions");
   const rows = data.interactions;
@@ -448,11 +578,21 @@ async function interactions() {
     })}, label);
   return [
     h("h1", null, "Validations"),
-    h("p", null, "Les validations sont réalisées sur le site officiel dans votre navigateur. La fermeture d’un onglet ne confirme rien. Le fournisseur doit confirmer l’accès dans sa propre session."),
+    h("p", null, "Les validations sont réalisées manuellement dans le navigateur isolé, ou dans un onglet externe. Le fournisseur doit confirmer l’accès dans sa propre session."),
     h("button", {type: "button", class: "ghost", onclick: run(render)}, "Actualiser"),
     ...rows.map(r => {
       const area = h("div", {class: "actions"});
-      if (r.current && ["waiting", "opened"].includes(r.state) && r.browser_configured) {
+      if (r.current && ["waiting", "opened"].includes(r.state) && r.embedded_browser && !r.browser_active) {
+        area.append(h("button", {type: "button", onclick: run(async () => {
+          const result = await api("interactions/browser/open", {id: r.id, generation: r.generation});
+          r.generation = result.generation;
+          area.replaceChildren(browserPanel(r));
+        })}, "Ouvrir le navigateur intégré"));
+      }
+      if (r.browser_active) {
+        area.append(r.browser_owned ? browserPanel(r) : h("p", {class:"dim"}, "Navigateur utilisé par une autre session d’administration."));
+      }
+      if (r.current && !r.browser_active && ["waiting", "opened"].includes(r.state) && r.browser_configured) {
         area.append(h("button", {type: "button", onclick: run(async () => {
           const result = await api("interactions/open", {id: r.id, generation: r.generation});
           const url = new URL(result.url);
@@ -466,11 +606,11 @@ async function interactions() {
             action(r, "cancel", r.kind === "delivery" ? "Annuler la remise" : "Annuler", "Annuler cette demande ?"));
         })}, "Préparer la page officielle"));
       }
-      if (r.current && ["waiting", "opened"].includes(r.state)) {
+      if (r.current && !r.browser_active && ["waiting", "opened"].includes(r.state)) {
         area.append(action(r, "resume", "Vérifier et reprendre"),
           action(r, "skip", "Passer cette source"));
       }
-      if (r.current) area.append(action(r, "cancel", r.kind === "delivery" ? "Annuler la remise" : "Annuler", "Annuler cette demande ?"));
+      if (r.current && (!r.browser_active || r.browser_owned)) area.append(action(r, "cancel", r.kind === "delivery" ? "Annuler la remise" : "Annuler", "Annuler cette demande ?"));
       return card(r.title, pairs([
         ["Fournisseur", r.provider], ["Profil", r.profile], ["Étape", r.stage], ["Contexte", r.kind === "delivery" ? "Remise RDT" : "Avant publication"],
         ["Motif", r.reason], ["HTTP", r.http_status], ["État", labels[r.state] || r.state],

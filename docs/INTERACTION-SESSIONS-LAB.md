@@ -154,3 +154,12 @@ migrée sans validation. Ne jamais réémettre aveuglément une remise incertain
   de app.js : réussis sur la révision finale.
 - Pas de suite exhaustive sur cette révision finale, ni de Docker disponible
   dans cet environnement. Les contrôles RDT sont des doubles locaux.
+
+## Mise à jour — navigateur embarqué
+
+L'overlay optionnel et son interface intégrée sont maintenant implémentés.
+Voir [MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md) pour le périmètre,
+les deux images et les contrôles. Les descriptions précédentes de
+l'ouverture externe restent valables pour le mode de compatibilité.
+Le test Chromium réel et l'intégration spécifique des plugins restent
+à confirmer.

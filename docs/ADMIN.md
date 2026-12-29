@@ -99,3 +99,12 @@ les plugins Python : préférez le dossier dédié.
   réserver l'accès à un réseau de confiance ou passer par HTTPS.
 - Si le bridge est publié sur Internet pour Stremio, **n'exposez pas `/admin`
   ni `/diagnostics`** : bloquez ces chemins au proxy.
+
+## Navigateur manuel embarqué (optionnel)
+
+L'overlay `compose.manual-browser.yaml` ajoute un Chromium isolé accessible
+depuis Validations. Les images et entrées utilisateur passent par la
+console authentifiée. La configuration par fournisseur, les limites,
+la construction et la recette sont dans
+[MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md). La reprise doit toujours
+être confirmée par le fournisseur ; aucun export de cookie ni jeton.
