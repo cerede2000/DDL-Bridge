@@ -20,7 +20,7 @@ from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.resolve.hosts import host_key
+from ddl_bridge.resolve.hosts import HosterDirectory
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
 from ddl_bridge.resolve.renderer import renderer_from
 from ddl_bridge.sdk import InteractionResume, InteractionSignal, ResolutionState, SearchQuery
@@ -32,15 +32,18 @@ from ddl_bridge.security import Signer, TokenStore, ensure_secret
 log = logging.getLogger("ddl_bridge")
 
 
-def one_package_per_hoster(result: Qualification) -> list[str]:
+def one_package_per_hoster(
+    result: Qualification, directory: HosterDirectory | None = None
+) -> list[str]:
     """RDT télécharge tous les liens de l'hébergeur retenu : un seul
     conditionnement par hébergeur, les autres hébergeurs servant de miroirs.
     """
+    directory = directory or HosterDirectory()
     links = SelectedLinks()
     used: set[str] = set()
     for package in result.packages:
         urls = [r.url for r in package.resolutions if r.url]
-        hosts = {host_key(url) for url in urls}
+        hosts = set().union(*(directory.keys(url) for url in urls))
         if hosts & used:
             continue
         used |= hosts
@@ -149,6 +152,7 @@ class Services:
 
             host = urlsplit(settings.notify_webhook_url).hostname or ""
             self._webhook = SafeHttp(HostPolicy((host,), frozenset({host})), self.limiter)
+        self._adopt_interaction_fingerprints()
         self.delivery = DeliveryService(
             self.db,
             self.rdt,
@@ -196,13 +200,33 @@ class Services:
                 self.interactions.fingerprint(instance)
                 + rules
                 + str(instance.declared.get("interaction_url") or "")
-                + (
-                    json.dumps(instance.declared.get("interaction_browser_hosts"))
-                    if instance.declared.get("interaction_browser_hosts")
-                    else ""
-                )
             ).encode()
         ).hexdigest()
+
+    def _adopt_interaction_fingerprints(self) -> None:
+        """``interaction_browser_hosts`` n'a plus d'effet et ne fait plus partie
+        de l'empreinte : les demandes en attente d'une instance qui le déclare
+        encore gardent leur validité."""
+        for instance in self.registry.instances.values():
+            hosts = instance.declared.get("interaction_browser_hosts")
+            if not hosts:
+                continue
+            for profile_id in self.profiles:
+                current = self.interaction_fingerprint(instance, profile_id)
+                profile = self.profiles[profile_id]
+                former = hashlib.sha256(
+                    (
+                        self.interactions.fingerprint(instance)
+                        + self.engine.fingerprint(profile)
+                        + str(instance.declared.get("interaction_url") or "")
+                        + json.dumps(hosts)
+                    ).encode()
+                ).hexdigest()
+                self.db.execute(
+                    "UPDATE interactions SET fingerprint = ? "
+                    "WHERE provider = ? AND profile = ? AND fingerprint = ?",
+                    (current, instance.id, profile_id, former),
+                )
 
     def record_search_interactions(
         self, profile: Profile, query: SearchQuery, result: SearchResult

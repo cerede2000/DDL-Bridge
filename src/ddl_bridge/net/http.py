@@ -163,6 +163,9 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
 
 
+MAX_IDLE_HOSTS = 512  # au-delà, les domaines au repos sont oubliés
+
+
 class DomainLimiter:
     """État partagé entre tous les clients : concurrence et pauses par domaine."""
 
@@ -172,7 +175,22 @@ class DomainLimiter:
         self._cooldown: dict[str, float] = {}
 
     def semaphore(self, host: str) -> asyncio.Semaphore:
-        return self._semaphores.setdefault(host, asyncio.Semaphore(self.concurrency))
+        """À acquérir sans rendre la main entre les deux : un sémaphore au repos
+        peut être remplacé."""
+        found = self._semaphores.get(host)
+        if found is None:
+            if len(self._semaphores) >= MAX_IDLE_HOSTS:
+                self._forget_idle()
+            found = self._semaphores[host] = asyncio.Semaphore(self.concurrency)
+        return found
+
+    def _forget_idle(self) -> None:
+        now = time.monotonic()
+        self._cooldown = {h: until for h, until in self._cooldown.items() if until > now}
+        for host, semaphore in list(self._semaphores.items()):
+            # ``_value`` au maximum : personne ne le détient, donc personne n'attend.
+            if semaphore._value == self.concurrency and not semaphore.locked():
+                del self._semaphores[host]
 
     def check(self, host: str) -> None:
         remaining = self._cooldown.get(host, 0) - time.monotonic()
@@ -243,6 +261,8 @@ class SafeHttp:
             self.policy,
             self.limiter,
             timeout=self._timeout,
+            max_redirects=self.max_redirects,
+            max_attempts=self.max_attempts,
             allow_http2=self.allow_http2,
             provider_id=self.provider_id,
             allowed_origin=origin(url),

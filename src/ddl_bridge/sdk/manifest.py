@@ -6,13 +6,26 @@ import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SDK_VERSION = "1.1"  # 1.1 : rendu, langue et titres de recherche
+# 1.1 : rendu, langue et titres de recherche. 1.2 : sorties ``stream`` et ``download``.
+SDK_VERSION = "1.2"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# Majeure et mineure obligatoires, correctif facultatif, sans zéro de tête.
+_SDK_RE = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(\.(0|[1-9]\d{0,3}))?$")
 # ``search_titles`` : la source sait chercher ``SearchQuery.search_title``.
-CAPABILITIES = frozenset({"search", "recent", "details", "links", "resolve", "search_titles"})
+# ``stream`` et ``download`` : les sorties que la source alimente ; sans aucune
+# des deux, elle alimente les deux, comme avant.
+OUTPUTS = ("stream", "download")
+CAPABILITIES = frozenset(
+    {"search", "recent", "details", "links", "resolve", "search_titles", *OUTPUTS}
+)
+
+
+def _sdk_version(value: str) -> tuple[int, int]:
+    major, minor = value.split(".")[:2]
+    return int(major), int(minor)
 
 
 class ProviderManifest(BaseModel):
@@ -28,6 +41,10 @@ class ProviderManifest(BaseModel):
     timeout_seconds: float = Field(default=10, gt=0, le=60)
     dependencies: tuple[str, ...] = ()  # modules Python requis, jamais installés
     description: str = ""
+
+    @property
+    def outputs(self) -> frozenset[str]:
+        return frozenset(self.capabilities) & frozenset(OUTPUTS) or frozenset(OUTPUTS)
 
     @field_validator("id")
     @classmethod
@@ -54,10 +71,22 @@ class ProviderManifest(BaseModel):
     @field_validator("sdk_version")
     @classmethod
     def _check_sdk(cls, value: str) -> str:
-        major = str(value).split(".")[0]
-        if major != SDK_VERSION.split(".")[0]:
+        """Même majeure, mineure déjà prise en charge : un fournisseur écrit pour
+        une mineure plus récente attend des capacités absentes d'ici."""
+        match = _SDK_RE.match(value)
+        if match is None:
+            raise ValueError("sdk_version attendue : X.Y ou X.Y.Z")
+        major, minor = _sdk_version(SDK_VERSION)
+        if int(match[1]) != major or int(match[2]) > minor:
             raise ValueError(f"SDK {value} incompatible avec {SDK_VERSION}")
-        return str(value)
+        return value
+
+    @model_validator(mode="after")
+    def _check_outputs(self) -> ProviderManifest:
+        declared = set(self.capabilities) & set(OUTPUTS)
+        if declared and _sdk_version(self.sdk_version) < (1, 2):
+            raise ValueError(f"les capacités {sorted(declared)} demandent le SDK 1.2")
+        return self
 
     @classmethod
     def load(cls, path: Path) -> ProviderManifest:
