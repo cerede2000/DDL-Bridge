@@ -11,7 +11,7 @@ context="$(mktemp -d)"
 trap 'rm -rf -- "$context"' EXIT
 # « git archive » : ni fichier non suivi, ni modification non commitée.
 git archive "$revision" | tar -x -C "$context"
-# shellcheck disable=SC2086 - les arguments facultatifs sont volontairement découpés
+# shellcheck disable=SC2086 # les arguments facultatifs sont volontairement découpés
 docker build ${DOCKER_BUILD_ARGS:-} --build-arg REVISION="$revision" -t "$tag" "$context"
 
 inspect() { docker image inspect "$tag" --format "$1"; }

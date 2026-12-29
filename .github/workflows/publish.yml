@@ -2,6 +2,8 @@
 # de version ou envoi sur une branche publish/….
 #   publish/… → :sha-xxxxxxx, puis :test une fois l'image essayée et relue
 #   v1.2.3 → :1.2.3 (jamais « latest »)     v1.2.3-rc1 → :1.2.3-rc1 et :test
+# Règles (scripts/publication.sh) : un tag de commit ou de version déjà publié
+# n'est jamais réécrit ; :test ne désigne que la tête de main.
 name: Publication de l'image
 
 on:
@@ -21,12 +23,17 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/cerede2000/ddl-bridge-fr
+  # Dernière version remise à l'utilisateur : mise à jour et retour arrière
+  # sont essayés depuis elle.
+  PREVIOUS_RELEASE: a62db2cad7f3eab84ed77e26a124426ee82f263b
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # l'essai de mise à jour construit une version antérieure
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.11.32"
@@ -37,6 +44,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src
+      - run: shellcheck -x -P scripts/stack scripts/*.sh scripts/stack/*.sh lab/*.sh
       # La couverture est exigée par la CI ; ici, seuls les essais, en parallèle.
       - run: uv run pytest -q
       - run: docker compose config -q
@@ -68,6 +76,12 @@ jobs:
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" scripts/smoke.sh
       - name: Essayer avec un vrai FlareSolverr
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/flaresolverr_test.sh
+      - name: Recette simulée complète
+        run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/recette_test.sh
+      - name: Mise à jour et retour arrière
+        run: |
+          lab/compose_test.sh
+          lab/rollback_test.sh "$PREVIOUS_RELEASE"
       # 4. Publication sous le seul tag du commit.
       - uses: docker/login-action@v4
         with:
@@ -79,9 +93,20 @@ jobs:
         env:
           TAG: ${{ steps.tags.outputs.sha }}
         run: |
-          docker push "$IMAGE:$TAG"
-          digest="$(docker image inspect "$IMAGE:$TAG" \
-            --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -m1 "^$IMAGE@" | cut -d@ -f2)"
+          # Déjà publié pour ce commit : on garde l'image existante, qui peut
+          # être un point de retour, au lieu de la réécrire.
+          digest="$(scripts/publication.sh digest "$TAG")"
+          if [ -n "$digest" ]; then
+            docker pull "$IMAGE@$digest"
+            revision="$(docker image inspect "$IMAGE@$digest" \
+              --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+            test "$revision" = "$GITHUB_SHA"
+            echo "::notice::$TAG existe déjà, image conservée"
+          else
+            docker push "$IMAGE:$TAG"
+            digest="$(docker image inspect "$IMAGE:$TAG" \
+              --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -m1 "^$IMAGE@" | cut -d@ -f2)"
+          fi
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
       # 5. Relue depuis le registre : digest, commit, démarrage et parcours.
       - name: Vérifier l'image publiée
@@ -101,16 +126,17 @@ jobs:
           DIGEST: ${{ steps.push.outputs.digest }}
           EXTRA: ${{ steps.tags.outputs.extra }}
         run: |
-          for tag in $EXTRA; do
+          planned="$(scripts/publication.sh plan "$GITHUB_SHA" "$DIGEST" $EXTRA)"
+          for tag in $planned; do
             docker buildx imagetools create --prefer-index=false -t "$IMAGE:$tag" "$IMAGE@$DIGEST"
           done
           # Lecture sans authentification : chaque tag désigne le digest essayé.
           token="$(curl -fsS 'https://ghcr.io/token?scope=repository:cerede2000/ddl-bridge-fr:pull' | jq -r .token)"
-          for tag in "sha-${GITHUB_SHA::7}" $EXTRA; do
+          for tag in "sha-${GITHUB_SHA::7}" $planned; do
             found="$(curl -fsSI -H "Authorization: Bearer $token" \
               -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
               "https://ghcr.io/v2/cerede2000/ddl-bridge-fr/manifests/$tag" |
               tr -d '\r' | sed -n 's/^docker-content-digest: //Ip')"
             test "$found" = "$DIGEST"
           done
-          echo "::notice title=Image publiée::digest=$DIGEST revision=$GITHUB_SHA tags=sha-${GITHUB_SHA::7},${EXTRA// /,} tirage_anonyme=oui h2_et_parcours=ok"
+          echo "::notice title=Image publiée::digest=$DIGEST revision=$GITHUB_SHA tags=sha-${GITHUB_SHA::7},${planned// /,} tirage_anonyme=oui h2_et_parcours=ok"

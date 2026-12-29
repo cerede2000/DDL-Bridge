@@ -27,6 +27,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src
+      - run: shellcheck -x -P scripts/stack scripts/*.sh scripts/stack/*.sh lab/*.sh
       - run: uv run pytest -q --cov=ddl_bridge --cov-fail-under=80
 
   image:
@@ -39,3 +40,6 @@ jobs:
       - run: docker compose --profile browser config -q
       - run: docker compose -f compose.yaml -f compose.profiles.yaml config -q
       - run: scripts/smoke.sh
+      # Recette simulée complète : faux sites, vrai FlareSolverr épinglé, double
+      # de RDT, sans Internet ni compte tiers.
+      - run: DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke lab/recette_test.sh

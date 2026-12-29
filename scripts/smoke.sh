@@ -35,18 +35,18 @@ get() { curl --noproxy '*' -fsS "$@"; }
 
 "${compose[@]}" exec -T ddl-bridge test -s /app/LICENSE -a -s /app/THIRD_PARTY_NOTICES.md
 "${compose[@]}" exec -T ddl-bridge /app/.venv/bin/python3 -c 'import h2, httpx, httpcore; print("h2", h2.__version__, "httpx", httpx.__version__, "httpcore", httpcore.__version__)'
-get "$base/healthz" | grep -q '"ok"'
-get "$base/readyz" | grep -q ready
+grep -q '"ok"' <<<"$(get "$base/healthz")"
+grep -q ready <<<"$(get "$base/readyz")"
 keys="$("${compose[@]}" exec -T ddl-bridge ddl-bridge keys)"
 apikey="$(sed -n 's/^Clé Newznab (Prowlarr) : //p' <<<"$keys")"
 manifest="$(sed -n 's/^Manifeste Stremio      : //p' <<<"$keys")"
 token="$(awk -F/ '{print $(NF-1)}' <<<"$manifest")"
 
-get "$base/api?t=caps&apikey=$apikey" | grep -q '<caps>'
+grep -q '<caps>' <<<"$(get "$base/api?t=caps&apikey=$apikey")"
 results="$(get "$base/api?t=movie&imdbid=1727587&apikey=$apikey")"
 grep -q 'Sintel.2010' <<<"$results"
-get "$base/$token/manifest.json" | grep -q '"stream"'
-get "$base/$token/stream/movie/tt1727587.json" | grep -q 'Sintel.2010'
+grep -q '"stream"' <<<"$(get "$base/$token/manifest.json")"
+grep -q 'Sintel.2010' <<<"$(get "$base/$token/stream/movie/tt1727587.json")"
 
 # Le NZB de liaison ne contient aucun lien de média.
 nzb_url="$(grep -o '<enclosure url="[^"]*"' <<<"$results" | head -1 | cut -d'"' -f2 |
@@ -57,13 +57,13 @@ absent -q '\.mp4' <<<"$nzb"
 
 # Console : page servie, données réservées à la clé, commit de l'image annoncé.
 adminkey="$(sed -n 's/^Clé de diagnostic      : //p' <<<"$keys")"
-get "$base/admin/" | grep -q 'login-form'
-get "$base/admin/static/app.js" | grep -q 'textContent'
+grep -q 'login-form' <<<"$(get "$base/admin/")"
+grep -q 'textContent' <<<"$(get "$base/admin/static/app.js")"
 [ "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/admin/api/dashboard")" = 401 ]
-get -H "X-Api-Key: $adminkey" "$base/admin/api/dashboard" | grep -q '"database":{"ok":true'
+grep -q '"database":{"ok":true' <<<"$(get -H "X-Api-Key: $adminkey" "$base/admin/api/dashboard")"
 label="$(docker image inspect "$DDL_BRIDGE_IMAGE" \
   --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
-get "$base/version" | grep -qF "\"revision\":\"$label\""
+grep -qF "\"revision\":\"$label\"" <<<"$(get "$base/version")"
 
 logs="$("${compose[@]}" logs ddl-bridge)"
 absent -qF "$apikey" <<<"$logs"
