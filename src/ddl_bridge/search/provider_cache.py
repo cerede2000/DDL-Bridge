@@ -18,8 +18,9 @@ from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.providers.registry import Instance
 from ddl_bridge.sdk import SearchQuery
 
-CACHE_FORMAT = 6  # à incrémenter quand l'identité ou le filtrage changent
+CACHE_FORMAT = 7  # à incrémenter quand l'identité ou le filtrage changent
 STATES = ("positive", "empty", "partial", "error")
+MAX_VARIANTS = 4  # titre préféré, original, anglais et un alias
 
 
 def query_kind(query: SearchQuery) -> str:
@@ -45,6 +46,12 @@ def canonical_query(query: SearchQuery) -> dict:
         "season": query.season,
         "episode": query.episode,
         "text": normalize_title(query.text),
+        # fr-FR ne reprend jamais la réponse de en-US ni de fr-CA : la langue et
+        # l'ordre des titres cherchés en font partie.
+        "language": query.language,
+        "order": [normalize_title(t) for t in query.titles_by_preference()[:MAX_VARIANTS]]
+        if query.language
+        else [],
     }
 
 

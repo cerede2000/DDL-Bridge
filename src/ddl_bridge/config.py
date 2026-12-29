@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
+
 SECRET_NAMES = (
     "NEWZNAB_API_KEY",
     "ADMIN_API_KEY",
@@ -102,6 +104,11 @@ class Settings(BaseModel):
     manual_browser_key: str = ""
     manual_egress_key: str = ""  # signe les accès du navigateur au proxy de sortie
 
+    # Langue des titres cherchés ; surchargeable par fournisseur ou par groupe.
+    ddl_search_language: str = DEFAULT_SEARCH_LANGUAGE
+    # Langue demandée à TMDB ; vide : la langue de recherche globale.
+    tmdb_language: str = ""
+
     flaresolverr_enabled: bool = False
     flaresolverr_url: str = "http://flaresolverr:8191/v1"
     flaresolverr_timeout_ms: int = 20000
@@ -110,6 +117,16 @@ class Settings(BaseModel):
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
+
+    @field_validator("ddl_search_language")
+    @classmethod
+    def _search_language(cls, value: str) -> str:
+        return normalize_language(value) if value.strip() else DEFAULT_SEARCH_LANGUAGE
+
+    @field_validator("tmdb_language")
+    @classmethod
+    def _tmdb_language(cls, value: str) -> str:
+        return normalize_language(value) if value.strip() else ""
 
     _csv_fields = field_validator(
         "rdt_supported_hosters", "rdt_categories", "flaresolverr_allowed_hosts", mode="before"

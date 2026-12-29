@@ -8,12 +8,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ddl_bridge.parsing.text import clean_url
+from ddl_bridge.parsing.text import clean_url, normalize_title
 
 
 class MediaType(StrEnum):
     MOVIE = "movie"
     SERIES = "series"
+
+
+def _title_key(value: str) -> str:
+    return normalize_title(value) or value.casefold()
 
 
 class Media(BaseModel):
@@ -27,6 +31,37 @@ class Media(BaseModel):
     title: str | None = None  # titre original ou canonique
     titles: tuple[str, ...] = ()
     year: int | None = None
+    # SDK 1.1 : ce qu'on sait de chaque titre ; vide quand la source de
+    # métadonnées ne le dit pas.
+    original_title: str | None = None
+    original_language: str | None = None  # « en », « fr »
+    english_title: str | None = None
+    localized: dict[str, str] = Field(default_factory=dict)  # « fr-FR » → titre
+    provenance: str = ""  # « tmdb », « cinemeta », vide : la requête seule
+
+    def localized_title(self, language: str | None) -> str | None:
+        """Le titre de cette langue et région, sans repli."""
+        return self.localized.get(language) if language else None
+
+    def titles_by_preference(self, language: str | None = None) -> tuple[str, ...]:
+        """Ordre de recherche : langue demandée, original, anglais, titre
+        canonique, même langue d'une autre région, puis les autres alias.
+        Sans répétition à la casse et à la ponctuation près.
+        """
+        prefix = f"{language.split('-')[0]}-" if language else None
+        ordered = (
+            self.localized_title(language),
+            self.original_title,
+            self.english_title,
+            self.title,
+            *(t for tag, t in sorted(self.localized.items()) if prefix and tag.startswith(prefix)),
+            *self.titles,
+        )
+        kept: dict[str, str] = {}
+        for value in ordered:
+            if value:
+                kept.setdefault(_title_key(value), value)
+        return tuple(kept.values())
 
     def all_titles(self) -> tuple[str, ...]:
         seen: list[str] = []
@@ -44,6 +79,16 @@ class SearchQuery(BaseModel):
     text: str | None = None
     season: int | None = None  # 0 = épisodes spéciaux
     episode: int | None = None
+    # SDK 1.1. ``language`` : la langue de recherche effective du fournisseur.
+    # ``search_title`` : le titre à chercher maintenant, fourni aux sources qui
+    # déclarent la capacité ``search_titles`` (le bridge gère les replis).
+    language: str | None = None
+    search_title: str | None = None
+
+    def titles_by_preference(self) -> tuple[str, ...]:
+        if self.media is None:
+            return (self.text,) if self.text else ()
+        return self.media.titles_by_preference(self.language)
 
 
 class Release(BaseModel):

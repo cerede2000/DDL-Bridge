@@ -101,7 +101,7 @@ class Services:
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
-        self.registry = ProviderRegistry(self.limiter, self.renderer)
+        self.registry = ProviderRegistry(self.limiter, self.renderer, settings.ddl_search_language)
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
@@ -139,6 +139,7 @@ class Services:
             tmdb_api_key=settings.tmdb_api_key,
             cinemeta_url=settings.cinemeta_url if settings.cinemeta_enabled else "",
             ttl=settings.cache_ttl_metadata,
+            language=settings.tmdb_language or settings.ddl_search_language,
         )
         self.mediaflow = None
         if settings.mediaflow_url and settings.mediaflow_api_password:
@@ -617,7 +618,9 @@ class Services:
         async with self._reload_lock:
             if observed == self._config_snapshot:
                 return False
-            staged = ProviderRegistry(self.limiter, self.renderer)
+            staged = ProviderRegistry(
+                self.limiter, self.renderer, self.settings.ddl_search_language
+            )
             retired: list[Instance] = []
             try:
                 if any(
@@ -647,6 +650,8 @@ class Services:
                             new
                             and new.fingerprint == old.fingerprint
                             and new.declared == old.declared
+                            and new.search_language == old.search_language
+                            and new.language_origin == old.language_origin
                         ):
                             await staged.close_instance(new)
                             staged.instances.pop(name)

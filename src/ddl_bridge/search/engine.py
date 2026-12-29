@@ -33,7 +33,12 @@ from ddl_bridge.sdk import (
 from ddl_bridge.search.health import CircuitBreaker, Ticket, classify, failed_only, feed
 from ddl_bridge.search.matching import reject_reason
 from ddl_bridge.search.metrics import Metrics
-from ddl_bridge.search.provider_cache import CACHE_FORMAT, ProviderCache, provider_key
+from ddl_bridge.search.provider_cache import (
+    CACHE_FORMAT,
+    MAX_VARIANTS,
+    ProviderCache,
+    provider_key,
+)
 from ddl_bridge.search.ranking import default_order, preference
 
 log = logging.getLogger("ddl_bridge.search")
@@ -82,6 +87,8 @@ class ProviderReport:
     error_kind: str = ""  # timeout, network, server, auth, forbidden, rate_limited…
     retry_after: float | None = None
     interaction: dict | None = None
+    language: str = ""  # langue de recherche effective de la source
+    queries: list[str] = field(default_factory=list)  # titres demandés, dans l'ordre
 
     @property
     def status(self) -> str:
@@ -100,6 +107,7 @@ class ProviderReport:
         return {**asdict(self), "status": self.status}
 
 
+_NO_RETRY = frozenset({401, 403, 429})
 _REPORT_FIELDS = frozenset(f.name for f in fields(ProviderReport))
 
 
@@ -242,6 +250,22 @@ def _account_rendering(
     refused = statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
     report.ok, report.error_kind = False, "renderer"
     report.error = "rendu_refuse" if refused else "rendu_indisponible"
+
+
+def localized_queries(instance: Instance, query: SearchQuery) -> list[SearchQuery]:
+    """La question telle que cette source la reçoit, suivie de ses replis quand
+    elle sait chercher un titre demandé.
+    """
+    media = query.media
+    if media is not None:
+        preferred = media.localized_title(instance.search_language)
+        if preferred and preferred not in media.all_titles():
+            media = media.model_copy(update={"titles": (*media.titles, preferred)})
+    asked = query.model_copy(update={"media": media, "language": instance.search_language})
+    if not instance.search_titles:
+        return [asked]
+    titles = asked.titles_by_preference()[:MAX_VARIANTS]
+    return [asked.model_copy(update={"search_title": t}) for t in titles] or [asked]
 
 
 def _detached(items: list[Stored]) -> list[Stored]:
@@ -427,12 +451,13 @@ class SearchEngine:
         ticket: Ticket,
         *,
         publish: bool = True,
+        variants: list[SearchQuery] | None = None,
     ) -> tuple[list[Release], ProviderReport]:
         """Un appel à la source, borné, et son bilan. Le coupe-circuit apprend
         le résultat ; il doit avoir été consulté par l'appelant.
         """
         started = time.monotonic()
-        report = ProviderReport(instance.id, ok=True)
+        report = ProviderReport(instance.id, ok=True, language=instance.search_language)
         releases: list[Release] = []
         failure: BaseException | None = None
         judged = False
@@ -440,7 +465,12 @@ class SearchEngine:
         try:
             with observe() as exchanges, rendering(started + limit) as renders:
                 try:
-                    raw = await asyncio.wait_for(call(instance), limit)
+                    pending = (
+                        self._with_fallbacks(instance, variants, exchanges, renders, report)
+                        if variants
+                        else call(instance)
+                    )
+                    raw = await asyncio.wait_for(pending, limit)
                     if isinstance(raw, SearchOutcome):
                         if raw.status == "verification_required":
                             report.ok, report.error = False, "verification_required"
@@ -493,6 +523,35 @@ class SearchEngine:
             if not judged:  # requête abandonnée : aucun verdict sur la source
                 self.breaker.release(circuit, ticket)
         return releases, report
+
+    async def _with_fallbacks(
+        self,
+        instance: Instance,
+        variants: list[SearchQuery],
+        exchanges: list,
+        renders: RenderTrace,
+        report: ProviderReport,
+    ) -> list[Release] | SearchOutcome:
+        """Le titre préféré, puis ses replis, un à la fois : seulement tant que
+        rien ne répond à la question et que la source n'a opposé ni refus ni
+        panne. Un 403 ou un 429 ne déclenche jamais un autre essai.
+        """
+        for position, variant in enumerate(variants):
+            report.queries.append(variant.search_title or "")
+            raw = await instance.provider.search(variant)
+            if isinstance(raw, SearchOutcome):
+                if raw.status != "complete":
+                    return raw
+                found = raw.releases
+            else:
+                found = raw
+            if any(reject_reason(release, variant) is None for release in found):
+                return raw
+            refused = any(e.status in _NO_RETRY or e.status >= 500 for e in exchanges)
+            if refused or renders.statuses():
+                # Refus sur un repli : les essais précédents ne concluent pas seuls.
+                return SearchOutcome(status="partial", releases=found) if position else raw
+        return raw
 
     def _judge(
         self,
@@ -577,6 +636,8 @@ class SearchEngine:
         cache persistant ; les sorties Newznab et Stremio n'en voient rien.
         """
         secrets = self._check_credentials(instance)
+        variants = localized_queries(instance, query)
+        query = variants[0]
         key = provider_key(instance, query, secrets)
         # Une recherche opérationnelle ne doit jamais reprendre le résultat, non
         # indexé, d'un diagnostic en cours : les deux ne s'attendent pas.
@@ -632,7 +693,10 @@ class SearchEngine:
                 instance.id,
                 ticket,
                 publish=publish,
+                variants=variants if resume is None and len(variants) > 1 else None,
             )
+            if not report.queries and query.search_title:
+                report.queries = [query.search_title]
             # Réinitialisé pendant l'appel : cet échec ne vaut plus rien.
             stale = not report.ok and self.breaker.outdated(instance.id, ticket)
             try:
@@ -770,7 +834,9 @@ class SearchEngine:
 
     def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
-        sources = sorted(i.fingerprint for i in self.instances_for(profile, None))
+        sources = sorted(
+            f"{i.fingerprint}:{i.search_language}" for i in self.instances_for(profile, None)
+        )
         rules = [
             p.model_dump(mode="json")
             for p in (profile, *dict(sorted(profile.variants.items())).values())

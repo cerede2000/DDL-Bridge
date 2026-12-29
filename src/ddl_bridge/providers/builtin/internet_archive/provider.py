@@ -125,7 +125,8 @@ class InternetArchiveProvider(Provider):
     async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome:
         if query.media_type == MediaType.SERIES:
             return []  # pas de numérotation d'épisodes fiable
-        titles = list(query.media.all_titles()) if query.media else []
+        # Titre de la langue demandée en tête : la requête n'en garde que trois.
+        titles = list(query.titles_by_preference()) if query.media else []
         if query.text:
             titles.append(query.text)
         cleaned = [normalize_title(t) for t in titles]

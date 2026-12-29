@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.resolve.renderer import RenderService, ScopedRenderer
@@ -51,6 +52,13 @@ class InstanceConfig(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     interaction_url: str = ""
     interaction_browser_hosts: tuple[str, ...] = ()
+    # Langue des titres cherchés chez ce fournisseur ; absente : groupe puis globale.
+    search_language: str | None = None
+
+    @field_validator("search_language")
+    @classmethod
+    def _search_language(cls, value: str | None) -> str | None:
+        return normalize_language(value) if value and value.strip() else None
 
     @field_validator("interaction_browser_hosts")
     @classmethod
@@ -82,6 +90,62 @@ class InstanceConfig(BaseModel):
         return value
 
 
+class GroupConfig(BaseModel):
+    """Des fournisseurs qui partagent une langue de recherche."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    providers: tuple[str, ...]
+    search_language: str | None = None
+
+    @field_validator("search_language")
+    @classmethod
+    def _search_language(cls, value: str | None) -> str | None:
+        return normalize_language(value) if value and value.strip() else None
+
+
+def _group_languages(raw: object, known: set[str]) -> tuple[dict[str, list], dict[str, str]]:
+    """(fournisseur → [(groupe, langue)], erreurs par groupe)."""
+    languages: dict[str, list[tuple[str, str]]] = {}
+    errors: dict[str, str] = {}
+    if raw is None:
+        return languages, errors
+    if not isinstance(raw, dict):
+        raise ValueError("groups doit associer un nom à un groupe")
+    for name, entry in raw.items():
+        label = f"groupe {name}" if re.fullmatch(r"[a-z0-9_-]{1,41}", str(name)) else "groupe ?"
+        try:
+            group = GroupConfig.model_validate(entry)
+        except ValidationError as exc:
+            fields = "; ".join(
+                f"{'.'.join(map(str, e['loc']))} ({e['type']})" for e in exc.errors()
+            )
+            errors[label] = f"ValidationError: {fields}"
+            continue
+        if unknown := [p for p in group.providers if p not in known]:
+            errors[label] = f"fournisseur(s) inconnu(s) : {', '.join(unknown)[:200]}"
+        if group.search_language:
+            for provider in group.providers:
+                languages.setdefault(provider, []).append((str(name), group.search_language))
+    return languages, errors
+
+
+def _effective_language(
+    conf: InstanceConfig, groups: list[tuple[str, str]], default: str
+) -> tuple[str, str]:
+    """(langue, origine) : fournisseur, puis groupe, puis réglage global."""
+    if conf.search_language:
+        return conf.search_language, "fournisseur"
+    if not groups:
+        return default, "global"
+    if len({language for _, language in groups}) > 1:
+        listed = ", ".join(f"{name} ({language})" for name, language in groups)
+        raise ValueError(
+            f"search_language ambiguë : groupes {listed} ; la définir sur le fournisseur"
+        )
+    return groups[0][1], f"groupe {groups[0][0]}"
+
+
 @dataclass
 class Instance:
     id: str
@@ -101,6 +165,9 @@ class Instance:
     stats: dict[str, Any] = field(default_factory=dict)
     module_name: str | None = None
     renderer: ScopedRenderer | None = None
+    search_language: str = DEFAULT_SEARCH_LANGUAGE
+    language_origin: str = "global"
+    search_titles: bool = False  # sait chercher le titre demandé, avec replis
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -155,9 +222,15 @@ def _secrets_digest(conf: InstanceConfig) -> str:
 
 
 class ProviderRegistry:
-    def __init__(self, limiter: DomainLimiter, renderer: RenderService | None = None) -> None:
+    def __init__(
+        self,
+        limiter: DomainLimiter,
+        renderer: RenderService | None = None,
+        search_language: str = DEFAULT_SEARCH_LANGUAGE,
+    ) -> None:
         self.limiter = limiter
         self.renderer = renderer or RenderService()
+        self.search_language = search_language
         self.instances: dict[str, Instance] = {}
         self.errors: dict[str, str] = {}
 
@@ -177,11 +250,19 @@ class ProviderRegistry:
             data = yaml.safe_load(content)
             if data is None and not strict:
                 data = {"providers": []}
-            if not isinstance(data, dict) or set(data) != {"providers"}:
+            if not isinstance(data, dict) or not {"providers"} <= set(data) <= {
+                "providers",
+                "groups",
+            }:
                 raise ValueError("document providers invalide")
             if not isinstance(data["providers"], list):
                 raise ValueError("providers doit être une liste")
             entries += data["providers"]
+        known = {str(raw.get("id")) for raw in entries if isinstance(raw, dict)}
+        groups, group_errors = _group_languages(
+            data.get("groups") if content is not None and data else None, known
+        )
+        self.errors.update(group_errors)
         seen: set[str] = set()
         for raw in entries:
             if not isinstance(raw, dict):
@@ -200,7 +281,10 @@ class ProviderRegistry:
                 seen.add(conf.id)
                 if not conf.enabled:
                     continue
-                self.instances[conf.id] = self._build(conf, config_dir)
+                language = _effective_language(conf, groups.get(conf.id, []), self.search_language)
+                instance = self._build(conf, config_dir)
+                instance.search_language, instance.language_origin = language
+                self.instances[conf.id] = instance
             except ValidationError as exc:
                 # Champ et type seulement : la valeur peut être un secret.
                 fields = "; ".join(
@@ -266,7 +350,10 @@ class ProviderRegistry:
             logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
             renderer,
         )
-        conf_json = conf.model_dump_json(exclude={"interaction_url", "interaction_browser_hosts"})
+        # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
+        conf_json = conf.model_dump_json(
+            exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
+        )
         fingerprint = hashlib.sha256(
             f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
         ).hexdigest()
@@ -285,6 +372,8 @@ class ProviderRegistry:
             secrets=lambda: _secrets_digest(conf),
             declared=conf.model_dump(mode="json"),
             renderer=renderer,
+            search_titles="search_titles" in manifest.capabilities
+            or bool(getattr(config, "search_titles", False)),
         )
 
     async def start(self) -> None:
