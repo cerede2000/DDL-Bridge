@@ -135,7 +135,21 @@ Avec le vrai widget, `challenges.cloudflare.com` doit figurer dans les `domains`
 de l'instance, sinon le filtre bloque son script.
 
 Essai de bout en bout, sur cinq faux sites : `lab/recette_test.sh`
-([VALIDATION.md](VALIDATION.md)).
+([VALIDATION.md](VALIDATION.md)). Pour le rejouer avec un FlareSolverr déjà en
+service, sans le modifier : un projet Compose jetable démarre un bridge, les
+faux sites et un faux RDT, et seul ce bridge lui parle, à travers son filtre.
+Depuis une copie du dépôt :
+
+```bash
+RECETTE_FLARESOLVERR_NETWORK=NOM_DU_RESEAU \
+RECETTE_FLARESOLVERR_CONTAINER=ddlflaresolverr \
+DDL_BRIDGE_IMAGE=ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX \
+lab/recette_test.sh
+```
+
+Le résultat attendu finit par `recette : OK`. Avec `RECETTE_TURNSTILE=reel` en
+plus, le vrai script de Cloudflare est chargé avec la clé d'essai (le réseau
+doit joindre Internet). Cette variante n'a pas été essayée à travers le filtre.
 
 ## Ce qui n'est jamais fait
 

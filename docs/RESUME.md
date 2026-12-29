@@ -23,7 +23,9 @@ avant `publish/…`.
 avec le même arbre que la candidate `eae918b`. Publication de test réussie
 (`sha-eae918b`, digest `sha256:7b696b4330d3ef5485ce04cc5f9a4df8d2230894204d6ec61e2c18600ef65796`).
 La version stable et le déploiement serveur restent hors périmètre.
-Non démontré pour la 0.6.0 : l'appel depuis le plugin `recherche_ddl` (hors\npérimètre sur demande), une page HTTPS publique, le vrai RDT et un débrideur.\nEnsuite : la recette de l'utilisateur ([RECETTE-0.5.0.md](RECETTE-0.5.0.md)), puis
+Non démontré pour la 0.6.0 : l'appel depuis le plugin `recherche_ddl` (hors
+périmètre sur demande), une page HTTPS publique, le vrai RDT et un débrideur.
+Ensuite : la recette de l'utilisateur ([RECETTE-0.5.0.md](RECETTE-0.5.0.md)), puis
 l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
 Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
 Plugins non modifiés, rien n'est déployé par la session.

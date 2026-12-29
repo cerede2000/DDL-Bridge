@@ -169,23 +169,6 @@ les réseaux `manual-control`, `manual-egress`, `manual-outbound` (et
 docker compose config -q && docker compose up -d --no-deps ddl-bridge
 ```
 
-## 10. Plus tard : essai isolé de la 0.6.0 avec votre FlareSolverr
-
-Aucun service existant n'est modifié : un projet Compose jetable démarre un
-bridge, cinq faux sites et un faux RDT, et seul ce bridge parle à votre
-FlareSolverr, à travers son propre filtre. Depuis une copie du dépôt :
-
-```bash
-RECETTE_FLARESOLVERR_NETWORK=NOM_DU_RESEAU \
-RECETTE_FLARESOLVERR_CONTAINER=ddlflaresolverr \
-DDL_BRIDGE_IMAGE=ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX \
-lab/recette_test.sh
-```
-
-Le résultat attendu finit par `recette : OK`. Avec `RECETTE_TURNSTILE=reel` en
-plus, le vrai script de Cloudflare est chargé avec la clé d'essai (le réseau
-doit joindre Internet). Cette variante n'a pas été essayée à travers le filtre.
-
 ## Retour arrière
 
 ```bash
