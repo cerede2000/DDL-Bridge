@@ -51,7 +51,7 @@ def integrations(services: Services) -> dict:
             "url": safe_url(settings.rdt_base_url) if settings.rdt_base_url else "",
         },
         "mediaflow": services.mediaflow is not None,
-        "flaresolverr": services.renderer is not None,
+        "flaresolverr": services.renderer.enabled,
         "tmdb": bool(settings.tmdb_api_key),
         "cinemeta": settings.cinemeta_enabled,
         "webhook": bool(settings.notify_webhook_url),

@@ -18,10 +18,13 @@ from ddl_bridge.net.http import observe
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
+from ddl_bridge.resolve.renderer import RenderTrace, rendering
 from ddl_bridge.sdk import (
     InteractionRequired,
     InteractionResume,
+    InteractionSignal,
     Release,
+    RenderStatus,
     SearchOutcome,
     SearchQuery,
     release_identity,
@@ -199,6 +202,46 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int, int]
         else:
             kept[identity] = release
     return list(kept.values()), ambiguous, duplicates
+
+
+# Ce que la source a opposé à un rendu, du plus significatif au moins.
+_SOURCE_REFUSALS = (
+    (RenderStatus.INTERACTION_REQUIRED, "verification_required", "verification_required"),
+    (RenderStatus.AUTH_REQUIRED, "reponse_en_erreur", "auth"),
+    (RenderStatus.FORBIDDEN, "reponse_en_erreur", "forbidden"),
+    (RenderStatus.RATE_LIMITED, "reponse_en_erreur", "rate_limited"),
+)
+
+
+def _account_rendering(
+    report: ProviderReport, renders: RenderTrace, failed: bool, found: bool
+) -> None:
+    """Un rendu qui n'a pas abouti n'est jamais une absence de résultat, et une
+    panne du service de rendu n'est pas celle de la source.
+    """
+    statuses = renders.statuses()
+    if renders.interrupted:
+        statuses.add(RenderStatus.TIMEOUT)
+    if not statuses or report.error == "verification_required":
+        return
+    human = RenderStatus.INTERACTION_REQUIRED in statuses
+    signal = InteractionSignal(stage="search", reason="human_verification").model_dump()
+    if found and not failed:
+        if statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}:
+            return  # la source s'est débrouillée autrement
+        report.ok, report.error, report.error_kind = False, "resultat_partiel", "partial"
+        if human:
+            report.interaction = signal
+        return
+    for status, error, kind in _SOURCE_REFUSALS:
+        if status in statuses:
+            report.ok, report.error, report.error_kind = False, error, kind
+            if status is RenderStatus.INTERACTION_REQUIRED:
+                report.interaction = signal
+            return
+    refused = statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
+    report.ok, report.error_kind = False, "renderer"
+    report.error = "rendu_refuse" if refused else "rendu_indisponible"
 
 
 def _detached(items: list[Stored]) -> list[Stored]:
@@ -393,10 +436,11 @@ class SearchEngine:
         releases: list[Release] = []
         failure: BaseException | None = None
         judged = False
+        limit = min(instance.timeout, self.budget)
         try:
-            with observe() as exchanges:
+            with observe() as exchanges, rendering(started + limit) as renders:
                 try:
-                    raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
+                    raw = await asyncio.wait_for(call(instance), limit)
                     if isinstance(raw, SearchOutcome):
                         if raw.status == "verification_required":
                             report.ok, report.error = False, "verification_required"
@@ -435,7 +479,8 @@ class SearchEngine:
                 # La source a rendu une liste vide sans qu'aucun échange aboutisse.
                 report.ok, report.error, report.error_kind = False, "reponse_en_erreur", kind
                 report.retry_after = exchanges[-1].retry_after
-            if report.error == "delai_depasse":
+            _account_rendering(report, renders, failure is not None, bool(releases))
+            if isinstance(failure, TimeoutError):
                 log.warning(
                     "fournisseur %s : délai de recherche dépassé (%dms)",
                     instance.id,
@@ -469,6 +514,10 @@ class SearchEngine:
                 self.breaker.success(circuit, ticket)
             else:
                 self.breaker.release(circuit, ticket)
+        elif kind == "renderer":
+            # Le service de rendu, pas la source : ni panne ni succès pour elle.
+            outcome = kind
+            self.breaker.release(circuit, ticket)
         elif kind == "timeout" and answered:
             # Elle répondait : c'est notre budget (file d'attente comprise) qui
             # a manqué, pas la source.
@@ -490,6 +539,7 @@ class SearchEngine:
             # Nouveaux identifiants : l'ancienne suspension ne vaut plus.
             self._secrets[instance.id] = secrets
             self.breaker.reset(instance.id, keep_rate_limit=True)
+            instance.http.clear_cookies()  # la session de l'ancien compte non plus
         return secrets
 
     def _cached(self, key: str, *, publish: bool) -> ProviderResult | None:

@@ -31,13 +31,14 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
-from ddl_bridge.resolve.renderer import BrowserRenderer
+from ddl_bridge.resolve.renderer import rendering
 from ddl_bridge.sdk import (
     Candidate,
     InteractionRequired,
     InteractionResume,
     InteractionSignal,
     Release,
+    RenderStatus,
     Resolution,
     contradiction,
     substituted,
@@ -57,7 +58,19 @@ RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution 
 SUBSTITUTED = "fichier_substitue"
 CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
 # Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
-TRANSIENT = frozenset({"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504"})
+RENDER_DOWN = "rendu_indisponible"
+TRANSIENT = frozenset(
+    {"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504", RENDER_DOWN}
+)
+RENDER_REFUSALS = {
+    RenderStatus.INTERACTION_REQUIRED: (State.INTERACTION_REQUIRED, "verification_humaine"),
+    RenderStatus.AUTH_REQUIRED: (State.AUTH_REQUIRED, "http_401"),
+    RenderStatus.FORBIDDEN: (State.AUTH_REQUIRED, "acces_refuse"),
+    RenderStatus.RATE_LIMITED: (State.RATE_LIMITED, "limite_de_debit"),
+}
+RENDER_OUTAGES = frozenset(
+    {RenderStatus.UNAVAILABLE, RenderStatus.TIMEOUT, RenderStatus.INVALID_RESPONSE}
+)
 CANCEL_GRACE = 0.25  # attente maximale d'un appel interrompu qui tarde à rendre la main
 AWAIT_SECONDS = 60.0  # après une demande d'action humaine
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
@@ -232,7 +245,6 @@ class Resolver:
         registry: ProviderRegistry,
         limiter: DomainLimiter,
         hosters: tuple[str, ...],
-        renderer: BrowserRenderer | None = None,
         *,
         ttl: int = 900,
         settings_key: str = "",
@@ -242,7 +254,6 @@ class Resolver:
         self.registry = registry
         self.limiter = limiter
         self.hosters = hosters
-        self.renderer = renderer
         self.ttl = ttl
         self.settings_key = settings_key  # réglages globaux qui changent un verdict
         self.titles = titles  # titres connus d'une œuvre, demandés au besoin
@@ -390,7 +401,8 @@ class Resolver:
         clock = queued_time.get() or QueueClock()
         token = queued_time.set(clock)
         try:
-            task = asyncio.ensure_future(call)
+            with rendering(time.monotonic() + timeout):
+                task = asyncio.ensure_future(call)
         finally:
             queued_time.reset(token)
         before = clock.seconds()
@@ -777,18 +789,23 @@ class Resolver:
             if (
                 not rendered
                 and (verdict.needs_javascript or candidate.needs_render)
-                and instance.allow_render
-                and self.renderer is not None
-                and self.renderer.allows(url)
+                and instance.renderer is not None
+                and instance.renderer.allows(url)
             ):
                 rendered = True
-                result = await self.renderer.render(url, instance.policy.private_hosts)
-                if result is not None:
+                result = await instance.renderer.render(url, probe=page)
+                if result.ok:
                     after = analyze_page(result.html, result.url, self.hosters)
                     if after.follow:
                         url, headers = after.follow, {}
                         continue
                     return Resolution(state=after.state or State.EXTERNAL, detail=after.detail)
+                if result.status in RENDER_REFUSALS:
+                    state, detail = RENDER_REFUSALS[result.status]
+                    return Resolution(state=state, detail=detail)
+                if result.status in RENDER_OUTAGES:
+                    # La page reste ce qu'elle était ; à revoir sous peu.
+                    return Resolution(state=State.EXTERNAL, url=url, detail=RENDER_DOWN)
             return Resolution(state=verdict.state or State.EXTERNAL, url=url, detail=verdict.detail)
         return Resolution(state=State.ERROR, detail="trop_de_redirections")
 

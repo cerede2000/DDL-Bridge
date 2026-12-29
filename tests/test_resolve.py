@@ -172,8 +172,7 @@ async def test_renderer_follows_the_rendered_link(resolving, solver):
 @pytest.mark.parametrize(
     ("settings", "extra"),
     [
-        ({"hosts": ""}, {"allow_render": True}),  # liste vide : aucun domaine
-        ({"hosts": "autre.example"}, {"allow_render": True}),
+        ({"hosts": "autre.example"}, {"allow_render": True}),  # restriction globale
         ({"hosts": "127.0.0.1"}, {"allow_render": False}),  # non activé par fournisseur
     ],
 )
@@ -183,6 +182,16 @@ async def test_renderer_needs_global_and_provider_permission(resolving, solver, 
     )
     assert result.state == State.EXTERNAL
     assert Solver.requests == []
+
+
+async def test_renderer_domains_come_from_the_provider(resolving, solver):
+    # Contrat changé en 0.4 : une liste globale vide ne bloque plus tout, les
+    # domaines viennent du fournisseur qui a ``allow_render``.
+    result = await resolving(
+        "/js-page", settings=renderer_settings(solver, hosts=""), extra={"allow_render": True}
+    )
+    assert result.state == State.PLAYABLE_HTTP
+    assert len(Solver.requests) == 1
 
 
 async def test_renderer_never_sees_captcha_or_403(resolving, solver):

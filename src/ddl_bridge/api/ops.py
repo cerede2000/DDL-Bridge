@@ -85,7 +85,7 @@ async def _report(services: Services) -> dict:
         "last_qualification": services.last_qualification,
         "link_delivery": services.rdt is not None,
         "grab_supported": services.settings.grab_supported,
-        "renderer": services.renderer is not None,
+        "renderer": services.renderer.enabled,
         "deliveries": [
             {
                 "release": d.release_id[:8],

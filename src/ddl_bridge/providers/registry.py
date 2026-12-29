@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
+from ddl_bridge.resolve.renderer import RenderService, ScopedRenderer
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
 
 log = logging.getLogger("ddl_bridge.providers")
@@ -99,6 +100,7 @@ class Instance:
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
     module_name: str | None = None
+    renderer: ScopedRenderer | None = None
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -153,8 +155,9 @@ def _secrets_digest(conf: InstanceConfig) -> str:
 
 
 class ProviderRegistry:
-    def __init__(self, limiter: DomainLimiter) -> None:
+    def __init__(self, limiter: DomainLimiter, renderer: RenderService | None = None) -> None:
         self.limiter = limiter
+        self.renderer = renderer or RenderService()
         self.instances: dict[str, Instance] = {}
         self.errors: dict[str, str] = {}
 
@@ -255,8 +258,13 @@ class ProviderRegistry:
             allow_http2=conf.allow_http2,
             provider_id=conf.id,
         )
+        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, http)
         context = ProviderContext(
-            conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
+            conf.id,
+            config,
+            http,
+            logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
+            renderer,
         )
         conf_json = conf.model_dump_json(exclude={"interaction_url", "interaction_browser_hosts"})
         fingerprint = hashlib.sha256(
@@ -276,6 +284,7 @@ class ProviderRegistry:
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
             secrets=lambda: _secrets_digest(conf),
             declared=conf.model_dump(mode="json"),
+            renderer=renderer,
         )
 
     async def start(self) -> None:
@@ -294,6 +303,8 @@ class ProviderRegistry:
 
     @staticmethod
     async def close_instance(instance: Instance) -> None:
+        if instance.renderer is not None:
+            instance.renderer.revoke()
         try:
             await asyncio.wait_for(instance.provider.close(), instance.timeout)
         except Exception as exc:

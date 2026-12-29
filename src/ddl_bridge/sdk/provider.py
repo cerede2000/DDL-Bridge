@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
@@ -22,6 +22,7 @@ from ddl_bridge.sdk.contracts import (
     SearchOutcome,
     SearchQuery,
 )
+from ddl_bridge.sdk.render import NoRenderer, Renderer
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
@@ -51,6 +52,7 @@ class ProviderContext:
     config: Any
     http: SafeHttp  # limité aux domaines autorisés, session isolée
     logger: logging.Logger
+    renderer: Renderer = field(default_factory=NoRenderer)  # SDK 1.1
 
 
 class NoConfig(BaseModel):
@@ -66,6 +68,7 @@ class Provider(ABC):
         self.config = context.config
         self.http = context.http
         self.log = context.logger
+        self.renderer = context.renderer
 
     async def initialize(self) -> None:
         """Appelé une fois au démarrage."""

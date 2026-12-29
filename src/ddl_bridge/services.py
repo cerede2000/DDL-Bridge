@@ -23,7 +23,7 @@ from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import host_key
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
-from ddl_bridge.resolve.renderer import FlareSolverrRenderer
+from ddl_bridge.resolve.renderer import renderer_from
 from ddl_bridge.sdk import InteractionResume, InteractionSignal, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import SearchEngine, SearchResult, Stored, group_releases
 from ddl_bridge.search.health import CircuitBreaker
@@ -100,7 +100,8 @@ class Services:
         }
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
-        self.registry = ProviderRegistry(self.limiter)
+        self.renderer = renderer_from(settings, self.limiter)
+        self.registry = ProviderRegistry(self.limiter, self.renderer)
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
@@ -122,20 +123,11 @@ class Services:
         )
         with self.db.transaction():
             self._record_sources(self.registry.instances)
-        self.renderer = None
-        if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
-            self.renderer = FlareSolverrRenderer(
-                settings.flaresolverr_url,
-                allowed_hosts=settings.flaresolverr_allowed_hosts,
-                timeout_ms=settings.flaresolverr_timeout_ms,
-                concurrency=settings.flaresolverr_max_concurrency,
-            )
         self.resolver = Resolver(
             self.db,
             self.registry,
             self.limiter,
             settings.rdt_supported_hosters,
-            self.renderer,
             ttl=settings.cache_ttl_resolution,
             settings_key=_resolution_settings(settings),
             titles=self.known_titles,
@@ -625,7 +617,7 @@ class Services:
         async with self._reload_lock:
             if observed == self._config_snapshot:
                 return False
-            staged = ProviderRegistry(self.limiter)
+            staged = ProviderRegistry(self.limiter, self.renderer)
             retired: list[Instance] = []
             try:
                 if any(
@@ -680,6 +672,10 @@ class Services:
                         self._record_sources(providers)
                     self.profiles = profiles
                     self.registry.instances = providers
+                    # Les autorisations de rendu retirées cessent tout de suite.
+                    for old in retired:
+                        if old.renderer is not None:
+                            old.renderer.revoke()
                     if observed[1] != self._config_snapshot[1]:
                         self.registry.errors = {}
                     self._config_snapshot = observed
@@ -690,6 +686,7 @@ class Services:
                         self.engine.breaker.reset(name, keep_rate_limit=True)
                         if name not in providers:
                             self.engine.metrics.forget(name)
+                            self.renderer.forget(name)
                     if changed:
                         await self.resolver.reset_provider_state(changed)
                     self.config_reload = {

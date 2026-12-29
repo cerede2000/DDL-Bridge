@@ -8,10 +8,11 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SDK_VERSION = "1.0"
+SDK_VERSION = "1.1"  # 1.1 : rendu, langue et titres de recherche
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
-CAPABILITIES = frozenset({"search", "recent", "details", "links", "resolve"})
+# ``search_titles`` : la source sait chercher ``SearchQuery.search_title``.
+CAPABILITIES = frozenset({"search", "recent", "details", "links", "resolve", "search_titles"})
 
 
 class ProviderManifest(BaseModel):
