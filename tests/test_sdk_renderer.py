@@ -381,3 +381,29 @@ async def test_secret_epoch_invalidates_candidate_cache(configured):
     epoch = "second-digest"
     second = await b.services.resolver.candidates(item)
     assert second[0].url.endswith("second-digest")
+
+
+async def test_typed_failure_redacts_fixture_secrets(configured, caplog):
+    b = await configured()
+    i = b.services.registry.get("first")
+    mod = __import__(type(i.provider).__module__, fromlist=["api_json"])
+    secret = "SYNTHETIC-PRIVATE-DO-NOT-LOG"
+    payload = json.loads(TURNSTILE)
+    payload["echo"] = secret
+    response = Fetched(
+        422,
+        page().url,
+        httpx.Headers({"Set-Cookie": f"session={secret}"}),
+        json.dumps(payload).encode(),
+    )
+
+    async def blocked(*args):
+        return mod.api_json(response, "login")
+
+    i.provider.search = blocked
+    result = await b.services.engine.provider_results(i, SearchQuery(text="Film"), refresh=True)
+    assert result.report.interaction["http_status"] == 422
+    assert secret not in json.dumps(result.report.public())
+    assert secret not in caplog.text
+    diagnostic = await b.client.get("/diagnostics.json", headers={"X-Api-Key": "admin-key"})
+    assert diagnostic.status_code == 200 and secret not in diagnostic.text
