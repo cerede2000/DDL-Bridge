@@ -100,7 +100,8 @@ Validation locale :
 - [x] Intégration des trois lots livrés, deux relectures Opus, défauts corrigés
       (`test_integration_review.py`).
 - [x] Bac à sable de Chromium et isolation réseau (`lab/manual_browser_test.sh`).
-- [ ] Image du navigateur publiée après essai en CI.
+- [x] Images publiées après essai en CI : `sha-c3677b4` et
+      `sha-c3677b4-browser` (page réelle à travers le proxy).
 - [ ] Recette par l'utilisateur (compose : `examples/compose.ddlbridge.yaml`).
 
 ## Stabilisation 0.2.3 (2026-12-29)
@@ -112,7 +113,7 @@ Validation locale :
 - [x] Seconde revue Opus : six défauts corrigés.
 - [x] Suite complète trois fois avec couverture (801 réussis), image, mesures
       ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
-- [ ] Publication de l'image et PR 2.
+- [x] Publication de l'image (`sha-1302806`) et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
 ## Branche isolée feature/interaction-delivery — 2026-12-29

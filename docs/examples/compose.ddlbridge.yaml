@@ -10,7 +10,7 @@
 # deux clés différentes, chacune produite par « openssl rand -hex 32 ».
 services:
   ddl-bridge:
-    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-c3677b4
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
@@ -33,7 +33,7 @@ services:
     networks: [default, manual-control]
 
   manual-browser:
-    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX-browser
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-c3677b4-browser
     init: true
     restart: unless-stopped
     user: "10001:10001"
@@ -59,7 +59,7 @@ services:
       retries: 3
 
   manual-egress:
-    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-c3677b4
     entrypoint: [python, -m, ddl_bridge.manual_browser.egress]
     command: []
     restart: unless-stopped
