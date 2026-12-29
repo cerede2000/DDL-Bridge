@@ -14,10 +14,11 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
@@ -41,6 +42,19 @@ REPLAY_HOLD = 120.0
 CANCEL_HOLD = 3600.0
 # Refus qu'aucune attente ne lèvera : il faut un nouveau grab.
 PERMANENT_REFUSALS = frozenset({"profil_supprime", "fichier_substitue", "release_inconnue"})
+# ``TorrentStatus`` : RDT le sérialise en nombre, certaines versions par son nom.
+DEBRID_STATUS_NAMES = frozenset(
+    {
+        "Queued",
+        "Processing",
+        "WaitingForFileSelection",
+        "Downloading",
+        "Finished",
+        "Uploading",
+        "Error",
+    }
+)
+_GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 class _StaleDelivery(Exception):
@@ -72,49 +86,90 @@ class DdlItem:
         return self.downloads > 0
 
     @classmethod
-    def parse(cls, data: dict) -> DdlItem:
-        downloads = data.get("downloads")
-        status = data.get("statusText")
-        count = data.get("downloadsCount")
+    def parse(cls, data: object) -> DdlItem:
+        """Lecture stricte de ``TorrentDto``. Une réponse qui n'identifie pas la
+        tâche est refusée ; un champ absent ou d'un autre type rend la réponse
+        incomplète, et rien n'est envoyé. Les champs inconnus sont ignorés.
+        """
+        if not isinstance(data, dict):
+            raise RdtError("réponse de tâche invalide")
+        kind = data.get("type")
+        if not (kind == "Ddl" or (_is_count(kind) and kind == DDL_TYPE)):
+            raise RdtError("la tâche trouvée n'est pas un téléchargement direct")
+        torrent_id, post_url = data.get("torrentId"), data.get("postUrl")
+        if not isinstance(torrent_id, str) or not _GUID.fullmatch(torrent_id):
+            raise RdtError("réponse de tâche sans identifiant valide")
+        if post_url is not None and not isinstance(post_url, str):
+            raise RdtError("réponse de tâche sans URL d'origine valide")
+        downloads, status = data.get("downloads"), data.get("statusText")
+        count, category = data.get("downloadsCount"), data.get("category")
+        error, completed = data.get("error"), data.get("completed")
+        from_file, debrid = data.get("isFile"), data.get("rdStatus")
+        parts = downloads if isinstance(downloads, list) else []
+        complete = (
+            isinstance(downloads, list)
+            and all(_is_download(part, torrent_id) for part in downloads)
+            and isinstance(status, str)
+            and _is_count(count)
+            and all(name in data for name in ("category", "completed", "error"))
+            and (category is None or isinstance(category, str))
+            and (error is None or isinstance(error, str))
+            and (completed is None or (isinstance(completed, str) and bool(completed)))
+            and isinstance(from_file, bool)
+            and (
+                debrid is None
+                or _is_count(debrid)
+                or (isinstance(debrid, str) and debrid in DEBRID_STATUS_NAMES)
+            )
+        )
 
         def total(field: str) -> int:
-            parts = downloads if isinstance(downloads, list) else []
             values = [p.get(field) for p in parts if isinstance(p, dict)]
-            return sum(v for v in values if isinstance(v, int) and v > 0)
+            return sum(_count_or_zero(v) for v in values)
 
         return cls(
-            torrent_id=str(data.get("torrentId") or ""),
-            post_url=str(data.get("postUrl") or ""),
-            category=str(data.get("category") or ""),
+            torrent_id=torrent_id,
+            post_url=post_url or "",
+            category=category if isinstance(category, str) else "",
             status=status if isinstance(status, str) else "",
-            error=str(data.get("error") or "").strip(),
-            completed=bool(data.get("completed")),
-            downloads=len(downloads) if isinstance(downloads, list) else 0,
-            counted=count if isinstance(count, int) else 0,
-            from_file=data.get("isFile") is not False,
-            debrid_error=data.get("rdStatus") in (DEBRID_ERROR, "Error"),
-            complete_answer=(
-                isinstance(downloads, list)
-                and isinstance(status, str)
-                and isinstance(count, int)
-                and "completed" in data
-                and "error" in data
-            ),
+            error=error.strip() if isinstance(error, str) else "",
+            completed=completed is not None,
+            downloads=len(parts),
+            counted=_count_or_zero(count),
+            from_file=from_file is not False,
+            debrid_error=debrid in (DEBRID_ERROR, "Error"),
+            complete_answer=complete,
             bytes_done=total("bytesDone"),
             bytes_total=total("bytesTotal"),
         )
+
+
+def _is_count(value: object) -> bool:
+    """Entier positif ou nul ; ``true`` n'en est pas un."""
+    return type(value) is int and value >= 0
+
+
+def _count_or_zero(value: object) -> int:
+    return value if isinstance(value, int) and _is_count(value) else 0
+
+
+def _is_download(part: object, torrent_id: str) -> bool:
+    if not isinstance(part, dict):
+        return False
+    owner = part.get("torrentId")
+    return owner is None or (isinstance(owner, str) and owner.lower() == torrent_id.lower())
 
 
 def assess(item: DdlItem, categories: tuple[str, ...]) -> tuple[str, str]:
     """(décision, motif). « feed » : envoyer ; « done » : déjà alimentée ;
     « wait » : relire plus tard ; « fail » : abandonner jusqu'à un nouveau grab.
     """
+    if not item.complete_answer or item.counted != item.downloads:
+        return "wait", "reponse_rdt_incomplete"
     if categories and item.category.lower() not in categories:
         return "fail", "categorie_inattendue"
     if item.from_file:
         return "fail", "tache_hors_postUrl"
-    if not item.complete_answer or item.counted != item.downloads:
-        return "wait", "reponse_rdt_incomplete"
     if item.fed:
         return "done", "tache_en_erreur" if item.error else ""
     if item.error:
@@ -143,8 +198,13 @@ class RdtClient:
             timeout=timeout,
             max_attempts=1,
         )
+        self._session = 0  # numéro de la session ouverte par le bridge
+        self._renewal: asyncio.Task | None = None
 
     async def close(self) -> None:
+        if self._renewal is not None:
+            self._renewal.cancel()
+            await asyncio.gather(self._renewal, return_exceptions=True)
         await self.http.close()
 
     async def login(self) -> None:
@@ -156,13 +216,29 @@ class RdtClient:
         if response.status != 200:
             raise RdtError(f"connexion refusée (HTTP {response.status})")
 
+    async def _renew(self, seen: int) -> None:
+        """Une seule reconnexion pour tous les appels refusés avec la même
+        session ; son échec vaut pour tous ceux qui l'attendaient."""
+        if seen != self._session:
+            return  # un autre appel l'a déjà renouvelée
+        task = self._renewal
+        if task is None or task.done():
+            task = self._renewal = asyncio.create_task(self._reconnect())
+            task.add_done_callback(_retrieve)
+        await asyncio.shield(task)
+
+    async def _reconnect(self) -> None:
+        await self.login()
+        self._session += 1
+
     async def _call(self, method: str, path: str, **kwargs):
+        seen = self._session
         response = await self.http.request(
             method, f"{self.base}{path}", follow_redirects=False, **kwargs
         )
         # rdt-client 2.0.147 répond 403 (et non 401) sans session.
         if response.status in (401, 403) and self.username and method == "GET":
-            await self.login()  # une seule reconnexion
+            await self._renew(seen)
             response = await self.http.request(
                 method, f"{self.base}{path}", follow_redirects=False, **kwargs
             )
@@ -176,19 +252,27 @@ class RdtClient:
             return None
         if response.status != 200:
             raise RdtError(f"lecture de la tâche : HTTP {response.status}")
-        data = response.json()
-        if not isinstance(data, dict) or data.get("type") not in (DDL_TYPE, "Ddl"):
-            raise RdtError("la tâche trouvée n'est pas un téléchargement direct")
-        return DdlItem.parse(data)
+        return DdlItem.parse(response.json())
 
     async def add_links(self, torrent_id: str, links: list[str]) -> tuple[int, str]:
-        """(statut HTTP, message d'erreur court). ``links`` est une chaîne."""
+        """(statut HTTP, message d'erreur court). ``links`` est une chaîne. Un
+        200 qui ne désigne pas la tâche visée ne confirme rien : statut 0.
+        """
         response = await self._call(
             "POST",
             "/Api/Torrents/DdlLinks",
             json_body={"torrentId": torrent_id, "links": "\n".join(links)},
         )
-        return response.status, response.text()[:200] if response.status != 200 else ""
+        if response.status != 200:
+            return response.status, response.text()[:200]
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        confirmed = body.get("torrentId") if isinstance(body, dict) else None
+        if not isinstance(confirmed, str) or confirmed.lower() != torrent_id.lower():
+            return 0, "reponse_non_confirmee"
+        return 200, ""
 
 
 @dataclass
@@ -250,8 +334,24 @@ class DeliveryService:
         self.refusal = refusal
         self.uncertain_hold = uncertain_hold
         self.config_lease = config_lease
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}  # postUrl → (verrou, usagers)
         self.reconcile()
+
+    @asynccontextmanager
+    async def _serialized(self, post_url: str) -> AsyncIterator[None]:
+        """Un traitement à la fois par tâche ; le verrou disparaît avec son
+        dernier usager."""
+        lock, users = self._locks.get(post_url) or (asyncio.Lock(), 0)
+        self._locks[post_url] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            users = self._locks[post_url][1] - 1
+            if users:
+                self._locks[post_url] = (lock, users)
+            else:
+                del self._locks[post_url]
 
     # -- enregistrement --------------------------------------------------
 
@@ -412,8 +512,8 @@ class DeliveryService:
         return len(rows)
 
     async def process(self, post_url: str) -> str:
-        lock = self._locks.setdefault(post_url, asyncio.Lock())
-        async with lock, self.config_lease() if self.config_lease else nullcontext():
+        lease = self.config_lease() if self.config_lease else nullcontext()
+        async with self._serialized(post_url), lease:
             delivery = self.get(post_url)
             if delivery is None or delivery.state not in OPEN_STATES or self.client is None:
                 return delivery.state if delivery else "inconnu"
@@ -616,6 +716,12 @@ class DeliveryService:
                 await asyncio.wait_for(stop.wait(), min(self.poll, 2.0))
             except TimeoutError:
                 pass
+
+
+def _retrieve(task: asyncio.Task) -> None:
+    """Un échec dont plus personne n'attend le résultat n'est pas une alerte."""
+    if not task.cancelled():
+        task.exception()
 
 
 def _canonical_base(base: str) -> str:

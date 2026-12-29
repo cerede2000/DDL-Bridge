@@ -48,6 +48,8 @@ class FakeRdt:
         self.password = "secret-rdt"
         self.drop_after_post = False  # envoi enregistré mais réponse perdue
         self.post_status: int | None = None
+        self.post_body: bytes | None = None  # réponse 200 d'un intermédiaire
+        self.ignore_post = False  # la demande n'atteint pas RDT
         self.expire_sessions = False
         self.denied = 403  # rdt-client 2.0.147 réel ; d'autres versions : 401
 
@@ -83,7 +85,7 @@ class FakeRdt:
     def dto(self, item: dict) -> dict:
         data = {
             "statusText": self.status_text(item),
-            "downloadsCount": len(item["downloads"]),
+            "downloadsCount": len(item["downloads"] or []),
             "isFile": False,
             "rdStatus": 0,
             **item,
@@ -145,6 +147,8 @@ class FakeRdt:
                 item = next(i for i in fake.items.values() if i["torrentId"] == body["torrentId"])
                 if fake.post_status:
                     return self.reply(fake.post_status, b'"refus simule"')
+                if fake.ignore_post:
+                    return self.reply(200, fake.post_body or b"")
                 if item["downloads"]:
                     return self.reply(400, b'"Links were already added to this item"')
                 item["downloads"] = [{"path": x} for x in body["links"].split("\n")]
