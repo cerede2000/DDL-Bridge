@@ -41,6 +41,12 @@ de `private_hosts` et de l'adresse configurée d'une intégration.
 | renseignée | l'intersection ; elle n'ajoute jamais un domaine |
 
 - Un fournisseur ne peut pas demander le domaine d'un autre.
+- Une page intermédiaire située sur un **autre** domaine (un protecteur de
+  liens, par exemple) n'est pas rendue tant que ce domaine n'est pas dans les
+  `domains` de l'instance. La console compte le refus. La 0.3.0 la rendait quand
+  `FLARESOLVERR_ALLOWED_HOSTS` la nommait.
+- Ajouter ou retirer `allow_render` ne renouvelle pas les releases ; changer
+  `domains`, si.
 - Désactiver un fournisseur, retirer `allow_render` ou changer ses domaines
   retire l'autorisation au rechargement, y compris pour un appel en attente.
 - Aucune adresse interne non déclarée, avant le rendu comme après les

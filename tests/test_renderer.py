@@ -747,3 +747,12 @@ def test_added_parameters_are_not_forwarded():
 
     assert _adds_parameters("https://a.example/s?q=x", "https://a.example/s?q=x&sid=123")
     assert not _adds_parameters("https://a.example/s?q=x", "https://a.example/fr/s?q=x")
+
+
+async def test_a_render_that_is_not_allowed_is_shown(flare):
+    service = RenderService(FlareSolverr(flare))
+    scoped = service.scoped("source", HostPolicy(("example.org",)), True, None)
+    scoped.note_refusal("https://protecteur.example/page")
+    scoped.note_refusal("https://example.org/page")  # permis : rien à signaler
+    assert sum(service.provider_status(scoped)["refusals"].values()) == 1
+    await service.close()

@@ -168,6 +168,8 @@ class Instance:
     search_language: str = DEFAULT_SEARCH_LANGUAGE
     language_origin: str = "global"
     search_titles: bool = False  # sait chercher le titre demandé, avec replis
+    source_fingerprint: str = ""  # ce que les images précédentes comparent
+    source_variants: frozenset[str] = frozenset()  # la même source, rendu ou non
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -350,13 +352,27 @@ class ProviderRegistry:
             logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
             renderer,
         )
+
         # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
-        conf_json = conf.model_dump_json(
-            exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
+        def digest(declared: InstanceConfig) -> str:
+            conf_json = declared.model_dump_json(
+                exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
+            )
+            material = f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}"
+            return hashlib.sha256(material.encode()).hexdigest()
+
+        # ``fingerprint`` sépare les caches. Les références, elles, ne sont
+        # retirées que si la source change : ni le rendu JavaScript ni les
+        # replis de titres ne changent ce qu'elle publie.
+        fingerprint = digest(conf)
+        stable = conf
+        if "search_titles" in conf.config:
+            kept = {k: v for k, v in conf.config.items() if k != "search_titles"}
+            stable = conf.model_copy(update={"config": kept})
+        source_fingerprint = digest(stable)
+        source_variants = frozenset(
+            digest(stable.model_copy(update={"allow_render": flag})) for flag in (False, True)
         )
-        fingerprint = hashlib.sha256(
-            f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
-        ).hexdigest()
         return Instance(
             conf.id,
             conf.type,
@@ -374,6 +390,8 @@ class ProviderRegistry:
             renderer=renderer,
             search_titles="search_titles" in manifest.capabilities
             or bool(getattr(config, "search_titles", False)),
+            source_fingerprint=source_fingerprint,
+            source_variants=source_variants,
         )
 
     async def start(self) -> None:

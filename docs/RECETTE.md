@@ -169,7 +169,8 @@ bash outils/rollback.sh sauvegarde-AAAAMMJJ-HHMMSS
 ```
 
 La base, les secrets, les plugins et les remises créées depuis sont conservés.
-Une version antérieure refuse `search_language`, `groups` et `search_titles` :
-si le script le signale, retirer ces lignes de `providers.yaml` (ou remettre
+Avant de toucher à quoi que ce soit, le script relit chaque fournisseur avec
+l'ancienne image. Elle refuse `search_language`, `groups`, `search_titles` et un
+plugin SDK 1.1 : s'il le signale, retirer ces lignes de `providers.yaml` (ou remettre
 l'ancien plugin) puis le relancer. Si l'étape 9 a été faite, relancer ensuite
 `docker compose up -d manual-egress manual-browser`.

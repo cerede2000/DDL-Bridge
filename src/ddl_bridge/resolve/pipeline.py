@@ -824,12 +824,10 @@ class Resolver:
                     headers = {}
                 url = verdict.follow
                 continue
-            if (
-                not rendered
-                and (verdict.needs_javascript or candidate.needs_render)
-                and instance.renderer is not None
-                and instance.renderer.allows(url)
-            ):
+            wants_render = not rendered and (verdict.needs_javascript or candidate.needs_render)
+            if wants_render and instance.renderer is not None and not instance.renderer.allows(url):
+                instance.renderer.note_refusal(url)
+            elif wants_render and instance.renderer is not None:
                 rendered = True
                 result = await instance.renderer.render(url, probe=page)
                 if result.ok:

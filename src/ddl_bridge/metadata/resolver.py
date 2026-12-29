@@ -176,10 +176,9 @@ class MetadataResolver:
             for a in alternatives.get("titles" if movie else "results", [])
             if a.get("iso_3166_1") in ("FR", "US", "GB", "CA", "BE")
         ]
-        regional = [localized.get(t) for t in ("fr-CA", "en-US", "en-GB", self.language)]
-        titles = tuple(
-            dict.fromkeys(t for t in (english, original, french, *regional, *others) if t)
-        )[:12]
+        # La liste que reçoit tout plugin reste celle des versions précédentes ;
+        # les autres langues sont dans ``localized``.
+        titles = tuple(dict.fromkeys(t for t in (english, original, french, *others) if t))[:8]
         date = details.get("release_date" if movie else "first_air_date") or ""
         return media.model_copy(
             update={

@@ -129,5 +129,9 @@ titre préféré (nouvelle version du plugin requise) :
    identifiant, qu'un 403 lève au lieu de rendre une liste vide, et que l'ancien
    comportement reste quand `search_title` est `None`.
 
+Comme toute mise à jour d'un plugin, cela renouvelle les releases de ce
+fournisseur (nouveaux GUID) : à faire sans téléchargement en attente. Activer
+`search_titles` sur `remote_http` ne les renouvelle pas.
+
 Une image antérieure à la 0.4.0 refuse un manifeste qui déclare `search_titles` :
 remettre l'ancien plugin en même temps que l'ancienne image.

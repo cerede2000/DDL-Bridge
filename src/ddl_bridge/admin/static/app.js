@@ -266,7 +266,8 @@ function searchReport(report) {
   }
   out.push(h("h2", null, "Critères appliqués"));
   out.push(card(null, pairs([["Profil", report.criteria.profile], ["Filtres et préférences", report.criteria.declared],
-    ["Ordre de classement", report.criteria.ranking.length ? report.criteria.ranking : "ordre par défaut (résolution, source, taille)"],
+    ["Ordre de classement", report.criteria.ranking.length ? report.criteria.ranking
+      : report.criteria.declared.default_ranking === "neutral" ? "aucun : ordre d'arrivée des sources" : "ordre par défaut (résolution, source, taille)"],
     ["Question posée", report.query]])));
   const extra = report.groups_over_limit ? ` — ${report.groups_over_limit} au-delà des limites du profil` : "";
   out.push(h("h2", null, `Résultats retenus : ${report.groups_total}${extra}`));

@@ -16,6 +16,14 @@
 - `FLARESOLVERR_ALLOWED_HOSTS` n'est plus nécessaire : vide, chaque fournisseur
   garde ses domaines. Renseignée, elle restreint. Auparavant, vide interdisait
   tout rendu.
+- Un rendu est limité aux domaines du fournisseur : une page intermédiaire sur
+  un autre domaine demande de l'ajouter à `domains`, même si
+  `FLARESOLVERR_ALLOWED_HOSTS` la nommait.
+- Ajouter ou retirer `allow_render` ne retire plus les releases du fournisseur.
+- `scripts/smoke.sh` : les contrôles de fuite de clés et d'erreurs ne pouvaient
+  pas échouer ; ils le peuvent.
+- `rollback.sh` relit chaque fournisseur, réglages et manifeste compris, avec
+  l'image d'avant.
 - Une page dont le rendu échoue donne `rendu_indisponible`, jamais « aucun
   résultat », sans pénaliser la source.
 - Le cache des métadonnées et des recherches est séparé par langue ; il se

@@ -186,7 +186,9 @@ class Services:
         if not (release.imdb_id or release.tmdb_id):
             return ()
         media = await self.metadata.resolve(release.type, release.imdb_id, release.tmdb_id)
-        return media.all_titles()
+        languages = {i.search_language for i in self.registry.instances.values()}
+        localized = [media.localized_title(tag) for tag in sorted(languages)]
+        return tuple(dict.fromkeys([*media.all_titles(), *(t for t in localized if t)]))
 
     @property
     def arr_profile(self) -> Profile:
@@ -548,14 +550,16 @@ class Services:
         """Retirer les références des sources dont le contexte a changé,
         y compris après un arrêt. Ne jamais effacer les tâches RDT ni les secrets.
         """
-        current = {name: instance.fingerprint for name, instance in providers.items()}
+        current = {name: instance.source_fingerprint for name, instance in providers.items()}
         row = self.db.fetchone("SELECT value FROM kv WHERE key = 'config:sources'")
         if row:
             previous = json.loads(row["value"])
             changed = {
                 name
                 for name in set(previous) | set(current)
-                if previous.get(name) != current.get(name)
+                if name not in previous
+                or name not in providers
+                or previous[name] not in providers[name].source_variants
             }
         else:
             # Première mise à jour : l'ancienne base ne possède pas de preuve

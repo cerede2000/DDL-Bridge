@@ -413,6 +413,13 @@ class ScopedRenderer:
             return False
         return self.service.restriction_allows(host)
 
+    def note_refusal(self, url: str) -> None:
+        """Un rendu qui aurait été utile et n'est pas permis : la console le montre."""
+        if self.available() and (refused := self._refusal(url)):
+            usage = self.service.usage.setdefault(self.provider, _Usage())
+            usage.refusals[refused.detail] += 1
+            log.info("rendu pour %s : refusé (%s)", self.provider, refused.detail)
+
     async def render(self, url: str, *, probe: Fetched | None = None) -> RenderResult:
         usage = self.service.usage.setdefault(self.provider, _Usage())
         usage.requests += 1

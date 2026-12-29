@@ -17,10 +17,12 @@ from conftest import catalog_provider, make_settings, start_server
 from ddl_bridge.config import load_settings
 from ddl_bridge.config_reload import snapshot
 from ddl_bridge.language import normalize_language
-from ddl_bridge.net.http import SafeHttp
+from ddl_bridge.net.http import DomainLimiter, Exchange, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile
+from ddl_bridge.providers.registry import ProviderRegistry
 from ddl_bridge.sdk import Media, MediaType, SearchQuery, release_identity
+from ddl_bridge.search.engine import _refused
 from ddl_bridge.services import Services
 
 
@@ -624,3 +626,67 @@ async def test_remote_service_receives_new_fields_only_on_request(
         [body] = Remote.bodies
         assert set(body) == {"media", "media_type", "text", "season", "episode"}
         assert set(body["media"]) == {"type", "imdb_id", "tmdb_id", "title", "titles", "year"}
+
+
+@pytest.mark.parametrize(
+    ("statuses", "refused"),
+    [
+        ([], False),
+        ([200, 200], False),
+        ([502, 200], False),  # reprise réussie
+        ([200, 503], True),
+        ([403, 200], True),  # refus avalé par la source
+        ([429], True),
+    ],
+)
+def test_what_stops_the_title_fallbacks(statuses, refused):
+    assert _refused([Exchange(status) for status in statuses]) is refused
+
+
+async def test_older_plugins_keep_the_previous_title_list(bridge_factory, tmp_path, tmdb):
+    bridge = await bridge_factory(
+        [titles_provider(tmp_path, "The Hangover", aware=False)], tmdb_api_key="k"
+    )
+    services = local(bridge.services, tmdb)
+    query = await movie(services)
+    await services.engine.search(Profile(), query)
+    [sent] = services.registry.get("source").provider.queries
+    # Ni fr-CA ni en-GB en plus : ils restent dans ``localized``.
+    assert "Lendemain de veille" not in sent.media.titles
+    assert {"The Hangover", "Very Bad Trip"} <= set(sent.media.titles)
+    assert sent.media.localized["fr-CA"] == "Lendemain de veille"
+
+
+def source(registry_entry: dict, tmp_path):
+    registry = ProviderRegistry(DomainLimiter(1))
+    registry.load(tmp_path, [registry_entry])
+    assert not registry.errors
+    return registry.get(registry_entry["id"])
+
+
+async def test_turning_rendering_on_keeps_the_releases(bridge_factory, tmp_path):
+    entry = titles_provider(tmp_path, "Film")
+    bridge = await bridge_factory([entry])
+    services = bridge.services
+    config_dir = services.settings.config_dir
+    plain = source(entry, config_dir)
+    rendered = source({**entry, "allow_render": True}, config_dir)
+    other = source({**entry, "private_hosts": ["127.0.0.2"]}, config_dir)
+    assert plain.fingerprint != rendered.fingerprint  # les caches, eux, sont séparés
+    services._record_sources({"source": plain})
+    assert not services._record_sources({"source": rendered})
+    assert not services._record_sources({"source": plain})
+    assert services._record_sources({"source": other}) == {"source"}
+
+
+def test_title_fallbacks_of_a_remote_source_keep_its_releases(tmp_path):
+    entry = {
+        "id": "far",
+        "type": "remote_http",
+        "enabled": True,
+        "config": {"url": "http://remote.example:8000"},
+    }
+    plain = source(entry, tmp_path)
+    opted = source({**entry, "config": {**entry["config"], "search_titles": True}}, tmp_path)
+    assert plain.source_fingerprint == plain.fingerprint == opted.source_fingerprint
+    assert plain.fingerprint != opted.fingerprint

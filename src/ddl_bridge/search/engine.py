@@ -108,6 +108,16 @@ class ProviderReport:
 
 
 _NO_RETRY = frozenset({401, 403, 429})
+
+
+def _refused(exchanges: list) -> bool:
+    """Un refus, ou une erreur serveur qu'aucun essai suivant n'a rattrapée."""
+    if any(e.status in _NO_RETRY for e in exchanges):
+        return True
+    failed = [i for i, e in enumerate(exchanges) if e.status >= 500]
+    return bool(failed) and not any(200 <= e.status < 300 for e in exchanges[failed[-1] + 1 :])
+
+
 _REPORT_FIELDS = frozenset(f.name for f in fields(ProviderReport))
 
 
@@ -279,6 +289,12 @@ def localized_queries(instance: Instance, query: SearchQuery) -> list[SearchQuer
     if not instance.search_titles:
         return [asked]
     titles = asked.titles_by_preference()[:MAX_VARIANTS]
+    if media is not None:
+        # Ce qui est demandé doit aussi être reconnu dans les réponses.
+        extra = tuple(t for t in titles if t not in media.all_titles())
+        if extra:
+            media = media.model_copy(update={"titles": (*media.titles, *extra)})
+            asked = asked.model_copy(update={"media": media})
     return [asked.model_copy(update={"search_title": t}) for t in titles] or [asked]
 
 
@@ -466,6 +482,7 @@ class SearchEngine:
         *,
         publish: bool = True,
         variants: list[SearchQuery] | None = None,
+        search: Callable[[SearchQuery], Awaitable] | None = None,
     ) -> tuple[list[Release], ProviderReport]:
         """Un appel à la source, borné, et son bilan. Le coupe-circuit apprend
         le résultat ; il doit avoir été consulté par l'appelant.
@@ -480,8 +497,8 @@ class SearchEngine:
             with observe() as exchanges, rendering(started + limit) as renders:
                 try:
                     pending = (
-                        self._with_fallbacks(instance, variants, exchanges, renders, report)
-                        if variants
+                        self._with_fallbacks(search, variants, exchanges, renders, report)
+                        if variants and search
                         else call(instance)
                     )
                     raw = await asyncio.wait_for(pending, limit)
@@ -540,7 +557,7 @@ class SearchEngine:
 
     async def _with_fallbacks(
         self,
-        instance: Instance,
+        search: Callable[[SearchQuery], Awaitable],
         variants: list[SearchQuery],
         exchanges: list,
         renders: RenderTrace,
@@ -552,7 +569,8 @@ class SearchEngine:
         """
         for position, variant in enumerate(variants):
             report.queries.append(variant.search_title or "")
-            raw = await instance.provider.search(variant)
+            start = len(exchanges)
+            raw = await search(variant)
             if isinstance(raw, SearchOutcome):
                 if raw.status != "complete":
                     return raw
@@ -561,10 +579,14 @@ class SearchEngine:
                 found = raw
             if any(reject_reason(release, variant) is None for release in found):
                 return raw
-            refused = any(e.status in _NO_RETRY or e.status >= 500 for e in exchanges)
+            refused = _refused(exchanges[start:])
             if refused or renders.statuses():
-                # Refus sur un repli : les essais précédents ne concluent pas seuls.
-                return SearchOutcome(status="partial", releases=found) if position else raw
+                # Des titres restent à essayer : rien n'est conclu. Quand aucun
+                # échange n'a abouti, le bilan dit pourquoi à partir de la liste.
+                answered = any(e.status < 400 for e in exchanges)
+                if position or (refused and answered and position < len(variants) - 1):
+                    return SearchOutcome(status="partial", releases=found)
+                return raw
         return raw
 
     def _judge(
@@ -707,7 +729,11 @@ class SearchEngine:
                 instance.id,
                 ticket,
                 publish=publish,
-                variants=variants if resume is None and len(variants) > 1 else None,
+                variants=variants if len(variants) > 1 else None,
+                # Après une action humaine, les mêmes titres sont recontrôlés.
+                search=(lambda q: instance.provider.resume_search(q, resume))
+                if resume is not None
+                else instance.provider.search,
             )
             if not report.queries and query.search_title:
                 report.queries = [query.search_title]

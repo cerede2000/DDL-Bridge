@@ -16,6 +16,10 @@ services:
     security_opt: [no-new-privileges:true]
     volumes: ["./pages.py:/lab/pages.py:ro"]
     networks: [rendu]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2)"]
+      interval: 2s
+      retries: 15
 
   ddl-bridge:
     image: ${DDL_BRIDGE_IMAGE:?}

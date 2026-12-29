@@ -137,7 +137,7 @@ délai coupe la première page, Sonarr et Radarr n'en demandent pas d'autre, et 
 client à pas fixe arrêté au total peut manquer la fin. La recherche suivante
 repart des verdicts acquis.
 
-## D51 à D57 — FlareSolverr et langues (0.4.0)
+## D51 à D58 — FlareSolverr et langues (0.4.0)
 
 | | Décision | Raison |
 |---|---|---|
@@ -148,3 +148,4 @@ repart des verdicts acquis.
 | D55 | Replis seulement après un résultat vide et sain, quatre titres au plus, et seulement pour les fournisseurs qui les déclarent (`search_titles`). | Pas de requêtes systématiques ni d'insistance sur un refus ; les plugins 1.0 reçoivent la même chose qu'avant. |
 | D56 | Cinemeta reste en anglais : aucune traduction sans clé TMDB. | Vérifié : les paramètres de langue sont ignorés ; ne pas annoncer ce qui n'existe pas. |
 | D57 | Le classement par qualité reste le défaut ; `default_ranking: neutral` le retire. | « Profils facultatifs » sans changer l'ordre vu aujourd'hui par les installations. |
+| D58 | `allow_render` et `search_titles` séparent les caches mais ne retirent pas les références ; `config:sources` reste comparable par la 0.3.0. | La revue : suivre la recette aurait renouvelé tous les GUID du fournisseur. |
