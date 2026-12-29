@@ -14,7 +14,7 @@ from conftest import start_server
 from ddl_bridge.net.http import DomainLimiter
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import ProviderRegistry
-from ddl_bridge.sdk import Media, MediaType, Release, SearchQuery
+from ddl_bridge.sdk import Media, MediaType, ProviderError, Release, SearchQuery
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "providers" / "example_catalog"
 NAME = "Film.2020.FRENCH.1080p.WEB-DL.x264-GRP"
@@ -172,6 +172,27 @@ async def test_internet_archive_keeps_only_open_items(load, fake):
     [link] = await provider.get_links(release)
     assert link.url == f"{fake}/download/libre/film.mp4"
     assert await provider.search(SearchQuery(media_type=MediaType.SERIES, text="Film")) == []
+
+
+async def test_internet_archive_tells_unread_items_from_empty(load, fake, monkeypatch):
+    entry = instance("internet_archive", base_url=fake)
+    entry["domains"] = ["127.0.0.1"]
+    provider = (await load(entry)).get("src").provider
+    read = provider._releases
+
+    async def one_unread(identifier):
+        return None if identifier == "ferme" else await read(identifier)
+
+    monkeypatch.setattr(provider, "_releases", one_unread)
+    outcome = await provider.search(query())
+    assert outcome.status == "partial" and len(outcome.releases) == 1
+
+    async def none_read(identifier):
+        return None
+
+    monkeypatch.setattr(provider, "_releases", none_read)
+    with pytest.raises(ProviderError):
+        await provider.search(query())
 
 
 async def test_remote_http_protocol(load, fake, tmp_path):

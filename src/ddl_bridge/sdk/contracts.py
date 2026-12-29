@@ -72,6 +72,12 @@ class Release(BaseModel):
     audio_codec: str | None = None
     hdr: str | None = None  # DV, HDR10+, HDR10, HDR
     group: str | None = None
+    # Détails facultatifs (SDK 1.x) : absents, ils sont lus dans ``name``. Ils ne
+    # font pas partie de l'identité d'une édition.
+    hdr_formats: tuple[str, ...] = ()  # DV, HDR10+, HDR10, HDR, HLG, SDR
+    audio_formats: tuple[str, ...] = ()  # TrueHD, DTS-HD, EAC3…
+    audio_channels: str | None = None  # « 5.1 »
+    subtitles: tuple[str, ...] = ()  # FR, EN, MULTI
     size: int | None = None  # octets ; None si inconnu
     published_at: datetime | None = None
     page_url: str | None = None  # page d'origine (provenance)

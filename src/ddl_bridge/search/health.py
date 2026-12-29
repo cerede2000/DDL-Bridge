@@ -57,24 +57,33 @@ def classify(exc: BaseException | None, exchanges: Sequence[Exchange]) -> tuple[
         return "rate_limited", exc.retry_after
     if isinstance(exc, TimeoutError):
         return "timeout", retry_after
-    last = kind_of_status(exchanges[-1].status) if exchanges else ""
-    if last:
-        return last, retry_after
+    # Une connexion qui échoue n'est pas un refus, quel qu'ait été l'échange
+    # précédent (session expirée puis reconnexion impossible).
     if isinstance(exc, BlockedDestination):
         return "blocked", retry_after
     if isinstance(exc, FetchError | OSError):
         return "network", retry_after
-    return "provider", retry_after
+    last = kind_of_status(exchanges[-1].status) if exchanges else ""
+    return last or "provider", retry_after
+
+
+@dataclass(frozen=True)
+class Ticket:
+    """Autorisation d'un appel : son verdict ne compte que si l'état du circuit
+    n'a pas changé depuis."""
+
+    generation: int
+    probe: bool = False
 
 
 @dataclass
 class Circuit:
     state: str = CLOSED
     failures: int = 0
-    opened_at: float = 0.0
     retry_at: float = 0.0
-    cooldown: float = 0.0
+    backoff: float = 0.0  # suspension exponentielle, hors Retry-After
     probing: bool = False
+    generation: int = 0
     last_kind: str = ""
     trips: int = 0
 
@@ -98,39 +107,60 @@ class CircuitBreaker:
     def enabled(self) -> bool:
         return self.cooldown > 0
 
-    def _circuit(self, provider: str) -> Circuit:
-        return self._circuits.setdefault(provider, Circuit())
+    def _circuit(self, name: str) -> Circuit:
+        return self._circuits.setdefault(name, Circuit())
 
-    def acquire(self, provider: str) -> bool:
-        """Peut-on interroger la source ? Après la suspension, un seul appel
-        sert de sonde ; les autres attendent son verdict.
+    def acquire(self, name: str) -> Ticket | None:
+        """Peut-on interroger la source ? None : non. Après la suspension, un
+        seul appel sert de sonde ; les autres attendent son verdict.
 
-        Tout ``True`` doit être suivi de ``success``, ``failure`` ou ``release``.
+        Tout billet rendu doit être suivi de ``success``, ``failure`` ou
+        ``release``.
         """
-        circuit = self._circuit(provider)
+        circuit = self._circuit(name)
         if circuit.state == CLOSED:
-            return True
+            return Ticket(circuit.generation)
         if circuit.state == OPEN and self.clock() >= circuit.retry_at:
             circuit.state, circuit.probing = HALF_OPEN, True
-            return True
+            circuit.generation += 1
+            return Ticket(circuit.generation, probe=True)
         if circuit.state == HALF_OPEN and not circuit.probing:
             circuit.probing = True
-            return True
-        return False
+            return Ticket(circuit.generation, probe=True)
+        return None
 
-    def release(self, provider: str) -> None:
-        """Appel abandonné sans verdict : la sonde reste à faire."""
-        circuit = self._circuits.get(provider)
-        if circuit is not None:
+    def _current(self, name: str, ticket: Ticket | None) -> Circuit | None:
+        """Le circuit, sauf si le billet date d'avant son dernier changement."""
+        circuit = self._circuit(name)
+        if ticket is not None and ticket.generation != circuit.generation:
+            return None
+        return circuit
+
+    def release(self, name: str, ticket: Ticket | None = None) -> None:
+        """Appel terminé sans verdict : la sonde reste à faire."""
+        circuit = self._current(name, ticket)
+        if circuit is not None and (ticket is None or ticket.probe):
             circuit.probing = False
 
-    def success(self, provider: str) -> None:
-        circuit = self._circuit(provider)
+    def success(self, name: str, ticket: Ticket | None = None) -> None:
+        circuit = self._current(name, ticket)
+        if circuit is None:
+            return
+        if circuit.state != CLOSED:
+            circuit.generation += 1
         circuit.state, circuit.failures, circuit.probing = CLOSED, 0, False
-        circuit.cooldown = circuit.retry_at = 0.0
+        circuit.backoff = circuit.retry_at = 0.0
 
-    def failure(self, provider: str, kind: str, retry_after: float | None = None) -> None:
-        circuit = self._circuit(provider)
+    def failure(
+        self,
+        name: str,
+        kind: str,
+        retry_after: float | None = None,
+        ticket: Ticket | None = None,
+    ) -> None:
+        circuit = self._current(name, ticket)
+        if circuit is None:
+            return
         probe = circuit.state == HALF_OPEN
         circuit.probing = False
         circuit.failures += 1
@@ -138,27 +168,28 @@ class CircuitBreaker:
         if not self.enabled:
             return
         if kind == "rate_limited":
+            # La source dit combien attendre : ce n'est pas un recul exponentiel.
             wanted = self.cooldown if retry_after is None else retry_after
             self._open(circuit, max(MIN_RATE_LIMIT_PAUSE, min(wanted, self.max_cooldown)))
         elif probe or kind in IMMEDIATE or circuit.failures >= self.threshold:
             # Une sonde qui échoue double la suspension, jusqu'au plafond.
-            wanted = circuit.cooldown * 2 if probe and circuit.cooldown else self.cooldown
-            if retry_after is not None:
-                wanted = max(wanted, retry_after)
-            self._open(circuit, min(wanted, self.max_cooldown))
+            doubled = circuit.backoff * 2 if probe and circuit.backoff else self.cooldown
+            circuit.backoff = min(doubled, self.max_cooldown)
+            self._open(circuit, min(max(circuit.backoff, retry_after or 0), self.max_cooldown))
 
     def _open(self, circuit: Circuit, seconds: float) -> None:
         circuit.state = OPEN
-        circuit.opened_at = self.clock()
-        circuit.retry_at = circuit.opened_at + seconds
-        circuit.cooldown = seconds
+        circuit.generation += 1
+        circuit.retry_at = max(circuit.retry_at, self.clock() + seconds)
         circuit.trips += 1
 
-    def reset(self, provider: str) -> None:
-        self._circuits.pop(provider, None)
+    def reset(self, name: str) -> None:
+        """Repartir de zéro, pour la recherche comme pour le flux des nouveautés."""
+        self._circuits.pop(name, None)
+        self._circuits.pop(feed(name), None)
 
-    def state(self, provider: str) -> dict:
-        circuit = self._circuits.get(provider) or Circuit()
+    def state(self, name: str) -> dict:
+        circuit = self._circuits.get(name) or Circuit()
         remaining = max(0.0, circuit.retry_at - self.clock()) if circuit.state == OPEN else 0.0
         state = circuit.state
         if state == OPEN and not remaining:
@@ -170,3 +201,9 @@ class CircuitBreaker:
             "last_failure_kind": circuit.last_kind,
             "trips": circuit.trips,
         }
+
+
+def feed(provider: str) -> str:
+    """Le flux des nouveautés a son propre circuit : sa panne ne suspend pas la
+    recherche, et inversement."""
+    return f"{provider}:recent"

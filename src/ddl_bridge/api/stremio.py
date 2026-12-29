@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from ddl_bridge import __version__
 from ddl_bridge.parsing.release import parse_release
+from ddl_bridge.parsing.traits import traits
 from ddl_bridge.resolve.pipeline import part_number
 from ddl_bridge.sdk import Candidate, MediaType, Release, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
@@ -155,9 +156,25 @@ async def _stream(
         _size_text(resolution.size or release.size),
         release.provider,
     ]
+    found = traits(release)
+    audio = " ".join(found.audio[:2])
+    if found.atmos:
+        audio = f"{audio} Atmos".strip()
+    if audio and found.channels:
+        audio = f"{audio} {found.channels}"
     technical = [
-        p for p in (release.source, release.video_codec, release.audio_codec, release.hdr) if p
+        p
+        for p in (
+            release.source,
+            release.video_codec,
+            audio,
+            " ".join(found.hdr),
+            " ".join(found.edition),
+        )
+        if p
     ]
+    if found.subtitles:
+        details.append("ST " + " ".join(found.subtitles))
     name = f"DDL Bridge\n{release.resolution or 'qualité ?'}"
     if mirror:
         name += f" · miroir {mirror + 1}"
@@ -248,16 +265,29 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     verdicts: dict[str, Counter[str]] = {}
     request_id = uuid4().hex
     status = "complete"
+    rules = profile.for_type(media_type)
+    per_resolution: Counter[str | None] = Counter()
     for group in result.groups[:MAX_GROUPS]:
+        if rules.max_results and len(streams) >= rules.max_results:
+            break
+        resolution = group.primary.release.resolution
+        if rules.max_per_resolution and per_resolution[resolution] >= rules.max_per_resolution:
+            continue
         try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
-            streams += await asyncio.wait_for(
+            found = await asyncio.wait_for(
                 group_streams(services, group, query, access, excluded, verdicts),
                 deadline - time.monotonic(),
             )
+            if rules.max_per_resolution:
+                found = found[: rules.max_per_resolution - per_resolution[resolution]]
+            per_resolution[resolution] += len(found)
+            streams += found
         except TimeoutError:
             status = "timeout"
             break
         examined += 1
+    if rules.max_results:
+        streams = streams[: rules.max_results]
     if status == "complete" and len(result.groups) > MAX_GROUPS:
         status = "group_limit"
     services.last_qualification["stremio"] = {

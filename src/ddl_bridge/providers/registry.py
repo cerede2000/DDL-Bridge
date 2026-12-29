@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,7 @@ class Instance:
     allow_render: bool = False
     fingerprint: str = ""  # configuration et version, pour le cache de recherche
     code_digest: str = ""  # code d'un plugin externe, pour le seul cache
+    secrets: Callable[[], str] = lambda: ""  # contenu actuel des secrets désignés
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
@@ -108,7 +110,10 @@ def _secrets_digest(conf: InstanceConfig) -> str:
     digests = []
     for key, value in sorted(conf.config.items()):
         if key.endswith("_file") and value and Path(str(value)).is_file():
-            digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+            try:
+                digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+            except OSError:
+                digests.append("illisible")
         if key.endswith("_env") and isinstance(value, str) and value in os.environ:
             digests.append(hashlib.sha256(os.environ[value].encode()).hexdigest())
     return "".join(digests)
@@ -232,6 +237,7 @@ class ProviderRegistry:
             fingerprint,
             code_digest="" if conf.type in BUILTIN_TYPES else _code_digest(directory),
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
+            secrets=lambda: _secrets_digest(conf),
         )
 
     async def start(self) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from ddl_bridge.parsing.text import strip_accents
 
@@ -91,6 +92,68 @@ _VID_RE = _compile(_VIDEO_CODECS)
 _AUD_RE = _compile(_AUDIO_CODECS)
 _HDR_RE = _compile(_HDR)
 
+# -- Détails en plus, lus sans changer les champs qui fondent l'identité ---------
+_HDR_ALL = (
+    ("DV", r"dv|dovi|dolby[\s._-]?vision"),
+    ("HDR10+", r"hdr10(?:\+|plus|p)"),
+    ("HDR10", r"hdr10"),
+    ("HDR", r"hdr"),
+    ("HLG", r"hlg"),
+    ("SDR", r"sdr"),
+)
+_AUDIO_ALL = (
+    ("TrueHD", r"true[\s._-]?hd(?:[\s._-]?atmos)?(?:[\s._-]?[2-7][\s.][01])?"),
+    ("DTS-X", r"dts[\s._:-]?x(?:[\s._-]?[2-7][\s.][01])?"),
+    ("DTS-HD", r"dts[\s._-]?hd(?:[\s._-]?ma)?(?:[\s._-]?[2-7][\s.][01])?"),
+    ("DTS", r"dts(?:[\s._-]?[2-7][\s.][01])?"),
+    ("EAC3", r"(?:e[\s._-]?ac[\s._-]?3|ddp|dd\+)(?:[\s._-]?[1-7][\s.]?[01])?"),
+    ("AC3", r"(?:ac[\s._-]?3|dd)(?:[\s._-]?[1-7][\s.][01])?"),
+    ("AAC", r"aac(?:[\s._-]?[1-7][\s.]?[01])?"),
+    ("FLAC", r"flac(?:[\s._-]?[1-7][\s.][01])?"),
+    ("OPUS", r"opus(?:[\s._-]?[1-7][\s.][01])?"),
+    ("LPCM", r"lpcm|pcm"),
+    ("MP3", r"mp3"),
+)
+_ATMOS_RE = re.compile(rf"{_B}atmos{_E}", re.IGNORECASE)
+_CHANNELS_RE = re.compile(
+    rf"(?:{_B}(?:true[\s._-]?hd|atmos|dts[\s._-]?(?:hd(?:[\s._-]?ma)?|x)?|ddp|dd\+?|e?[\s._-]?ac[\s._-]?3"
+    rf"|aac|flac|opus)[\s._-]?([1-7])[\s.]?([01])|{_B}([57])\.(1)|{_B}([1-7])[\s.]?([01])[\s._-]?ch){_E}",
+    re.IGNORECASE,
+)
+_BIT_DEPTH_RE = re.compile(rf"{_B}(?:(8|10|12)[\s._-]?bits?|hi(10)p?){_E}", re.IGNORECASE)
+_SUBTITLES: tuple[tuple[str, str], ...] = (
+    ("FR", r"vostfr|subfrench|st[\s._-]?fr|fr[\s._-]?subs?|vfstfr|sub[\s._-]?french"),
+    ("EN", r"vosten|eng?[\s._-]?subs?|subbed[\s._-]?en"),
+    ("MULTI", r"multi[\s._-]?subs?|msubs?"),
+)
+# Sigles courts et ambigus : reconnus seulement en majuscules.
+_LOW_QUALITY = (
+    ("CAM", re.compile(rf"{_B}(?:(?i:hd[\s._-]?cam(?:[\s._-]?rip)?|cam[\s._-]?rip)|CAM){_E}")),
+    ("TS", re.compile(rf"{_B}(?:(?i:hd[\s._-]?ts|tele[\s._-]?sync|pdvd)|TS){_E}")),
+    ("TC", re.compile(rf"{_B}(?:(?i:hd[\s._-]?tc|tele[\s._-]?cine)|TC){_E}")),
+    ("SCR", re.compile(rf"{_B}(?:(?i:dvd[\s._-]?scr(?:eener)?|bd[\s._-]?scr|screener)|SCR){_E}")),
+    ("WORKPRINT", re.compile(rf"{_B}(?i:workprint){_E}")),
+    ("R5", re.compile(rf"{_B}R5{_E}")),
+)
+_EDITIONS: tuple[tuple[str, str], ...] = (
+    ("Director's Cut", r"director'?s?[\s._-]?cut"),
+    ("Final Cut", r"final[\s._-]?cut"),
+    ("Extended", r"extended(?:[\s._-]?(?:cut|edition))?|version[\s._-]?longue"),
+    ("Unrated", r"unrated"),
+    ("Uncut", r"uncut|non[\s._-]?censure"),
+    ("Theatrical", r"theatrical"),
+    ("Ultimate", r"ultimate[\s._-]?(?:cut|edition)"),
+    ("Remastered", r"remaster(?:ed|ise)?"),
+    ("IMAX", r"imax"),
+    ("Criterion", r"criterion"),
+    ("Collector", r"collector'?s?(?:[\s._-]?edition)?"),
+    ("Anniversary", r"anniversary(?:[\s._-]?edition)?"),
+)
+_HDR_ALL_RE = _compile(_HDR_ALL)
+_AUD_ALL_RE = _compile(_AUDIO_ALL)
+_SUB_RE = _compile(_SUBTITLES)
+_ED_RE = _compile(_EDITIONS)
+
 _SXE_RE = re.compile(
     rf"{_B}s(\d{{1,2}})[\s._-]?((?:e\d{{1,4}}(?:[\s._-]?(?:-|à|a)?[\s._-]?e?\d{{1,4}}(?![\dpi]))*)+){_E}",
     re.IGNORECASE,
@@ -134,6 +197,67 @@ class ParsedRelease:
     audio_codec: str | None = None
     hdr: str | None = None
     group: str | None = None
+    # Détails : jamais utilisés pour l'identité d'une édition.
+    hdr_formats: tuple[str, ...] = field(default_factory=tuple)
+    audio_formats: tuple[str, ...] = field(default_factory=tuple)
+    atmos: bool = False
+    audio_channels: str | None = None
+    bit_depth: int | None = None
+    subtitles: tuple[str, ...] = field(default_factory=tuple)
+    low_quality: str | None = None  # CAM, TS, TC, SCR, WORKPRINT, R5
+    edition: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _every(patterns, text: str) -> tuple[str, ...]:
+    """Tous les formats écrits ; un morceau déjà reconnu ne compte pas deux fois
+    (« HDR10+ » n'est pas aussi « HDR10 »)."""
+    found: list[str] = []
+    for label, regex in patterns:
+        if regex.search(text):
+            found.append(label)
+            text = regex.sub(lambda m: " " * len(m.group(0)), text)
+    return tuple(found)
+
+
+def _details(text: str, after_title: str) -> dict:
+    """``after_title`` : la suite du nom, pour ne pas lire un titre comme un marqueur."""
+    channels = None
+    if match := _CHANNELS_RE.search(text):
+        major, minor = [g for g in match.groups() if g is not None]
+        channels = f"{major}.{minor}"
+    depth = None
+    if match := _BIT_DEPTH_RE.search(text):
+        depth = int(match.group(1) or match.group(2))
+    return {
+        "hdr_formats": _every(_HDR_ALL_RE, text),
+        "audio_formats": _every(_AUD_ALL_RE, text),
+        "atmos": bool(_ATMOS_RE.search(text)),
+        "audio_channels": channels,
+        "bit_depth": depth,
+        "subtitles": tuple(label for label, regex in _SUB_RE if regex.search(text)),
+        "low_quality": next(
+            (label for label, regex in _LOW_QUALITY if regex.search(after_title)), None
+        ),
+        "edition": tuple(label for label, regex in _ED_RE if regex.search(after_title)),
+    }
+
+
+_KINDS = {
+    "resolution": _RESOLUTIONS,
+    "source": _SOURCES,
+    "video_codec": _VIDEO_CODECS,
+    "audio_codec": _AUDIO_CODECS,
+    "hdr": _HDR,
+    "language": _LANGUAGE_PATTERNS,
+}
+
+
+def canonical_value(kind: str, text: str) -> str | None:
+    """La forme de référence d'un mot seul (« h 265 » → « x265 »), sinon None."""
+    return next(
+        (label for label, pattern in _KINDS[kind] if re.fullmatch(pattern, text, re.IGNORECASE)),
+        None,
+    )
 
 
 def _first(patterns, text: str) -> tuple[str | None, int | None]:
@@ -191,7 +315,7 @@ def parse_release(name: str) -> ParsedRelease:
             cut.append(match.start())
             remaining = regex.sub(lambda m: " " * len(m.group(0)), remaining)
 
-    values: dict[str, str | None] = {}
+    values: dict[str, Any] = {}
     for key, patterns in (
         ("resolution", _RES_RE),
         ("source", _SRC_RE),
@@ -237,6 +361,7 @@ def parse_release(name: str) -> ParsedRelease:
         languages=tuple(languages),
         group=group,
         **values,
+        **_details(text, text[title_end:]),
     )
 
 

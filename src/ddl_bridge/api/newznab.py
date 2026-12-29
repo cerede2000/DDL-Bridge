@@ -21,8 +21,10 @@ from ddl_bridge import __version__
 from ddl_bridge.metadata.resolver import normalize_imdb
 from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
+from ddl_bridge.parsing.traits import traits
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
+from ddl_bridge.search.ranking import limit_groups
 from ddl_bridge.security import same_secret
 from ddl_bridge.services import Services
 
@@ -84,7 +86,13 @@ def arr_title(stored: Stored) -> str:
     if "VO" in r.languages and not french:
         tags.append("VO")
     parts += tags
-    parts += [p for p in (r.resolution, r.source, r.video_codec, r.hdr, r.audio_codec) if p]
+    found = traits(r)
+    # Plusieurs HDR ou l'Atmos sont repris pour les Custom Formats des Arr.
+    hdr = ".".join(found.hdr) if len(found.hdr) > 1 else r.hdr
+    audio = r.audio_codec
+    if found.atmos:
+        audio = f"{audio}.Atmos" if audio else "Atmos"
+    parts += [p for p in (r.resolution, r.source, r.video_codec, hdr, audio) if p]
     name = ".".join(parts)
     return f"{name}-{r.group}" if r.group else name
 
@@ -382,6 +390,15 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
             attr(field, value)
     if release.languages:
         attr("languages", ",".join(release.languages))
+    found = traits(release)
+    if found.hdr:
+        attr("hdr_formats", ",".join(found.hdr))
+    if found.audio:
+        attr("audio_formats", ",".join((*found.audio, *(["Atmos"] if found.atmos else []))))
+    if found.channels:
+        attr("audio_channels", found.channels)
+    if found.subtitles:
+        attr("subtitles", ",".join(found.subtitles))
     if release.size:
         attr("size", release.size)
     if release.imdb_id:
@@ -416,6 +433,8 @@ async def search(services: Services, mode: str, params) -> Response:
         search_result = await services.engine.search(profile, query)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
+    if query is not None:
+        groups = limit_groups(profile.for_type(query.media_type), groups)
     pages = _pages_key(services, mode, params, limit, groups)
     page, total, qualification = await usable_groups(services, groups, offset, limit, pages)
     request_id = uuid4().hex

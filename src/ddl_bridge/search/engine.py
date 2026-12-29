@@ -10,19 +10,19 @@ import time
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 
 from ddl_bridge.db.database import Database
 from ddl_bridge.net.http import observe
-from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.sdk import Release, SearchOutcome, SearchQuery, release_identity, substituted
-from ddl_bridge.search.health import CircuitBreaker, classify, failed_only
+from ddl_bridge.search.health import CircuitBreaker, Ticket, classify, failed_only, feed
 from ddl_bridge.search.matching import reject_reason
 from ddl_bridge.search.metrics import Metrics
 from ddl_bridge.search.provider_cache import CACHE_FORMAT, ProviderCache, provider_key
+from ddl_bridge.search.ranking import default_order, preference
 
 log = logging.getLogger("ddl_bridge.search")
 
@@ -96,6 +96,15 @@ class ProviderResult:
     items: list[Stored]
     report: ProviderReport
     key: str = ""
+
+
+@dataclass(eq=False)
+class _Flight:
+    """Une question en cours auprès d'une source, et sa dernière réponse."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    done_at: float = 0.0
+    result: ProviderResult | None = None
 
 
 @dataclass
@@ -194,14 +203,15 @@ def supersede(db: Database, release_id: str) -> None:
     log.warning("release %s : fichier substitué par la source", release_id[:8])
 
 
-def quality_order(group: Group) -> tuple:
+def quality_order(group: Group, profile: Profile | None = None) -> tuple:
+    """Saison et épisode d'abord, puis les préférences du profil, puis l'ordre
+    historique."""
     r = group.primary.release
     return (
         r.season or 0,
         r.episodes,
-        RESOLUTION_ORDER.get(r.resolution, 4),
-        SOURCE_ORDER.get(r.source or "", 99),
-        -(r.size or 0),
+        preference(profile, r) if profile else (),
+        *default_order(r),
         group.primary.id,  # ordre stable d'une page à l'autre
     )
 
@@ -234,7 +244,8 @@ class SearchEngine:
         self.breaker = breaker or CircuitBreaker()
         self.metrics = metrics or Metrics()
         self.last_reports: dict[str, ProviderReport] = {}
-        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._flights: weakref.WeakValueDictionary[str, _Flight] = weakref.WeakValueDictionary()
+        self._secrets: dict[str, str] = {}  # source → secrets vus en dernier
 
     # -- index -----------------------------------------------------------
 
@@ -326,7 +337,11 @@ class SearchEngine:
     # -- interrogation ---------------------------------------------------
 
     async def _ask(
-        self, instance: Instance, call: Callable[[Instance], Awaitable]
+        self,
+        instance: Instance,
+        call: Callable[[Instance], Awaitable],
+        circuit: str,
+        ticket: Ticket,
     ) -> tuple[list[Release], ProviderReport]:
         """Un appel à la source, borné, et son bilan. Le coupe-circuit apprend
         le résultat ; il doit avoir été consulté par l'appelant.
@@ -378,25 +393,43 @@ class SearchEngine:
                     instance.id,
                     report.duration_ms,
                 )
-            self._judge(instance.id, report, bool(releases))
+            answered = any(e.status < 400 for e in exchanges)
+            self._judge(circuit, ticket, report, bool(releases), answered)
             judged = True
         finally:
             if not judged:  # requête abandonnée : aucun verdict sur la source
-                self.breaker.release(instance.id)
+                self.breaker.release(circuit, ticket)
         return releases, report
 
-    def _judge(self, provider: str, report: ProviderReport, answered: bool) -> None:
+    def _judge(
+        self,
+        circuit: str,
+        ticket: Ticket,
+        report: ProviderReport,
+        found: bool,
+        answered: bool,
+    ) -> None:
         kind = report.error_kind
         if report.ok:
             outcome = "ok" if report.found else "empty"
-            self.breaker.success(provider)
-        elif kind == "partial" and answered:
+            self.breaker.success(circuit, ticket)
+        elif kind == "partial":
+            # La source répond : ni panne, ni preuve que tout va bien sans résultat.
             outcome = "partial"
-            self.breaker.success(provider)
+            if found:
+                self.breaker.success(circuit, ticket)
+            else:
+                self.breaker.release(circuit, ticket)
+        elif kind == "timeout" and answered:
+            # Elle répondait : c'est notre budget (file d'attente comprise) qui
+            # a manqué, pas la source.
+            outcome = kind
+            self.breaker.release(circuit, ticket)
         else:
             outcome = kind or "provider"
-            self.breaker.failure(provider, outcome, report.retry_after)
-        self.metrics.provider(provider).call(report.duration_ms, outcome, report.error)
+            self.breaker.failure(circuit, outcome, report.retry_after, ticket)
+        if circuit == report.provider:  # le flux RSS ne compte pas comme recherche
+            self.metrics.provider(report.provider).call(report.duration_ms, outcome, report.error)
 
     async def provider_results(
         self, instance: Instance, query: SearchQuery, *, refresh: bool = False
@@ -405,12 +438,18 @@ class SearchEngine:
         cache ou par un appel. Une même question posée plusieurs fois en même
         temps ne donne qu'un appel.
         """
-        key = provider_key(instance, query)
-        lock = self._locks.get(key)
-        if lock is None:
-            self._locks[key] = lock = asyncio.Lock()
+        secrets = instance.secrets()
+        if self._secrets.setdefault(instance.id, secrets) != secrets:
+            # Nouveaux identifiants : l'ancienne suspension ne vaut plus.
+            self._secrets[instance.id] = secrets
+            self.breaker.reset(instance.id)
+        key = provider_key(instance, query, secrets)
+        flight = self._flights.get(key)
+        if flight is None:
+            self._flights[key] = flight = _Flight()
         metrics = self.metrics.provider(instance.id)
-        async with lock:
+        arrived = time.monotonic()
+        async with flight.lock:
             if not refresh and (cached := self.cache.get(key)) is not None:
                 ids, saved = cached
                 metrics.cache_hits += 1
@@ -418,8 +457,14 @@ class SearchEngine:
                 report.cached = True
                 items = [item for item in map(self.load, ids) if item is not None]
                 return ProviderResult(items, report, key)
+            if flight.result is not None and flight.done_at >= arrived:
+                # Obtenu pendant l'attente, sans avoir été gardé en cache.
+                shared = flight.result
+                report = replace(shared.report, rejected=dict(shared.report.rejected))
+                return ProviderResult(list(shared.items), report, key)
             metrics.cache_misses += 1
-            if not self.breaker.acquire(instance.id):
+            ticket = self.breaker.acquire(instance.id)
+            if ticket is None:
                 metrics.skipped_circuit_open += 1
                 circuit = self.breaker.state(instance.id)
                 report = ProviderReport(
@@ -430,11 +475,22 @@ class SearchEngine:
                     retry_after=circuit["retry_in_seconds"],
                 )
                 return ProviderResult([], report, key)
-            releases, report = await self._ask(instance, lambda i: i.provider.search(query))
-            items = self._index(releases, query, report)
-            ids = list(dict.fromkeys(item.id for item in items))
-            state, ttl = self._lifetime(report, bool(ids))
-            self.cache.put(key, instance.id, query, state, ids, asdict(report), ttl)
+            releases, report = await self._ask(
+                instance, lambda i: i.provider.search(query), instance.id, ticket
+            )
+            try:
+                items = self._index(releases, query, report)
+                ids = list(dict.fromkeys(item.id for item in items))
+                state, ttl = self._lifetime(report, bool(ids))
+                self.cache.put(key, instance.id, query, state, ids, asdict(report), ttl)
+            except Exception as exc:  # cette source seule échoue, pas la recherche
+                log.warning("résultats de %s inutilisables (%s)", instance.id, type(exc).__name__)
+                items, report.ok, report.error = [], False, type(exc).__name__
+                report.error_kind = "provider"
+            flight.result = ProviderResult(
+                list(items), replace(report, rejected=dict(report.rejected)), key
+            )
+            flight.done_at = time.monotonic()
             return ProviderResult(items, report, key)
 
     def _index(
@@ -453,9 +509,20 @@ class SearchEngine:
             # La requête par identifiant confirme l'œuvre.
             if query.media and query.media.imdb_id and not release.imdb_id:
                 release = release.model_copy(update={"imdb_id": query.media.imdb_id})
-            items.append(self.store(release, canonical))
+            if stored := self._store_one(release, canonical):
+                items.append(stored)
+            else:
+                rejected["illisible"] += 1
         report.rejected = dict(rejected)
         return items
+
+    def _store_one(self, release: Release, media_title: str | None = None) -> Stored | None:
+        """Une release aberrante (entier hors bornes…) est écartée seule."""
+        try:
+            return self.store(release, media_title)
+        except Exception as exc:
+            log.warning("release de %s écartée (%s)", release.provider, type(exc).__name__)
+            return None
 
     def _lifetime(self, report: ProviderReport, found: bool) -> tuple[str, int]:
         """(état en cache, durée). Un échec n'est jamais gardé comme un vide."""
@@ -471,9 +538,12 @@ class SearchEngine:
         rejected: Counter[str] = Counter(report.rejected)
         kept: list[Stored] = []
         for item in result.items:
+            effective = profile.for_type(item.release.type)
             if item.superseded:
                 rejected["substitue"] += 1
-            elif reason := profile.reject_reason(item.release):
+            elif effective.providers and item.release.provider not in effective.providers:
+                rejected["profil_fournisseur"] += 1
+            elif reason := effective.reject_reason(item.release):
                 rejected[f"profil_{reason}"] += 1
             else:
                 kept.append(item)
@@ -482,8 +552,18 @@ class SearchEngine:
         self.last_reports[report.provider] = report
         return kept
 
+    def instances_for(self, profile: Profile, media_type: str | None) -> list[Instance]:
+        """Les sources à interroger ; sans type connu, celles de toutes les variantes."""
+        if media_type or not profile.variants:
+            return self.registry.enabled(profile.for_type(media_type).providers)
+        choices = [profile, *profile.variants.values()]
+        if any(not c.providers for c in choices):
+            return self.registry.enabled()
+        return self.registry.enabled(tuple({p for c in choices for p in c.providers}))
+
     def admits(self, profile: Profile, item: Stored) -> bool:
         """Release toujours valable, au regard du profil et de ses fournisseurs."""
+        profile = profile.for_type(item.release.type)
         allowed = {i.id for i in self.registry.enabled(profile.providers)}
         return (
             not item.superseded
@@ -493,15 +573,19 @@ class SearchEngine:
 
     def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
-        sources = sorted(i.fingerprint for i in self.registry.enabled(profile.providers))
-        raw = json.dumps([CACHE_FORMAT, profile.model_dump(mode="json"), sources])
+        sources = sorted(i.fingerprint for i in self.instances_for(profile, None))
+        rules = [
+            p.model_dump(mode="json")
+            for p in (profile, *dict(sorted(profile.variants.items())).values())
+        ]
+        raw = json.dumps([CACHE_FORMAT, rules, sources])
         return hashlib.sha256(raw.encode()).hexdigest()
 
     async def search(
         self, profile: Profile, query: SearchQuery, *, refresh: bool = False
     ) -> SearchResult:
         self.metrics.requests += 1
-        instances = self.registry.enabled(profile.providers)
+        instances = self.instances_for(profile, query.media_type)
         results = await asyncio.gather(
             *(self.provider_results(i, query, refresh=refresh) for i in instances)
         )
@@ -511,17 +595,26 @@ class SearchEngine:
             kept += self.apply_profile(profile, result)
             reports.append(result.report)
         return SearchResult(
-            self._finalize(kept),
+            self._finalize(kept, profile.for_type(query.media_type)),
             reports,
             cached=bool(reports) and all(r.cached for r in reports),
             partial=any(not r.ok for r in reports),
         )
 
     @staticmethod
-    def _finalize(items: list[Stored]) -> list[Group]:
+    def _finalize(items: list[Stored], profile: Profile) -> list[Group]:
         unique = list({item.id: item for item in items}.values())
+        if priority := profile.provider_priority:
+            # La source préférée fournit la version principale d'un groupe.
+            unique.sort(
+                key=lambda s: (
+                    priority.index(s.release.provider)
+                    if s.release.provider in priority
+                    else len(priority)
+                )
+            )
         groups = group_releases(unique)
-        groups.sort(key=quality_order)
+        groups.sort(key=lambda g: quality_order(g, profile))
         return groups
 
     # -- flux RSS --------------------------------------------------------
@@ -533,21 +626,31 @@ class SearchEngine:
         )
         if row:
             return
+        self._mark_feed(self.rss_refresh)
+        instances = [i for i in self.registry.enabled() if "recent" in i.manifest.capabilities]
+
+        async def feed_of(instance: Instance) -> bool:
+            circuit = feed(instance.id)
+            ticket = self.breaker.acquire(circuit)
+            if ticket is None:
+                return False
+            releases, report = await self._ask(
+                instance, lambda i: i.provider.recent(limit), circuit, ticket
+            )
+            for release in releases[:limit]:
+                self._store_one(release)
+            return report.ok
+
+        done = await asyncio.gather(*(feed_of(i) for i in instances), return_exceptions=True)
+        if any(ok is not True for ok in done):
+            # Une source sautée ou en échec ne doit pas attendre tout l'intervalle.
+            self._mark_feed(min(60, self.rss_refresh))
+
+    def _mark_feed(self, seconds: float) -> None:
         self.db.execute(
             "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES ('rss', '1', ?)",
-            (time.time() + self.rss_refresh,),
+            (time.time() + seconds,),
         )
-        instances = [
-            i
-            for i in self.registry.enabled()
-            if "recent" in i.manifest.capabilities and self.breaker.acquire(i.id)
-        ]
-        results = await asyncio.gather(
-            *(self._ask(i, lambda inst: inst.provider.recent(limit)) for i in instances)
-        )
-        for releases, _report in results:
-            for release in releases[:limit]:
-                self.store(release)
 
     async def recent(self, profile: Profile, limit: int = 500) -> list[Group]:
         await self.refresh_recent()

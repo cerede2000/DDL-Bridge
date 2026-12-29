@@ -26,3 +26,7 @@
 | D22 | 2026-12-29 | Coupe-circuit en mémoire, trois états. Refus d'accès : suspension au premier constat ; vide : jamais un échec. | Ne pas marteler une source ni faire bloquer un compte. |
 | D23 | 2026-12-29 | Une liste vide alors qu'aucun échange HTTP n'a abouti est une erreur, pas un résultat vide. | Un plugin peut avaler une erreur. |
 | D24 | 2026-12-29 | Les réglages du coupe-circuit sont globaux (environnement), pas par instance. | Un champ d'instance changerait l'empreinte et retirerait toutes les références à la mise à jour. |
+| D25 | 2026-12-29 | Les détails ajoutés au parseur (formats HDR et audio, canaux, sous-titres, édition, basse qualité) n'entrent ni dans les champs historiques ni dans l'identité d'une édition. | GUID, NZB et tâches RDT inchangés à la mise à jour ; corpus figé en test. |
+| D26 | 2026-12-29 | Tout nouveau filtre est opt-in ; une information absente n'écarte que si le profil le demande (résolution et langue : comme avant). | Aucune disparition de résultats à la mise à jour. |
+| D27 | 2026-12-29 | Variantes par type par convention de nom (`<profil>-movie`, `<profil>-series`). | Les identifiants de profil portés par les jetons et les liens signés ne changent pas. |
+| D28 | 2026-12-29 | Classement : liste ordonnée de critères (idée de `ranking.py` de Ranger), départagée par l'ordre historique. | Déterministe, stable entre les pages, sans doubler les Custom Formats. |

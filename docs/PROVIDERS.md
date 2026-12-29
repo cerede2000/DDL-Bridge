@@ -197,6 +197,5 @@ Aucune dépendance n'est installée automatiquement.
 
 ## Profils de filtrage
 
-`config/profiles.yaml` : `require_french_audio`, `languages`, `resolutions`,
-`providers`, `max_size_gb`. Le profil `arr`, s'il existe, s'applique à Newznab.
-Chaque jeton Stremio porte un profil (`ddl-bridge token add <profil>`).
+Filtres, classement et limites de `config/profiles.yaml` : voir
+[PROFILES.md](PROFILES.md).

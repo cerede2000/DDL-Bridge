@@ -15,22 +15,13 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Les audits de ca8ce07, 00f212e et bd8ec77 sont traités (rapports `AUDIT-*.md`).
-Le 2026-12-28, l'utilisateur a autorisé la fusion de la PR 1 et la publication
-de l'image corrigée (`:test` et `:sha-<commit>`). Attendre le retour de sa
-recette (`recette/`). Toute nouvelle publication ou tout changement de ses
-services demande de nouveau son accord.
+Évolution « moteur, profils, administration » (demande du 2026-12-29), base
+`270489f` (branche `publish/http2-lab-270489f`, image `:sha-270489f`, 413
+tests), branche `claude/project-thread-k29hp2`.
 
-## Lot local suivant
-
-Appliquer le correctif de métadonnées/rechargement à chaud sur 4b7eb07,
-valider la suite et reconstruire une image de lab. Le plugin externe
-correspondant reste hors dépôt. Publication et déploiement soumis à accord.
-
-## Lot HTTP/2 (2026-12-29)
-
-Correctif local sur 7cea58c, branche `lab/safehttp-http2`.
-Lire `docs/LAB-HTTP2.md` et les résultats de `docs/PROGRESS.md`.
-Prochain geste : importer le bundle, construire l'image locale par commit
-et réaliser la recette autorisée du lab via Cockpit. Ne pas publier ni
-déployer sans autorisation. Aucun plugin externe n'a été modifié.
+- Lot 1 (cache par fournisseur, coupe-circuit, métriques) : fait et relu.
+- Lot 2 (parseur, profils, classement) : fait.
+- Lot 3 (console d'administration) : à faire.
+- Ensuite : relecture de sécurité, recette complète, image `:sha-<commit>`
+  (publication autorisée pour cette livraison, jamais `latest`, aucun
+  déploiement chez l'utilisateur).

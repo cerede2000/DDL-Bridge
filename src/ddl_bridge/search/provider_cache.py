@@ -47,7 +47,9 @@ def canonical_query(query: SearchQuery) -> dict:
     }
 
 
-def provider_key(instance: Instance, query: SearchQuery) -> str:
+def provider_key(instance: Instance, query: SearchQuery, secrets: str = "") -> str:
+    """``secrets`` : contenu actuel des fichiers de secrets, relus par les sources
+    à chaque appel."""
     raw = json.dumps(
         [
             CACHE_FORMAT,
@@ -55,6 +57,7 @@ def provider_key(instance: Instance, query: SearchQuery) -> str:
             instance.manifest.version,
             instance.fingerprint,
             instance.code_digest,
+            secrets,
             canonical_query(query),
         ],
         sort_keys=True,

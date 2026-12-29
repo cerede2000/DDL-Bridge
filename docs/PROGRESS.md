@@ -52,3 +52,15 @@ Validation locale :
   contrôles Compose/Docker et recette réelle impossibles ici. Le smoke
   Docker vérifie désormais les imports. Plugins externes non présents
   dans le dépôt. RDT du lab, serveur et endpoints Movix non sollicités.
+
+### Évolution 2026-12-29 (base 270489f)
+
+- [x] Lot 1 : cache par fournisseur (migration 0006), coupe-circuit, métriques ;
+      douze défauts trouvés en relecture corrigés (circuits du flux RSS séparés,
+      verdicts tardifs ignorés, release aberrante isolée, secrets relus dans la
+      clé de cache, appels identiques partagés…).
+- [x] Lot 2 : détails HDR/audio/sous-titres/édition, filtres et classement de
+      profils (`PROFILES.md`), limites. 526 tests, Ruff et Mypy au vert.
+- [ ] Lot 3 : console d'administration.
+- [ ] Recette, image et livrables.
+

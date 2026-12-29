@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from conftest import catalog_provider, start_server
 from ddl_bridge.net.http import Exchange, RateLimited
 from ddl_bridge.profiles import Profile
-from ddl_bridge.sdk import Media, MediaType, SearchOutcome, SearchQuery
+from ddl_bridge.sdk import Media, MediaType, ProviderError, SearchOutcome, SearchQuery
 from ddl_bridge.search.health import CircuitBreaker, classify, failed_only
 from ddl_bridge.search.metrics import latency_summary
 
@@ -260,3 +261,151 @@ async def test_diagnostics_keep_old_fields_and_add_metrics(bridge_factory, tmp_p
     assert body["search"]["requests"] == 2
     assert body["cache"]["entries"] == 1
     assert body["last_qualification"]["newznab"]["provider_reports"][0]["cached"] is True
+
+
+# Défauts relevés par la relecture du lot 1.
+
+
+def test_late_verdicts_do_not_change_a_circuit_that_moved_on():
+    clock = Clock()
+    breaker = CircuitBreaker(threshold=1, cooldown=10, clock=clock)
+    slow, quick = breaker.acquire("s"), breaker.acquire("s")
+    breaker.failure("s", "server", ticket=quick)
+    breaker.success("s", slow)  # appel parti avant l'ouverture
+    assert breaker.state("s")["state"] == "open"
+    breaker.failure("s", "rate_limited", 5000, ticket=slow)
+    assert breaker.state("s")["retry_in_seconds"] == 10
+
+
+def test_only_the_probe_releases_the_probe():
+    clock = Clock()
+    breaker = CircuitBreaker(threshold=1, cooldown=10, clock=clock)
+    before = breaker.acquire("s")
+    breaker.failure("s", "server")
+    clock.now += 11
+    probe = breaker.acquire("s")
+    assert probe.probe
+    breaker.release("s", before)
+    assert not breaker.acquire("s")
+    breaker.release("s", probe)
+    assert breaker.acquire("s")
+
+
+def test_retry_after_does_not_inflate_the_backoff():
+    clock = Clock()
+    breaker = CircuitBreaker(threshold=1, cooldown=10, clock=clock)
+    breaker.failure("s", "server", retry_after=900)
+    clock.now += 901
+    breaker.failure("s", "server", ticket=breaker.acquire("s"))
+    assert breaker.state("s")["retry_in_seconds"] == 20
+
+
+def test_a_network_failure_is_not_read_as_an_old_refusal():
+    assert classify(OSError(), [Exchange(401)])[0] == "network"
+
+
+async def test_a_dead_feed_does_not_suspend_the_search(bridge_factory, tmp_path):
+    services = (await build(bridge_factory, tmp_path)).services
+    provider = services.registry.get("source0").provider
+
+    async def broken(limit):
+        raise ConnectionError("flux mort")
+
+    provider.recent = broken
+    for _ in range(3):
+        services.db.execute("DELETE FROM kv WHERE key = 'rss'")
+        await services.engine.refresh_recent()
+    assert services.engine.breaker.state("source0:recent")["state"] == "open"
+    assert services.engine.breaker.state("source0")["state"] == "closed"
+    assert services.engine.metrics.provider("source0").snapshot()["searches"] == 0
+    # Une passe incomplète est retentée bientôt, pas au prochain intervalle.
+    until = services.db.fetchone("SELECT expires_at FROM kv WHERE key = 'rss'")["expires_at"]
+    assert until - time.time() <= 60
+    services.engine.breaker.reset("source0")
+    assert services.engine.breaker.state("source0:recent")["state"] == "closed"
+
+
+async def test_our_own_budget_is_not_held_against_a_source_that_answers(bridge_factory, tmp_path):
+    server, url = status_server(200)
+    try:
+        services = (await build(bridge_factory, tmp_path, search_budget_seconds=0.5)).services
+
+        async def busy(provider, original, query):
+            await provider.http.get(url + "/recherche")
+            await asyncio.sleep(5)
+            return []
+
+        behave(services, "source0", busy)
+        for number in range(4):
+            result = await services.engine.search(Profile(), movie(f"Film {number}"))
+            assert result.reports[0].status == "timeout"
+        assert services.engine.breaker.state("source0")["state"] == "closed"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_a_partial_answer_without_result_is_neutral(bridge_factory, tmp_path):
+    services = (await build(bridge_factory, tmp_path)).services
+
+    async def partial(provider, original, query):
+        return SearchOutcome(status="partial", releases=[])
+
+    behave(services, "source0", partial)
+    for _ in range(4):
+        await services.engine.search(Profile(), movie("Film"), refresh=True)
+    assert services.engine.breaker.state("source0")["state"] == "closed"
+
+
+async def test_one_broken_release_does_not_break_the_search(bridge_factory, tmp_path):
+    services = (await build(bridge_factory, tmp_path, 2)).services
+
+    async def absurd(provider, original, query):
+        releases = await original(query)
+        huge = releases[0].model_copy(update={"size": 10**30, "ref": "enorme"})
+        return [huge, *releases]
+
+    behave(services, "source0", absurd)
+    result = await services.engine.search(Profile(), movie("Film"))
+    assert [r.status for r in result.reports] == ["ok", "ok"]
+    assert result.reports[0].rejected == {"illisible": 1}
+    assert len(result.groups[0].members) == 2
+
+
+async def test_refreshes_of_the_same_question_share_one_call(bridge_factory, tmp_path):
+    services = (await build(bridge_factory, tmp_path, cache_ttl_seconds=0)).services
+
+    async def slow(provider, original, query):
+        await asyncio.sleep(0.05)
+        return await original(query)
+
+    calls = behave(services, "source0", slow)
+    first, second = await asyncio.gather(
+        services.engine.search(Profile(), movie("Film"), refresh=True),
+        services.engine.search(Profile(), movie("Film"), refresh=True),
+    )
+    assert len(calls) == 1
+    assert len(first.groups) == len(second.groups) == 1
+    await services.engine.search(Profile(), movie("Film"), refresh=True)
+    assert len(calls) == 2  # une question posée après coup repart vers la source
+
+
+async def test_new_secrets_open_a_new_cache_entry_and_close_the_circuit(bridge_factory, tmp_path):
+    services = (await build(bridge_factory, tmp_path)).services
+    instance = services.registry.get("source0")
+    secret = ["ancien"]
+    instance.secrets = lambda: secret[0]
+
+    async def refused(provider, original, query):
+        if secret[0] == "ancien":
+            raise ProviderError("refusé")
+        return await original(query)
+
+    calls = behave(services, "source0", refused)
+    for _ in range(3):
+        result = await services.engine.search(Profile(), movie("Film"))
+    assert len(calls) == 1  # erreur en cache, puis rien de plus
+    secret[0] = "nouveau"
+    result = await services.engine.search(Profile(), movie("Film"))
+    assert result.reports[0].status == "ok" and len(calls) == 2
+    assert services.engine.breaker.state("source0")["state"] == "closed"

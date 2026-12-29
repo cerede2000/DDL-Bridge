@@ -1,0 +1,66 @@
+# Exemple complet de profils. Rien n'est obligatoire : ne garder que l'utile.
+# Référence : docs/PROFILES.md. Copier vers /config/profiles.yaml.
+profiles:
+  # Appliqué aux jetons Stremio « default » : tout, sans filtre.
+  default: {}
+
+  # Sonarr et Radarr (Newznab). Laisser large : leurs Custom Formats choisissent.
+  arr:
+    exclude_cam: true
+
+  # Variante propre aux séries (remplace « arr » pour les séries).
+  arr-series:
+    exclude_cam: true
+    max_size_gb: 25
+
+  # Lecture dans un navigateur : compatibilité avant qualité.
+  navigateur:
+    require_french_audio: true
+    resolutions: ["1080p", "720p"]
+    excluded_video_codecs: [AV1]
+    excluded_hdr: [DV]
+    excluded_audio_codecs: [TrueHD, DTS-HD, DTS-X]
+    exclude_packs: false
+    exclude_cam: true
+    video_codec_order: [x264, unknown, x265]
+    audio_codec_order: [AAC, AC3, EAC3, unknown]
+    sort: [video_codec, audio_codec, resolution, source]
+    max_results: 8
+    max_per_resolution: 4
+
+  # Android TV (matériel récent, H.265 et HDR lisibles).
+  androidtv:
+    require_french_audio: true
+    resolutions: ["2160p", "1080p"]
+    sources: [REMUX, BluRay, WEB-DL, HDLight, WEBRip, BDRip]
+    max_size_gb: 40
+    exclude_cam: true
+    language_order: [VFF, TRUEFRENCH, VFI, VF, FRENCH, MULTI, VFQ, VOSTFR]
+    resolution_order: ["2160p", "1080p"]
+    provider_priority: []   # identifiants d'instances, la préférée d'abord
+    sort: [language, resolution, source]
+    max_results: 10
+
+  # Films : une variante de « androidtv ».
+  androidtv-movie:
+    require_french_audio: true
+    resolutions: ["2160p", "1080p"]
+    max_size_gb: 60
+    exclude_cam: true
+    sort: [language, resolution, source, size_desc]
+    max_results: 10
+
+  # Qualité maximale 4K HDR.
+  uhd:
+    resolutions: ["2160p"]
+    hdr: [HDR]              # toute la famille HDR, Dolby Vision compris
+    unknown:
+      hdr: reject
+      size: keep
+    min_size_gb: 8
+    video_codecs: [x265, AV1]
+    hdr_order: [DV, HDR10+, HDR10, HLG]
+    audio_codec_order: [TrueHD, DTS-X, DTS-HD, EAC3]
+    source_order: [REMUX, BluRay, WEB-DL]
+    sort: [source, hdr, audio_codec, size_desc]
+    max_results: 6

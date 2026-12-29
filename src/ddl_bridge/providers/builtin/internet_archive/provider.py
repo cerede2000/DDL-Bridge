@@ -11,9 +11,18 @@ from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, ConfigDict
 
+from ddl_bridge.net.http import FetchError
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.providers.builtin.common import release_from_name
-from ddl_bridge.sdk import Candidate, MediaType, Provider, ProviderError, Release, SearchQuery
+from ddl_bridge.sdk import (
+    Candidate,
+    MediaType,
+    Provider,
+    ProviderError,
+    Release,
+    SearchOutcome,
+    SearchQuery,
+)
 
 _OPEN_LICENSE = ("creativecommons.org/publicdomain", "creativecommons.org/licenses")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -71,10 +80,15 @@ class InternetArchiveProvider(Provider):
         docs = response.json().get("response", {}).get("docs", [])
         return [d["identifier"] for d in docs if _ID_RE.match(d.get("identifier", ""))]
 
-    async def _releases(self, identifier: str) -> list[Release]:
-        response = await self.http.get(f"{self.config.base_url}/metadata/{identifier}")
+    async def _releases(self, identifier: str) -> list[Release] | None:
+        """None : la fiche n'a pas pu être lue (à ne pas confondre avec vide)."""
+        try:
+            response = await self.http.get(f"{self.config.base_url}/metadata/{identifier}")
+        except FetchError as exc:
+            self.log.warning("fiche illisible (%s)", type(exc).__name__)
+            return None
         if response.status != 200:
-            return []
+            return None
         data = response.json()
         metadata = data.get("metadata") or {}
         if not metadata or not self._allowed(identifier, metadata):
@@ -108,7 +122,7 @@ class InternetArchiveProvider(Provider):
             )
         return releases
 
-    async def search(self, query: SearchQuery) -> list[Release]:
+    async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome:
         if query.media_type == MediaType.SERIES:
             return []  # pas de numérotation d'épisodes fiable
         titles = list(query.media.all_titles()) if query.media else []
@@ -120,8 +134,16 @@ class InternetArchiveProvider(Provider):
             return []
         clause = " AND (" + " OR ".join(f'title:("{t}")' for t in cleaned) + ")"
         releases: list[Release] = []
-        for identifier in await self._identifiers(clause, "downloads desc", self.config.max_items):
-            releases += await self._releases(identifier)
+        identifiers = await self._identifiers(clause, "downloads desc", self.config.max_items)
+        unread = 0
+        for identifier in identifiers:
+            found = await self._releases(identifier)
+            unread += found is None
+            releases += found or []
+        if unread and unread == len(identifiers):
+            raise ProviderError("aucune fiche lisible")
+        if unread:
+            return SearchOutcome(status="partial", releases=releases)
         return releases
 
     async def recent(self, limit: int) -> list[Release]:
@@ -129,7 +151,7 @@ class InternetArchiveProvider(Provider):
         for identifier in await self._identifiers(
             "", "publicdate desc", min(limit, self.config.max_items)
         ):
-            releases += await self._releases(identifier)
+            releases += await self._releases(identifier) or []
         return releases[:limit]
 
     async def get_links(self, release: Release) -> list[Candidate]:
