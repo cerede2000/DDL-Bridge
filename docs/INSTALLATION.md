@@ -86,49 +86,68 @@ Fixez une version (`DDL_BRIDGE_IMAGE=…:sha-xxxxxxx`), sauvegardez `/data`
 
 ### Mise à jour et retour arrière depuis Cockpit
 
+Trois scripts, sans `.env` obligatoire : [`scripts/stack/`](../scripts/stack).
 Dans le terminal de Cockpit, pour une pile `/server/stacks/ddlbridge/compose.yml`
-et un service `ddl-bridge`. Aucune commande ci-dessous ne supprime de volume :
-**ne jamais utiliser `down -v`**.
+et un service `ddl-bridge`. Aucun ne supprime de volume ; **ne jamais utiliser
+`docker compose down -v`**.
+
+```bash
+# Une fois : récupérer les scripts au commit livré (remplacer COMMIT).
+sudo -i
+mkdir -p /server/stacks/ddlbridge/outils && cd /server/stacks/ddlbridge/outils
+for f in common.sh backup.sh update.sh rollback.sh; do
+  curl -fsSLO https://raw.githubusercontent.com/cerede2000/DDL-Bridge/COMMIT/scripts/stack/$f
+done
+
+# Mettre à jour : sauvegarde, puis remplacement du seul service ddl-bridge.
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX /server/stacks/ddlbridge
+```
+
+`update.sh` tire l'image (rien n'est modifié si elle est introuvable), lance
+`backup.sh`, remplace la ligne `image:` de `ddl-bridge` dans le fichier Compose,
+recrée ce service, attend qu'il soit sain et affiche `/version`.
+
+`backup.sh` seul écrit `/server/stacks/ddlbridge/sauvegarde-AAAAMMJJ-HHMMSS`
+(lisible par root seulement, car elle contient les secrets) :
+
+| Élément | Contenu |
+|---|---|
+| `image.txt` | image en service, digest, commit, étiquette locale `ddl-bridge-retour:…` |
+| fichiers Compose, `.env` s'il existe | tels quels |
+| `config/`, `profiles/` | `providers.yaml`, `profiles.yaml`, plugins |
+| `data/` | base SQLite, secrets générés, jetons |
+| `secrets-fichiers/` | secrets fournis par des variables `*_FILE` |
+
+#### Retour arrière
 
 ```bash
 cd /server/stacks/ddlbridge
-
-# 1. Noter l'image actuelle (elle sert au retour arrière).
-grep -nE 'image:|DDL_BRIDGE_IMAGE' compose.yml .env 2>/dev/null
-docker compose images ddl-bridge
-
-# 2. Sauvegarder base, secrets, configuration et fichiers de la pile.
-S=sauvegarde-$(date +%Y%m%d-%H%M)
-mkdir -m 700 "$S"
-docker compose stop ddl-bridge
-docker compose cp ddl-bridge:/data "$S/data"
-docker compose cp ddl-bridge:/config "$S/config"
-cp -a compose.yml "$S/"; cp -a .env "$S/" 2>/dev/null || true
-docker compose start ddl-bridge
+ls -d sauvegarde-*           # prendre celle faite AVANT la mise à jour
+bash outils/rollback.sh sauvegarde-AAAAMMJJ-HHMMSS
 ```
 
-3. Dans `compose.yml` (ou `.env` si l'image y est définie), remplacer l'image par
-   `ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX`.
+Le script remet l'image d'avant **par son digest** (le tag `:test` a pu bouger)
+et le `profiles.yaml` sauvegardé : les anciennes versions refusent les champs
+qu'elles ne connaissent pas, comme `max_results`. Il vérifie d'abord que
+l'ancienne image sait lire ce fichier, sauvegarde l'état actuel, et laisse tels
+quels `providers.yaml`, les plugins, les secrets, `.env` et la base.
 
-```bash
-# 4. Tirer et redémarrer ce seul service.
-docker compose pull ddl-bridge
-docker compose up -d --no-deps ddl-bridge
+| Option | À utiliser seulement si |
+|---|---|
+| `--with-config` | `providers.yaml` ou un plugin a été modifié depuis et l'ancienne version le refuse |
+| `--with-database` | la base est abîmée, ou l'ancienne image ne démarre pas dessus. **Tout ce qui a été créé depuis la sauvegarde est perdu** (releases, NZB émis, remises) : RDT peut alors contenir des tâches que le bridge ne connaît plus |
 
-# 5. Vérifier.
-docker compose ps ddl-bridge
-docker compose exec ddl-bridge python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8787/version').read())"
-docker compose logs --since 5m ddl-bridge
-```
+La base n'a pas besoin d'être restaurée pour revenir à `270489f` ni à
+`98e14d6` : elles lisent le schéma actuel (vérifié par `lab/rollback_test.sh`).
 
-`/version` doit annoncer le commit complet commençant par `XXXXXXX`.
-
-**Retour arrière** : remettre l'image notée à l'étape 1. Si elle se terminait par
-`:test`, ce tag a bougé avec la publication : mettre
-`ghcr.io/cerede2000/ddl-bridge-fr:sha-270489f`. Puis
-`docker compose pull ddl-bridge && docker compose up -d --no-deps ddl-bridge`.
-La base migrée reste lisible par `sha-270489f` (vérifié : mêmes releases, GUID,
-NZB et remises) ; la sauvegarde ne sert que si la base est abîmée.
+Sans sauvegarde d'avant la mise à jour, pour revenir à `270489f` : retirez de
+`profiles.yaml` les champs apparus depuis (`min_size_gb`, `video_codecs`,
+`excluded_video_codecs`, `audio_codecs`, `excluded_audio_codecs`, `sources`,
+`excluded_sources`, `hdr`, `excluded_hdr`, `unknown`, `exclude_packs`,
+`exclude_cam`, `language_order`, `resolution_order`, `source_order`,
+`video_codec_order`, `audio_codec_order`, `hdr_order`, `provider_priority`,
+`sort`, `max_results`, `max_per_resolution`), puis remettez l'ancienne
+ligne `image:`.
 
 ### Passer à la version de l'audit de 00f212e
 
