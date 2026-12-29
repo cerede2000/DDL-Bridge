@@ -1,0 +1,10 @@
+sdk_version: "1.1"
+id: lab_js
+name: Essai de rendu JavaScript
+version: 1.0.0
+entrypoint: provider:LabJsProvider
+capabilities: [search, links]
+domains: []
+timeout_seconds: 30
+dependencies: []
+description: Plugin du banc FlareSolverr ; il ne lit qu'une page synthétique.

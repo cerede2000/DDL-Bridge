@@ -1,0 +1,44 @@
+# Banc jetable : vrai FlareSolverr, page JavaScript synthétique, image du bridge.
+# Réseau sans Internet, sans navigateur manuel ni proxy de sortie.
+name: ddl-flaresolverr-test
+
+services:
+  flaresolverr:
+    image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    networks: [rendu]
+
+  pages:
+    image: ${DDL_BRIDGE_IMAGE:?}
+    entrypoint: [/app/.venv/bin/python, /lab/pages.py]
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["./pages.py:/lab/pages.py:ro"]
+    networks: [rendu]
+
+  ddl-bridge:
+    image: ${DDL_BRIDGE_IMAGE:?}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DEMO: "true"
+      DEMO_MEDIA_URL: http://pages:8000
+      FLARESOLVERR_ENABLED: "true"
+      FLARESOLVERR_URL: http://flaresolverr:8191/v1
+      FLARESOLVERR_TIMEOUT_MS: "20000"
+      FLARESOLVERR_MAX_CONCURRENCY: "1"
+      MANUAL_BROWSER_ENABLED: "false"
+    volumes:
+      - data:/data
+      - ./config:/config:ro
+    networks: [rendu]
+
+volumes:
+  data:
+
+networks:
+  rendu:
+    internal: true

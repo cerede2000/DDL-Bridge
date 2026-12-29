@@ -24,6 +24,13 @@ fi
 
 "${compose[@]}" up -d --wait --wait-timeout 90
 base="http://127.0.0.1:${BRIDGE_HOST_PORT}"
+# « ! grep » ne fait pas échouer un script sous « set -e » : d'où cette fonction.
+absent() {
+  if grep "$@"; then
+    echo "présent alors qu'interdit" >&2
+    exit 1
+  fi
+}
 get() { curl --noproxy '*' -fsS "$@"; }
 
 "${compose[@]}" exec -T ddl-bridge test -s /app/LICENSE -a -s /app/THIRD_PARTY_NOTICES.md
@@ -46,7 +53,7 @@ nzb_url="$(grep -o '<enclosure url="[^"]*"' <<<"$results" | head -1 | cut -d'"' 
   sed "s#http://ddl-bridge:8787#$base#; s/&amp;/\&/g")"
 nzb="$(get "$nzb_url")"
 grep -q 'x-ddl-post' <<<"$nzb"
-! grep -q '\.mp4' <<<"$nzb"
+absent -q '\.mp4' <<<"$nzb"
 
 # Console : page servie, données réservées à la clé, commit de l'image annoncé.
 adminkey="$(sed -n 's/^Clé de diagnostic      : //p' <<<"$keys")"
@@ -59,8 +66,8 @@ label="$(docker image inspect "$DDL_BRIDGE_IMAGE" \
 get "$base/version" | grep -qF "\"revision\":\"$label\""
 
 logs="$("${compose[@]}" logs ddl-bridge)"
-! grep -qF "$apikey" <<<"$logs"
-! grep -qF "$token" <<<"$logs"
-! grep -qF "$adminkey" <<<"$logs"
-! grep -qE ' (ERROR|Traceback)' <<<"$logs"
+absent -qF "$apikey" <<<"$logs"
+absent -qF "$token" <<<"$logs"
+absent -qF "$adminkey" <<<"$logs"
+absent -qE ' (ERROR|Traceback)' <<<"$logs"
 echo "smoke : OK"
