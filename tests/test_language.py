@@ -579,3 +579,48 @@ async def test_quality_ranking_can_be_turned_off(bridge_factory, tmp_path, ranki
         # Ordre stable, sans égard à la qualité : celui des identifiants.
         ids = [g.primary.id for g in result.groups]
         assert ids == sorted(ids)
+
+
+class Remote(BaseHTTPRequestHandler):
+    bodies: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        type(self).bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        body = b'{"releases": []}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.mark.parametrize("opted", [False, True])
+async def test_remote_service_receives_new_fields_only_on_request(
+    bridge_factory, tmp_path, tmdb, opted
+):
+    Remote.bodies = []
+    server, url = start_server(Remote)
+    entry = {
+        "id": "distant",
+        "type": "remote_http",
+        "enabled": True,
+        "private_hosts": ["127.0.0.1"],
+        "config": {"url": url, "search_titles": opted},
+    }
+    try:
+        bridge = await bridge_factory([entry], tmdb_api_key="k")
+        services = local(bridge.services, tmdb)
+        await services.engine.search(Profile(), await movie(services))
+    finally:
+        server.shutdown()
+        server.server_close()
+    if opted:
+        asked_for = [b["search_title"] for b in Remote.bodies]
+        assert asked_for == ["Very Bad Trip", "The Hangover", "Lendemain de veille"]
+        assert Remote.bodies[0]["language"] == "fr-FR"
+    else:
+        [body] = Remote.bodies
+        assert set(body) == {"media", "media_type", "text", "season", "episode"}
+        assert set(body["media"]) == {"type", "imdb_id", "tmdb_id", "title", "titles", "year"}

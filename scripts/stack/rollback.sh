@@ -80,9 +80,14 @@ data_mount="$(mount_of /data)"
 # refusés sont affichés.
 providers_check='import sys, yaml
 from pydantic import ValidationError
+from ddl_bridge.providers import registry
 from ddl_bridge.providers.registry import InstanceConfig
 try:
     document = yaml.safe_load(sys.stdin.buffer.read()) or {}
+    # Une version sans groupes refuse tout le document qui en contient.
+    known = {"providers"} | ({"groups"} if hasattr(registry, "GroupConfig") else set())
+    if extra := sorted(set(document) - known):
+        sys.exit("champs refusés : " + ", ".join(map(str, extra)))
     for entry in document.get("providers") or []:
         InstanceConfig.model_validate(entry)
 except ValidationError as error:
@@ -99,7 +104,7 @@ read_providers() {
   fi
 }
 read_providers | docker run --rm -i --network none --entrypoint python "$image" -c "$providers_check" ||
-  fail "l'image d'avant ne sait pas lire providers.yaml (interaction_url par exemple) : retirez ces champs, ou relancez avec --with-config ; rien n'a été modifié"
+  fail "l'image d'avant ne sait pas lire providers.yaml (search_language, groups ou interaction_url par exemple) : retirez ces champs, ou relancez avec --with-config ; rien n'a été modifié"
 
 # Dossier de profils dédié : seulement si l'image d'avant sait le lire.
 environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid")"
