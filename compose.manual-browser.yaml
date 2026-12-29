@@ -39,7 +39,7 @@ services:
     networks: [manual-control, manual-egress]
     depends_on: [manual-egress]
     healthcheck:
-      test: [CMD, python, -c, "import os, urllib.request; key=open(os.environ['MANUAL_BROWSER_KEY_FILE']).read().strip(); r=urllib.request.Request('http://127.0.0.1:8790/health',headers={'Authorization':'Bearer '+key}); urllib.request.urlopen(r,timeout=3).close()"]
+      test: [CMD, python, -c, "import os, urllib.request; key=os.environ.get('MANUAL_BROWSER_KEY') or open(os.environ['MANUAL_BROWSER_KEY_FILE']).read().strip(); r=urllib.request.Request('http://127.0.0.1:8790/health',headers={'Authorization':'Bearer '+key}); urllib.request.urlopen(r,timeout=3).close()"]
       interval: 30s
       timeout: 5s
       retries: 3

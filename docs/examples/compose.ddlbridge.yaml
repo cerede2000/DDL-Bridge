@@ -1,0 +1,93 @@
+# Pile complète pour /server/stacks/ddlbridge/compose.yml : le bridge, le
+# navigateur manuel et son proxy de sortie. Sans fichier .env.
+#
+# Avant de remplacer ton fichier : reporte dans « ddl-bridge » tes variables, tes
+# volumes, tes ports et tes réseaux actuels (lignes marquées « À REPRENDRE »).
+# Ne change pas le nom du projet ni celui des volumes : la base, les clés et les
+# remises en cours y sont.
+#
+# À placer à côté : seccomp-profile.json (contrib/manual-browser/ du dépôt) et
+# deux clés différentes, chacune produite par « openssl rand -hex 32 ».
+services:
+  ddl-bridge:
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 200
+    environment:
+      # À REPRENDRE : toutes tes variables actuelles (PUBLIC_URL, clés, RDT_…).
+      MANUAL_BROWSER_ENABLED: "true"
+      MANUAL_BROWSER_URL: http://manual-browser:8790
+      MANUAL_BROWSER_KEY: CLE_NAVIGATEUR
+      MANUAL_EGRESS_KEY: CLE_PROXY
+    ports:
+      - "127.0.0.1:8787:8787" # À REPRENDRE : ta ligne actuelle
+    volumes:
+      - data:/data # À REPRENDRE : tes volumes actuels
+      - ./config:/config:ro
+    # À REPRENDRE : tes réseaux actuels, plus « manual-control ».
+    networks: [default, manual-control]
+
+  manual-browser:
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX-browser
+    init: true
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+      - /data:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    shm_size: 256m
+    mem_limit: 2g
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp-profile.json
+    environment:
+      MANUAL_BROWSER_KEY: CLE_NAVIGATEUR
+    networks: [manual-control, manual-egress]
+    depends_on: [manual-egress]
+    healthcheck:
+      test: [CMD, python, -c, "import os, urllib.request; r=urllib.request.Request('http://127.0.0.1:8790/health',headers={'Authorization':'Bearer '+os.environ['MANUAL_BROWSER_KEY']}); urllib.request.urlopen(r,timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  manual-egress:
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX
+    entrypoint: [python, -m, ddl_bridge.manual_browser.egress]
+    command: []
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      MANUAL_EGRESS_KEY: CLE_PROXY
+    networks: [manual-egress, manual-outbound]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1',3129),2).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  data: # À REPRENDRE : ta déclaration actuelle
+
+networks:
+  default: {}
+  manual-control:
+    internal: true
+  manual-egress:
+    internal: true
+  manual-outbound: {}
