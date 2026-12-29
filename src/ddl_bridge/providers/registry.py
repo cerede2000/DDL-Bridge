@@ -28,8 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
-from ddl_bridge.net.safety import HostPolicy
-from ddl_bridge.resolve.renderer import RenderService, ScopedRenderer
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+from ddl_bridge.resolve.renderer import RenderRules, RenderService, ScopedRenderer, page_key
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
 
 log = logging.getLogger("ddl_bridge.providers")
@@ -52,6 +52,11 @@ class InstanceConfig(BaseModel):
     private_hosts: tuple[str, ...] = ()
     timeout_seconds: float | None = Field(default=None, gt=0, le=60)
     allow_render: bool = False
+    # Politique de rendu (0.6.0), facultative et seulement restrictive, sauf
+    # ``render_turnstile_test`` qui ne tolère que les clés d'essai de Cloudflare.
+    render_pages: tuple[str, ...] = Field(default=(), max_length=20)
+    render_wait_seconds: int = Field(default=0, ge=0, le=10)
+    render_turnstile_test: StrictBool = False
     allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
     interaction_url: str = ""
@@ -65,6 +70,25 @@ class InstanceConfig(BaseModel):
     @classmethod
     def _search_language(cls, value: str | None) -> str | None:
         return normalize_language(value) if value and value.strip() else None
+
+    @field_validator("render_pages")
+    @classmethod
+    def _render_pages(cls, pages: tuple[str, ...]) -> tuple[str, ...]:
+        for page in pages:
+            parts = urlsplit(page)
+            if (
+                parts.scheme not in ("http", "https")
+                or not parts.hostname
+                or parts.username
+                or parts.password
+                or parts.query
+                or parts.fragment
+                or not parts.path.startswith("/")
+                or any(c.isspace() for c in page)
+                or page_key(page) is None
+            ):
+                raise ValueError("render_pages : des adresses http(s) avec chemin, sans paramètres")
+        return pages
 
     @field_validator("interaction_url")
     @classmethod
@@ -345,7 +369,17 @@ class ProviderRegistry:
             allow_http2=conf.allow_http2,
             provider_id=conf.id,
         )
-        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render)
+        for page in conf.render_pages:
+            try:
+                host = policy.check_url(page)
+            except BlockedDestination:
+                raise RegistryError("render_pages hors des domaines de l'instance") from None
+            if page.startswith("http://") and host not in private:
+                raise RegistryError("render_pages : https obligatoire hors private_hosts")
+        if conf.render_turnstile_test and not (conf.allow_render and conf.render_pages):
+            raise RegistryError("render_turnstile_test demande allow_render et render_pages")
+        rules = RenderRules(conf.render_pages, conf.render_wait_seconds, conf.render_turnstile_test)
+        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, rules)
         context = ProviderContext(
             conf.id,
             config,
@@ -355,9 +389,15 @@ class ProviderRegistry:
         )
 
         # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
-        def digest(declared: InstanceConfig) -> str:
+        # Absente des empreintes tant qu'elle n'est pas définie : une instance
+        # existante garde la sienne à la mise à jour.
+        render_policy = {"render_pages", "render_wait_seconds", "render_turnstile_test"}
+
+        def digest(declared: InstanceConfig, *, source: bool = False) -> str:
+            unset = {n for n in render_policy if getattr(declared, n) in ((), 0, False)}
             conf_json = declared.model_dump_json(
                 exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
+                | (render_policy if source else unset)
             )
             material = f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}"
             return hashlib.sha256(material.encode()).hexdigest()
@@ -370,9 +410,10 @@ class ProviderRegistry:
         if "search_titles" in conf.config:
             kept = {k: v for k, v in conf.config.items() if k != "search_titles"}
             stable = conf.model_copy(update={"config": kept})
-        source_fingerprint = digest(stable)
+        source_fingerprint = digest(stable, source=True)
         source_variants = frozenset(
-            digest(stable.model_copy(update={"allow_render": flag})) for flag in (False, True)
+            digest(stable.model_copy(update={"allow_render": flag}), source=True)
+            for flag in (False, True)
         )
         service = self.renderer
         render_cache_key = repr(

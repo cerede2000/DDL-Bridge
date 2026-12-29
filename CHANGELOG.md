@@ -2,6 +2,9 @@
 
 ## 0.5.0 — version de test (2026-12-29)
 
+Image `sha-eae918b`, digest
+`sha256:7b696b4330d3ef5485ce04cc5f9a4df8d2230894204d6ec61e2c18600ef65796`.
+
 ### Retiré
 - **Navigateur manuel embarqué** : image `-browser`, `manual-browser` et
   `manual-egress`, overlay `compose.manual-browser.yaml`, vue dans la console.

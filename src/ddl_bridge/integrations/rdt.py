@@ -493,7 +493,7 @@ class DeliveryService:
             return
         if status == 200:
             self._transition(delivery, state="submitted", send_state="accepted", detail="remis")
-            log.info("liens remis à RDT (%d)", len(links))
+            log.info("liens remis à RDT (%d) édition=%s", len(links), delivery.release_id[:12])
             return
         after = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
         if (

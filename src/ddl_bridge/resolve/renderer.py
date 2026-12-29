@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from ddl_bridge.net import safety
 from ddl_bridge.net.http import (
@@ -42,7 +42,7 @@ from ddl_bridge.net.http import (
     queued_time,
 )
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
-from ddl_bridge.resolve.pages import challenge_page, has_password_field
+from ddl_bridge.resolve.pages import challenge_page, has_password_field, only_test_turnstile
 from ddl_bridge.resolve.render_proxy import CHECK_HOST, Lease, RenderProxy
 from ddl_bridge.sdk.rendering import RenderCapability, RenderFailure, RenderResult
 from ddl_bridge.search.health import CircuitBreaker, Ticket
@@ -85,6 +85,48 @@ _SECRET_PARAMETER = re.compile(
 )
 # Le même dans un paramètre de chemin (``/page;jsessionid=…``).
 _SECRET_PATH = re.compile(r";(jsessionid|phpsessid|sid)=", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class RenderRules:
+    """La politique de rendu d'une instance (``providers.yaml``). Vide : tout ce
+    que les domaines de l'instance permettent, comme avant."""
+
+    pages: tuple[str, ...] = ()  # « https://hôte/chemin » ou préfixe finissant par « / »
+    wait_seconds: int = 0  # attente du navigateur après le chargement
+    turnstile_test: bool = False  # tolérer les widgets à clé d'essai Cloudflare
+
+    def eligible(self, url: str) -> bool:
+        if not self.pages:
+            return True
+        target = page_key(url)
+        if target is None:
+            return False
+        scheme, host, port, path = target
+        for page in self.pages:
+            rule = page_key(page)
+            if rule is None or rule[:3] != (scheme, host, port):
+                continue
+            if path == rule[3] or (rule[3].endswith("/") and path.startswith(rule[3])):
+                return True
+        return False
+
+
+def page_key(url: str) -> tuple[str, str, int, str] | None:
+    """(schéma, hôte, port, chemin), ou None pour un chemin ambigu : un « .. »,
+    même encodé, ferait sortir d'un préfixe autorisé."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    path = parts.path or "/"
+    lowered = path.lower()
+    if "\\" in path or "%2f" in lowered or "%5c" in lowered:
+        return None
+    if any(segment in (".", "..") for segment in unquote(path).split("/")):
+        return None
+    return parts.scheme, _host(url), port or (443 if parts.scheme == "https" else 80), path
 
 
 class Verdict(StrEnum):
@@ -152,8 +194,9 @@ class RenderTrace:
     """Les rendus demandés pendant un appel à une source, pour que son bilan ne
     prenne pas un rendu impossible pour une absence de résultat."""
 
-    def __init__(self, deadline: float | None = None) -> None:
+    def __init__(self, deadline: float | None = None, label: str = "-") -> None:
         self.deadline = deadline
+        self.label = label  # édition traitée, pour relier les lignes du journal
         self.outcomes: dict[str, Verdict] = {}  # adresse → dernier verdict
         self.service: set[str] = set()  # échecs du service ou de la configuration
         self.retry_after: float | None = None
@@ -230,7 +273,7 @@ class FlareSolverr:
         return response.status, data
 
     async def request(
-        self, url: str, max_timeout_ms: int, grace: float = 5.0, proxy: str = ""
+        self, url: str, max_timeout_ms: int, grace: float = 5.0, proxy: str = "", wait: int = 0
     ) -> Outcome:
         payload: dict[str, Any] = {
             "cmd": "request.get",
@@ -240,6 +283,8 @@ class FlareSolverr:
         }
         if proxy:
             payload["proxy"] = {"url": proxy}
+        if wait:
+            payload["waitInSeconds"] = wait  # compris dans maxTimeout
         try:
             status, data = await asyncio.wait_for(
                 self.command(payload, MAX_ENVELOPE), max_timeout_ms / 1000 + grace
@@ -327,8 +372,14 @@ class RenderService:
     def enabled(self) -> bool:
         return self.backend is not None
 
-    def scoped(self, provider: str, policy: HostPolicy, allow_render: bool) -> ScopedRenderer:
-        return ScopedRenderer(self, provider, policy, allow_render)
+    def scoped(
+        self,
+        provider: str,
+        policy: HostPolicy,
+        allow_render: bool,
+        rules: RenderRules | None = None,
+    ) -> ScopedRenderer:
+        return ScopedRenderer(self, provider, policy, allow_render, rules)
 
     def restriction_allows(self, host: str) -> bool:
         return not self.allowed_hosts or any(host_matches(host, d) for d in self.allowed_hosts)
@@ -376,6 +427,8 @@ class RenderService:
                 "allow_render": False,
                 "active": False,
                 "domains": [],
+                "pages": [],
+                "turnstile_test": False,
                 "requests": 0,
                 "rendered": 0,
                 "outcomes": {},
@@ -387,6 +440,8 @@ class RenderService:
             "allow_render": scoped.allow_render,
             "active": scoped.available(),
             "domains": self.domains(scoped.policy) if scoped.allow_render else [],
+            "pages": list(scoped.rules.pages),
+            "turnstile_test": scoped.rules.turnstile_test,
             "requests": usage.requests,
             "rendered": usage.rendered,
             "outcomes": dict(usage.outcomes),
@@ -418,7 +473,7 @@ class RenderService:
         self._lanes.put_nowait(lane)
 
     async def through_filter(
-        self, lane: int, lease: Lease, url: str, budget: int, grace: float
+        self, lane: int, lease: Lease, url: str, budget: int, grace: float, wait: int = 0
     ) -> Outcome:
         """Une demande à FlareSolverr, filtrée. La voie n'est rendue qu'à la fin
         de la demande : un appelant annulé n'arrête pas le navigateur distant,
@@ -435,7 +490,8 @@ class RenderService:
         except BaseException:
             self.free_lane(lane)
             raise
-        task = asyncio.create_task(backend.request(url, budget, grace, proxy))
+        extra = {"wait": wait} if wait else {}
+        task = asyncio.create_task(backend.request(url, budget, grace, proxy, **extra))
         self.in_flight += 1
         self._pending.add(task)
 
@@ -569,8 +625,14 @@ class ScopedRenderer:
     """L'accès au rendu d'une instance de fournisseur (``context.renderer``)."""
 
     def __init__(
-        self, service: RenderService, provider: str, policy: HostPolicy, allow_render: bool
+        self,
+        service: RenderService,
+        provider: str,
+        policy: HostPolicy,
+        allow_render: bool,
+        rules: RenderRules | None = None,
     ) -> None:
+        self.rules = rules or RenderRules()
         self.service = service
         self.provider = provider
         # Jamais « tout domaine public » : sans liste, rien n'est permis.
@@ -650,8 +712,16 @@ class ScopedRenderer:
             retry_after=outcome.retry_after,
             truncated=outcome.truncated,
         )
+        label = trace.label if trace is not None else "-"
+        log.info(
+            "rendu pour %s édition=%s : %s (%s, %d ms)",
+            self.provider,
+            label,
+            name,
+            outcome.detail or "-",
+            elapsed,
+        )
         if failure is not None:
-            log.info("rendu pour %s : %s (%s)", self.provider, name, outcome.detail)
             return result
         return replace(
             result, final_url=outcome.url, content=outcome.html.encode(), content_type="text/html"
@@ -662,7 +732,7 @@ class ScopedRenderer:
         if refused := self._refusal(url):
             call.service_fault = True
             return refused
-        if refused := _direct_refusal(source):
+        if refused := self._direct(source):
             # La demande du plugin n'était pas présentable au navigateur : rien
             # n'est reproché à la source.
             call.service_fault = refused.detail in _NOT_THE_SOURCE
@@ -675,6 +745,23 @@ class ScopedRenderer:
         except RateLimited as exc:
             return Outcome(Verdict.RATE_LIMITED, "limite_de_debit", retry_after=exc.retry_after)
         return await self._browse(source, trace, call)
+
+    def _challenge(self, status: int, headers, html: str) -> bool:
+        """Une vérification humaine, hors widget d'essai quand l'instance le permet."""
+        if self.rules.turnstile_test and only_test_turnstile(status, headers, html):
+            return False
+        return challenge_page(status, headers, html)
+
+    def _direct(self, source: Fetched) -> Outcome | None:
+        html = source.body[:MAX_HTML].decode("utf-8", errors="replace")
+        if self._challenge(source.status, source.headers, html):
+            return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
+        if refused := _direct_refusal(source):
+            return refused
+        # Des pages désignées une à une ne sont pas des pages de connexion.
+        if self.rules.pages and has_password_field(html):
+            return Outcome(Verdict.AUTH_REQUIRED, "formulaire_de_connexion")
+        return None
 
     def _refusal(self, url: str) -> Outcome | None:
         if self.revoked:
@@ -705,6 +792,8 @@ class ScopedRenderer:
             )
         ):
             return Outcome(Verdict.NOT_ALLOWED, "parametre_sensible")
+        if not self.rules.eligible(url):
+            return Outcome(Verdict.NOT_ALLOWED, "page_non_eligible")
         return None
 
     def _filter_allows(self, host: str) -> bool:
@@ -764,7 +853,9 @@ class ScopedRenderer:
             if left is not None:
                 budget = min(budget, int((left - MARGIN_SECONDS) * 1000))
                 grace = GRACE_SECONDS
-            if left is not None and budget < min(MIN_RENDER_SECONDS * 1000, backend.timeout_ms):
+            wait = self.rules.wait_seconds
+            floor = min(MIN_RENDER_SECONDS * 1000, backend.timeout_ms) + wait * 1000
+            if (wait or left is not None) and budget < floor:
                 service.free_lane(lane)
                 call.service_fault = True
                 return Outcome(Verdict.TIMEOUT, "delai_restant_insuffisant")
@@ -774,7 +865,7 @@ class ScopedRenderer:
                 private_hosts=self.policy.private_hosts,
                 ports=frozenset({80, 443, target or 80}),
             )
-            outcome = await service.through_filter(lane, lease, url, budget, grace)
+            outcome = await service.through_filter(lane, lease, url, budget, grace, wait)
             call.blocked = tuple(sorted(set(lease.denied) - _BROWSER_OWN_HOSTS))[:8]
             outcome = _through_the_filter(_host(url), lease, outcome)
             judged = True
@@ -820,7 +911,7 @@ class ScopedRenderer:
         if len(html.encode("utf-8", errors="replace")) > MAX_HTML:
             call.service_fault = True
             return Outcome(Verdict.ERROR, "page_trop_volumineuse", status=status, truncated=True)
-        if challenge_page(200, {}, html):
+        if self._challenge(200, {}, html):
             return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine", status=status)
         moved = urlsplit(outcome.url).path != urlsplit(url).path
         if moved and has_password_field(html) and not has_password_field(source.text()):
@@ -873,9 +964,6 @@ def _remaining(deadline: float | None) -> float | None:
 
 def _direct_refusal(source: Fetched) -> Outcome | None:
     """Ce que la réponse HTTP directe interdit de confier au navigateur."""
-    html = source.body[:MAX_HTML].decode("utf-8", errors="replace")
-    if challenge_page(source.status, source.headers, html):
-        return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
     status = source.status
     if status == 401:
         return Outcome(Verdict.AUTH_REQUIRED, "http_401")

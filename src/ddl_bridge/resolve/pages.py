@@ -109,6 +109,29 @@ def challenge_page(status: int, headers, html: str) -> bool:
     )
 
 
+# Clés publiques de Cloudflare « toujours réussies » pour les essais. Elles ne
+# produisent que le jeton factice XXXX.DUMMY.TOKEN.XXXX, qu'un secret de
+# production refuse : une page qui les emploie ne protège rien.
+TURNSTILE_TEST_SITEKEYS = frozenset({"1x00000000000000000000AA", "1x00000000000000000000BB"})
+_SITEKEY = re.compile(r"""sitekey["']?\s*[:=]\s*(["'])([^"'<>]*)\1""", re.IGNORECASE)
+
+
+def only_test_turnstile(status: int, headers, html: str) -> bool:
+    """La page ne porte que des widgets Turnstile à clé d'essai, et rien d'autre
+    ne demande une vérification humaine.
+
+    Chaque mention de « sitekey » doit être une clé d'essai écrite en clair : une
+    clé calculée, absente ou inconnue fait refuser la page.
+    """
+    keys = [match.group(2) for match in _SITEKEY.finditer(html)]
+    if not keys or len(keys) != len(re.findall("sitekey", html, re.IGNORECASE)):
+        return False
+    if any(key not in TURNSTILE_TEST_SITEKEYS for key in keys):
+        return False
+    others = re.sub(r"cf-turnstile(-response)?", "", html, flags=re.IGNORECASE)
+    return not challenge_page(status, headers, others)
+
+
 def is_hoster(url: str, hosters: tuple[str, ...]) -> bool:
     if not clean_url(url):
         return False

@@ -459,7 +459,7 @@ class Resolver:
         resume: InteractionResume | None = None,
         epoch: str = "",
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
-        renders = RenderTrace()
+        renders = RenderTrace(label=item.id[:12])
         try:
             current = await self._bounded(
                 instance.provider.details(item.release), instance.timeout, renders
@@ -749,7 +749,7 @@ class Resolver:
             return Resolution(state=State.ERROR, detail="source_en_pause")
         if work is not None:
             work.add(key)
-        renders = RenderTrace()
+        renders = RenderTrace(label=item.id[:12])
         try:
             result = await self._bounded(
                 self._resolve(instance, item.release, candidate), instance.timeout * 2, renders
@@ -809,6 +809,14 @@ class Resolver:
             self._retire(item)
             return Resolution(state=State.ERROR, detail=SUBSTITUTED)
         self.stats.setdefault(instance.id, Counter())[result.state.value] += 1
+        log.info(
+            "résolution %s édition=%s phase=%s : %s (%s)",
+            instance.id,
+            item.id[:12],
+            "recherche" if _SEARCH.get() else "remise",
+            result.state.value,
+            result.detail or "-",
+        )
         if result.state == State.INTERACTION_REQUIRED or result.operation is not None:
             return result  # no persistent refusal, never an empty result
         ttl = self.ttl
