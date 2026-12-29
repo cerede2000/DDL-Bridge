@@ -323,8 +323,17 @@ async def test_duplicates_from_two_sources_count_once(bridge_factory, tmp_path):
     assert total == 60 and len(set(first + second)) == 60
 
 
-async def test_partial_page_announces_the_rest_and_stays_bounded(bridge_factory, tmp_path):
+def only_count_the_checks(bridge, monkeypatch) -> None:
+    """Ces pages sont coupées par le nombre de vérifications. Le délai, qui dépend
+    de la vitesse de la machine, est mis hors jeu (voir test_pagination_stable)."""
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", 3600)
+
+
+async def test_partial_page_announces_the_rest_and_stays_bounded(
+    bridge_factory, tmp_path, monkeypatch
+):
     bridge = await bridge_factory([catalog_provider(tmp_path, dead(200) + many(60))])
+    only_count_the_checks(bridge, monkeypatch)
     resolver = bridge.services.resolver
     real, asked = resolver.qualify, []
 
@@ -462,11 +471,12 @@ def test_every_shipped_dependency_is_listed():
 # -- Relecture des corrections -----------------------------------------------
 
 
-async def test_pages_cut_by_the_budget_lose_nothing(bridge_factory, tmp_path):
+async def test_pages_cut_by_the_budget_lose_nothing(bridge_factory, tmp_path, monkeypatch):
     dead_uhd = dead(60)
     for item in dead_uhd:  # classées avant les versions valides
         item["name"] = item["name"].replace("1080p", "2160p")
     bridge = await bridge_factory([catalog_provider(tmp_path, dead_uhd + many(60))])
+    only_count_the_checks(bridge, monkeypatch)
     seen, offset, total = [], 0, 1
     while offset < total:
         ids, total = await page(bridge, offset)

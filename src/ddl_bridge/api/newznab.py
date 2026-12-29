@@ -297,28 +297,38 @@ async def usable_groups(
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
     total = previous + len(usable) + remaining
     next_offset = None
-    if remaining and position > start and len(usable) >= skip:
+    if remaining and len(usable) >= skip:
         returned = previous + len(usable)
-        # La suite avance toujours : après des pages vides, le nombre retourné
-        # reste inférieur à l'offset demandé et ferait reculer le client.
-        next_offset = returned if page and returned > offset else offset + limit
+        following = {offset + limit}
+        idle = position == start  # aucune progression sur cette page
+        if not idle:
+            # La suite avance toujours : après des pages vides, le nombre retourné
+            # reste inférieur à l'offset demandé et ferait reculer le client.
+            next_offset = returned if page and returned > offset else offset + limit
+            following.add(next_offset)
+        # Sans aucune progression, la suite est tout de même notée : sinon
+        # « offset » ferait sauter autant de versions jamais rendues.
+        identity = groups[position - 1].primary.id if position else None
         value = json.dumps(
-            {"id": groups[position - 1].primary.id, "returned": returned, "taken": quota.taken}
+            {"id": identity, "returned": returned, "taken": quota.taken, "idle": idle}
         )
-        for following in {next_offset, offset + limit} - {offset}:
-            # La même question posée deux fois peut aller plus ou moins loin :
-            # garder la suite la moins avancée. Un doublon est sans effet, un
-            # résultat sauté est perdu.
+        for target in following - {offset}:
             kept = services.db.fetchone(
                 "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
-                (f"page:{pages}:{following}", time.time()),
+                (f"page:{pages}:{target}", time.time()),
             )
-            if kept and _returned(kept["value"]) < returned:
+            # La même question posée deux fois peut aller plus ou moins loin :
+            # garder la suite la moins avancée. Un doublon est sans effet, un
+            # résultat sauté est perdu. Une suite notée sans progression ne
+            # remplace rien et cède la place à toute autre.
+            if kept and (
+                idle or (_returned(kept["value"]) < returned and not _idle(kept["value"]))
+            ):
                 continue
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
                 (
-                    f"page:{pages}:{following}",
+                    f"page:{pages}:{target}",
                     value,
                     time.time() + services.settings.cache_ttl_positive,
                 ),
@@ -352,6 +362,13 @@ def _returned(cursor: str) -> int:
         return MAX_LIMIT * 1000  # illisible : la remplacer
 
 
+def _idle(cursor: str) -> bool:
+    try:
+        return bool(json.loads(cursor).get("idle"))
+    except (ValueError, AttributeError, TypeError):
+        return True
+
+
 def _resume_at(
     services: Services, groups: list[Group], pages: str, offset: int, quota: Quota
 ) -> tuple[int, int] | None:
@@ -372,6 +389,8 @@ def _resume_at(
             return None
     except (ValueError, KeyError, TypeError):
         return None
+    if identity is None:
+        return (0, 0) if returned == 0 and quota.restore(taken) else None
     for i, group in enumerate(groups):
         if group.primary.id == identity and returned <= i + 1:
             return (i + 1, returned) if quota.restore(taken) else None
