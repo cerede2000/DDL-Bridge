@@ -138,6 +138,8 @@ async function dashboard() {
       ["Cinemeta", i.cinemeta],
       ["Notification", i.webhook ? "configurée" : "non configurée"],
     ])),
+    h("h2", null, "Rendu JavaScript"),
+    rendererCard(d.renderer),
     h("h2", null, "Remises RDT par état"),
     card(null, pairs(Object.entries(d.deliveries))),
     h("h2", null, "Configuration"),
@@ -148,6 +150,28 @@ async function dashboard() {
       ["Candidats exclus", d.excluded_candidates],
     ])),
   ];
+}
+
+function rendererCard(r) {
+  if (!r.enabled) return card(null, h("p", null, "Désactivé (FLARESOLVERR_ENABLED)."));
+  const output = h("pre", { hidden: true });
+  return card(null,
+    pairs([
+      ["Service", r.host],
+      ["Dernier essai", r.last_check ? `${r.last_check.ok ? "réussi" : "en échec"} · ${stamp(r.last_check.at)}` : "aucun depuis le démarrage"],
+      ["Coupe-circuit", `${r.circuit.state} · ${r.circuit.consecutive_failures} échec(s) de suite · reprise dans ${r.circuit.retry_in_seconds} s`],
+      ["Demandes", `${r.requests} · ${r.rendered} rendues · ${r.errors} en échec · ${r.timeouts} délais`],
+      ["Durée moyenne", ms(r.average_ms)],
+      ["En cours", `${r.in_flight} sur ${r.max_concurrency} · ${r.waiting} en attente`],
+      ["Délai maximal", ms(r.timeout_ms)],
+      ["Restriction globale", r.global_restriction.length ? r.global_restriction.join(", ") : "aucune (domaines des fournisseurs)"],
+    ]),
+    h("div", { class: "actions" }, h("button", { type: "button", onclick: run(async () => {
+      const result = await api("renderer/test", { confirm: true });
+      output.textContent = result.steps.map((s) => `${s.ok ? "ok   " : "ÉCHEC"} ${s.step} ${s.detail}`).join("\n");
+      output.hidden = false;
+    }) }, "Tester le rendu")),
+    output);
 }
 
 // -- Fournisseurs ------------------------------------------------------------
@@ -179,6 +203,10 @@ function providerCard(p) {
       ["Écartés (dernière recherche)", p.exclusions.last_search],
       ["Écartés (depuis le démarrage)", p.exclusions.since_start],
       ["Vérification des liens", p.resolutions],
+      ["Rendu JavaScript", !p.renderer.allow_render ? "non autorisé (allow_render)" : p.renderer.active ? `autorisé · ${p.renderer.domains.join(", ") || "aucun domaine"}` : "autorisé, service désactivé"],
+      ["Rendus demandés", p.renderer.requests ? `${p.renderer.requests} · ${p.renderer.rendered} réussis` : "aucun"],
+      ["Refus de rendu", p.renderer.refusals],
+      ["Dernier rendu", p.renderer.last ? `${p.renderer.last.status} ${p.renderer.last.detail} · ${p.renderer.last.host} · ${ms(p.renderer.last.duration_ms)} · ${stamp(p.renderer.last.at)}` : "aucun"],
     ]),
     h("details", null, h("summary", null, "Configuration effective (valeurs sensibles masquées)"),
       h("pre", null, JSON.stringify(p.configuration, null, 2))),

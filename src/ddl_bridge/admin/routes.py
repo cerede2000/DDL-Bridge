@@ -311,6 +311,18 @@ async def test_provider(name: str, request: Request) -> Response:
     return JSONResponse(result)
 
 
+@router.post("/api/renderer/test")
+async def test_renderer(request: Request) -> Response:
+    """Essai du service de rendu sur une page fabriquée par le bridge : aucune
+    adresse n'est saisie ni visitée."""
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
+    _confirmed(await _body(request, Confirm))
+    result = await services.renderer.self_test()
+    security.audit("test_rendu", "ok" if result["ok"] else "echec", principal=principal)
+    return JSONResponse(result)
+
+
 @router.post("/api/providers/{name}/reset")
 async def reset_breaker(name: str, request: Request) -> Response:
     services, security, principal = _guard(request)

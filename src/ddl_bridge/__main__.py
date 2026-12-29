@@ -1,5 +1,5 @@
 """Ligne de commande : ``serve`` (défaut), ``token``, ``keys``, ``check``,
-``egress-proxy`` (sortie du navigateur optionnel)."""
+``renderer-test``, ``egress-proxy`` (sortie du navigateur optionnel)."""
 
 from __future__ import annotations
 
@@ -61,6 +61,43 @@ async def _check(settings: Settings) -> int:
     return 1 if failures else 0
 
 
+async def _renderer_test(settings: Settings, provider: str | None, url: str | None) -> int:
+    """Depuis le conteneur : le service de rendu, puis au besoin l'accès d'un
+    fournisseur à l'une de ses pages. Ne lit ni n'écrit la base."""
+    from ddl_bridge.net.http import DomainLimiter
+    from ddl_bridge.providers.registry import ProviderRegistry
+    from ddl_bridge.resolve.renderer import renderer_from
+
+    limiter = DomainLimiter()
+    service = renderer_from(settings, limiter)
+    registry = ProviderRegistry(limiter, service)
+    try:
+        result = await service.self_test()
+        for step in result["steps"]:
+            print(f"{'ok   ' if step['ok'] else 'ÉCHEC'} {step['step']:<12} {step['detail']}")
+        registry.load(settings.config_dir)
+        for name, message in registry.errors.items():
+            print(f"ERREUR {name} : {message}")
+        for instance in registry.instances.values():
+            if instance.allow_render:
+                domains = ", ".join(service.domains(instance.policy)) or "aucun domaine"
+                print(f"rendu autorisé   {instance.id} : {domains}")
+        if not provider:
+            return 0 if result["ok"] else 1
+        chosen = registry.get(provider)
+        if chosen is None or chosen.renderer is None or not url:
+            print("fournisseur inconnu ou --url absente", file=sys.stderr)
+            return 1
+        await registry.start()
+        page = await chosen.renderer.render(url)
+        detail = page.detail or f"{len(page.html)} caractères reçus"
+        print(f"{'ok   ' if page.ok else 'ÉCHEC'} {provider:<12} {page.status} : {detail}")
+        return 0 if result["ok"] and page.ok else 1
+    finally:
+        await registry.close()
+        await service.close()
+
+
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in value.split(",") if part.strip())
 
@@ -88,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check", help="vérifie la configuration des fournisseurs")
     commands.add_parser("healthcheck", help="interroge /healthz en local")
     commands.add_parser("egress-proxy", help="proxy filtrant du navigateur optionnel")
+    renderer = commands.add_parser("renderer-test", help="essaie le service de rendu JavaScript")
+    renderer.add_argument("--provider", help="essayer l'accès de ce fournisseur")
+    renderer.add_argument("--url", help="une page d'un domaine de ce fournisseur")
     token = commands.add_parser("token", help="gère les jetons Stremio")
     token.add_argument("action", choices=("list", "add", "revoke"))
     token.add_argument("value", nargs="?", help="profil (add) ou identifiant (revoke)")
@@ -114,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "check":
         return asyncio.run(_check(settings))
+    if args.command == "renderer-test":
+        return asyncio.run(_renderer_test(settings, args.provider, args.url))
 
     services = build_services(settings)
     if args.command == "keys":

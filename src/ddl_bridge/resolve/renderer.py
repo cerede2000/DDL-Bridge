@@ -245,7 +245,18 @@ class RenderService:
             "last_check": self.last_check,
         }
 
-    def provider_status(self, scoped: ScopedRenderer) -> dict[str, Any]:
+    def provider_status(self, scoped: ScopedRenderer | None) -> dict[str, Any]:
+        if scoped is None:  # instance construite sans accès au rendu
+            return {
+                "allow_render": False,
+                "active": False,
+                "domains": [],
+                "requests": 0,
+                "rendered": 0,
+                "outcomes": {},
+                "refusals": {},
+                "last": None,
+            }
         usage = self.usage.get(scoped.provider) or _Usage()
         return {
             "allow_render": scoped.allow_render,

@@ -573,3 +573,39 @@ async def test_changed_secrets_drop_the_session(bridge_factory, tmp_path, flare,
     instance.secrets = lambda: "autre-empreinte"
     services.engine._check_credentials(instance)
     assert dict(instance.http._client.cookies) == {}
+
+
+async def test_console_shows_and_tests_the_renderer(bridge_factory, tmp_path, flare, site):
+    bridge = await bridge_factory(
+        [js_provider(tmp_path, f"{site}/search")], **solver_settings(flare)
+    )
+    await search(bridge.services)
+    login = await bridge.client.post("/admin/api/login", json={"key": "admin-key"})
+    headers = {"x-csrf-token": login.json()["csrf"], "origin": "http://bridge.test"}
+    tested = await bridge.client.post(
+        "/admin/api/renderer/test", json={"confirm": True}, headers=headers
+    )
+    assert tested.json()["ok"], tested.text
+    dashboard = (await bridge.client.get("/admin/api/dashboard")).json()["renderer"]
+    assert dashboard["last_check"]["ok"] and dashboard["rendered"] == 1
+    [provider] = (await bridge.client.get("/admin/api/providers")).json()["providers"]
+    assert provider["renderer"]["domains"] == ["127.0.0.1"]
+    export = (await bridge.client.get("/admin/api/export")).text
+    assert f"{site}/search?" not in export and "secret-de-session" not in export
+    refused = await bridge.client.post("/admin/api/renderer/test", json={"confirm": True})
+    assert refused.status_code in (401, 403)
+
+
+async def test_command_line_probe(tmp_path, flare, site, capsys):
+    from ddl_bridge.__main__ import _renderer_test
+
+    path = tmp_path / "config" / "providers.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_providers(path, [js_provider(tmp_path, f"{site}/search")])
+    settings = make_settings(tmp_path, demo=False, **solver_settings(flare))
+    assert await _renderer_test(settings, None, None) == 0
+    assert await _renderer_test(settings, "js", f"{site}/search") == 0
+    assert await _renderer_test(settings, "js", "https://ailleurs.example/") == 1
+    out = capsys.readouterr().out
+    assert "javascript" in out and "rendu autorisé   js : 127.0.0.1" in out
+    assert "not_allowed" in out

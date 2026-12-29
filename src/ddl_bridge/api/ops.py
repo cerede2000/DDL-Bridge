@@ -86,6 +86,13 @@ async def _report(services: Services) -> dict:
         "link_delivery": services.rdt is not None,
         "grab_supported": services.settings.grab_supported,
         "renderer": services.renderer.enabled,
+        "rendering": {
+            **services.renderer.status(),
+            "providers": {
+                i.id: services.renderer.provider_status(i.renderer)
+                for i in services.registry.instances.values()
+            },
+        },
         "deliveries": [
             {
                 "release": d.release_id[:8],
