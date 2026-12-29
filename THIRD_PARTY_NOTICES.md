@@ -31,6 +31,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Ranger (MIT)
+
+Le coupe-circuit par source, le classement par critères ordonnés et une partie
+des marqueurs de formats (`search/health.py`, `search/ranking.py`,
+`parsing/release.py`) s'inspirent de
+[vatax3/ranger](https://github.com/vatax3/ranger) (commit 9885d8a) et ont été
+réécrits pour le bridge.
+
+```
+Copyright (c) 2026 vatax3
+Copyright (c) 2025 spel
+Copyright (c) 2025 10ho
+```
+
+Licence MIT, dont le texte figure à la section précédente.
+
 ## Dépendances Python distribuées dans l'image
 
 Versions verrouillées dans `uv.lock`, non modifiées. Le texte complet de chaque
@@ -47,8 +63,11 @@ licence est dans l'image, sous
 | defusedxml | 0.7.1 | PSF |
 | fastapi | 0.169.1 | MIT |
 | h11 | 0.16.0 | MIT |
+| h2 | 4.4.1 | MIT |
+| hpack | 4.2.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httpx | 0.28.1 | BSD-3-Clause |
+| hyperframe | 6.2.1 | MIT |
 | idna | 3.22 | BSD-3-Clause |
 | opentelemetry-api | 1.46.2 | Apache-2.0 |
 | pydantic | 2.14.4 | MIT |

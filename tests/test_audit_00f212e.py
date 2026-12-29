@@ -284,7 +284,7 @@ async def test_substituted_file_is_refused(bridge_factory, tmp_path):
 async def test_substitution_seen_by_a_search_first(bridge_factory, tmp_path):
     bridge, old = await known(bridge_factory, tmp_path, hoster_film("A"))
     catalog_provider(tmp_path, [hoster_film("B", size="4 GB")])
-    bridge.services.db.execute("DELETE FROM search_cache")
+    bridge.services.db.execute("DELETE FROM provider_cache")
     (new,) = await movie_ids(bridge)
     assert new != old
     assert (await bridge.services.links_for(old, "default"))[0] == []
@@ -348,7 +348,7 @@ async def test_same_content_stays_the_same_release(bridge_factory, tmp_path, cha
     catalog_provider(tmp_path, [SAME_CONTENT[change]])
     links, reason = await bridge.services.links_for(old, "default")
     assert links and reason == ""
-    bridge.services.db.execute("DELETE FROM search_cache")
+    bridge.services.db.execute("DELETE FROM provider_cache")
     assert await movie_ids(bridge) == [old]
 
 
@@ -407,7 +407,7 @@ async def test_healthy_release_is_not_retired(bridge_factory, tmp_path, case):
     services = bridge.services
     seen = set()
     for _ in range(3):
-        services.db.execute("DELETE FROM search_cache")
+        services.db.execute("DELETE FROM provider_cache")
         query = series_query() if "Show" in entry["name"] else movie_query()
         (group,) = (await services.engine.search(Profile(), query)).groups
         links, reason = await services.links_for(group.primary.id, "default")
@@ -659,7 +659,7 @@ async def test_a_mirror_that_leaves_is_not_a_substitution(bridge_factory, tmp_pa
         catalog_provider(tmp_path, [film(links)])
         bridge.services.resolver._links.clear()
         bridge.services.db.execute("DELETE FROM resolutions")
-        bridge.services.db.execute("DELETE FROM search_cache")
+        bridge.services.db.execute("DELETE FROM provider_cache")
         streams = await bridge.streams("tt0000001")
         seen.append(len(streams))
     assert seen == [1, 2, 1, 1]

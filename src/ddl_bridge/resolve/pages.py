@@ -70,6 +70,45 @@ class PageVerdict:
     needs_javascript: bool = False
 
 
+# Défis précis : « challenge-platform » seul est aussi posé par Cloudflare sur
+# des pages ordinaires, et ne suffit pas pour une page servie normalement.
+_CHALLENGE_MARKERS = re.compile(
+    r"cf-turnstile|g-recaptcha|h-captcha|cf-challenge-running|challenge-running|"
+    r"challenge-form|cf_chl_opt|<title>\s*(just a moment|un instant|ddos-guard)",
+    re.IGNORECASE,
+)
+
+
+_CHALLENGE_TEXT = re.compile(
+    r"protege par captcha|verifiez que vous etes humain|verify you are human|"
+    r"je ne suis pas un robot|resolvez le captcha|complete the captcha"
+)
+INTERSTITIAL_TEXT = 1500
+
+
+def has_password_field(html: str) -> bool:
+    page = _Page()
+    page.feed(html)
+    return page.password
+
+
+def challenge_page(status: int, headers, html: str) -> bool:
+    """La réponse demande-t-elle une vérification humaine ?"""
+    if str(headers.get("cf-mitigated", "")).lower() == "challenge":
+        return True
+    if status in (403, 503) and _CAPTCHA_MARKERS.search(html):
+        return True
+    if _CHALLENGE_MARKERS.search(html):
+        return True
+    page = _Page()
+    page.feed(html)
+    text = " ".join(" ".join(page.text).split())
+    # Seulement sur une page courte : un titre d'œuvre peut contenir ces mots.
+    return len(text) < INTERSTITIAL_TEXT and bool(
+        _CHALLENGE_TEXT.search(strip_accents(text.lower()))
+    )
+
+
 def is_hoster(url: str, hosters: tuple[str, ...]) -> bool:
     if not clean_url(url):
         return False

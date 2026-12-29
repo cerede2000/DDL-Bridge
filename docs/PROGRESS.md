@@ -25,3 +25,144 @@ stable, préparation isolée, bascule sous verrou lecteurs/rédacteur, retrait
 des références périmées, maintien des tâches et secrets. Tests synthétiques
 dans `tests/test_hot_reload.py`. Aucune publication ni modification des
 services de l'utilisateur.
+
+### Lot local — SafeHttp HTTP/2 (2026-12-29)
+
+Base vérifiée : main et image déclarée `7cea58c8057a3cdb1da0fb16bd938fd3342c6bec`
+sont la même révision Git. Branche locale `lab/safehttp-http2`. Aucune
+publication GHCR/GitHub, aucune action sur le serveur. Mise à jour limitée :
+opt-in booléen par instance, transport et pool gardé, HTTP/1.1 disponible,
+diagnostic protocole et silence des traces HTTP/2/HPACK, dépendances de
+production verrouillées, recettes Cockpit dans `docs/LAB-HTTP2.md`.
+
+Validation locale :
+- uv 0.11.32, `uv lock --check`, `uv sync --frozen` OK. Installation
+  indépendante `--no-dev --no-editable` OK : h2 4.4.1, httpx 0.28.1,
+  httpcore 1.0.9, hpack 4.2.0, hyperframe 6.2.1 ; licences MIT pour les
+  trois nouveaux paquets, textes présents dans les distributions.
+- Ruff check, format et mypy : OK.
+- Suite complète intermédiaire : 408 tests réussis, couverture 88,06 %
+  (seuil 80 %), 274,51 s ; 14 tests HTTP/2 inclus. Les cinq tests ajoutés
+  ensuite (YAML, Newznab/diagnostic, null, refus, logs) ont été validés avec
+  l'ensemble final de 19 tests ciblés. Pas de seconde exécution complète.
+- TLS/ALPN réel local : H2/H1, repli H1, TLS hostname, DNS/IP et domaine,
+  redirections, en-têtes explicites, buffers, délais, limitation de streams,
+  cookies isolés, refus HTTP et rechargement. Pas de mock du transport.
+- Docker non installé dans l'environnement : image finale non construite,
+  contrôles Compose/Docker et recette réelle impossibles ici. Le smoke
+  Docker vérifie désormais les imports. Plugins externes non présents
+  dans le dépôt. RDT du lab, serveur et endpoints Movix non sollicités.
+
+### Évolution 2026-12-29 (base 270489f)
+
+- [x] Lot 1 : cache par fournisseur (migration 0006), coupe-circuit, métriques ;
+      douze défauts trouvés en relecture corrigés (circuits du flux RSS séparés,
+      verdicts tardifs ignorés, release aberrante isolée, secrets relus dans la
+      clé de cache, appels identiques partagés…).
+- [x] Lot 2 : détails HDR/audio/sous-titres/édition, filtres et classement de
+      profils (`PROFILES.md`), limites. 526 tests, Ruff et Mypy au vert.
+- [x] Lot 3 : console d'administration (`ADMIN.md`), essayée dans Chromium
+      (bureau et mobile).
+- [x] Relecture de sécurité : un défaut grave et cinq moyens corrigés.
+- [x] Mise à jour et retour arrière sur une base écrite par 270489f : GUID,
+      releases, NZB, remises et empreintes identiques.
+- [x] Image locale et banc Prowlarr / Sonarr / Radarr / RDT / AIOStreams /
+      MediaFlow.
+- [x] Image `:sha-98e14d6` publiée (GitHub Actions 52495790563).
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## Correctifs post-audit 0.2.0 (2026-12-29)
+
+- [x] P1 : limites de profil après vérification (`test_limits.py`).
+- [x] P1 : diagnostic sans publication (`test_diagnostic_isolation.py`).
+- [x] P1 : billets du coupe-circuit périmés (`test_breaker_reset.py`).
+- [x] P1 : sauvegarde, mise à jour, retour arrière (`lab/rollback_test.sh`).
+- [x] P2 : dossier de profils dédié (`PROFILES_DIR`).
+- [x] P2 : publication après validation ; PR vers `main`.
+- [x] Relecture indépendante : neuf remarques corrigées. 599 tests, 1 ignoré,
+      couverture 90 %.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## Stabilisation 0.2.2 (2026-12-29)
+
+- [x] P1 : part de délai par fournisseur (`test_provider_isolation.py`).
+- [x] P2 : objets des caches isolés (`test_cache_isolation.py`).
+- [x] P2 : scripts Compose limités au service visé (`test_compose_image.py`,
+      `lab/compose_test.sh`).
+- [x] P2 : pagination (`test_pagination_stable.py`).
+- [x] Relecture Opus : dix constats corrigés.
+- [x] Bancs et essais de l'image ([AUDIT-POST-0.2.1.md](AUDIT-POST-0.2.1.md#validation-commit-f79b626-code-identique-à-la-livraison)).
+- [x] Image publiée `sha-c31dc19` et PR 2.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## 0.3.0 : remises protégées, demandes d'action, navigateur (2026-12-29)
+
+- [x] Intégration des trois lots livrés, deux relectures Opus, défauts corrigés
+      (`test_integration_review.py`).
+- [x] Bac à sable de Chromium et isolation réseau (`lab/manual_browser_test.sh`).
+- [x] Images publiées après essai en CI : `sha-c3677b4` et
+      `sha-c3677b4-browser` (page réelle à travers le proxy).
+- [ ] Recette par l'utilisateur (compose : `examples/compose.ddlbridge.yaml`).
+
+## 0.4.0 : FlareSolverr externe et langue des titres (2026-12-29)
+
+- [x] Service de rendu central, SDK 1.1, domaines dérivés, console,
+      `renderer-test` (`test_renderer.py`).
+- [x] `DDL_SEARCH_LANGUAGE`, groupes, fournisseurs, TMDB, replis
+      (`test_language.py`).
+- [x] Deux revues Opus (rendu : 10 constats ; non-régression : 8), corrigés.
+- [x] Vrai FlareSolverr 3.5.2, banc des Arr, retour arrière depuis la 0.3.0.
+- [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
+- [ ] Recette par l'utilisateur.
+- [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
+- [ ] Publication de la 0.5.0, sur accord.
+
+## Stabilisation 0.2.3 (2026-12-29)
+
+- [x] Lot 1 : une file de vérification par fournisseur (`test_scheduling.py`).
+- [x] Lot 2 : pagination, trois clients d'essai (`test_pagination_clients.py`),
+      vrai Prowlarr/Sonarr/Radarr (`lab/pagination/`).
+- [x] Revue Opus : dix défauts corrigés (`test_scheduling_review.py`).
+- [x] Seconde revue Opus : six défauts corrigés.
+- [x] Suite complète trois fois avec couverture (801 réussis), image, mesures
+      ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
+- [x] Publication de l'image (`sha-1302806`) et PR 2.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## Branche isolée feature/interaction-delivery — 2026-12-29
+
+- [x] CAS de remise RDT, tentative persistée et réconciliation sans renvoi aveugle.
+- [x] Sélection stricte, provenance, contrôles des miroirs au dernier instant.
+- [x] Signaux SDK optionnels, attente SQLite après grab, API privée de reprise/annulation.
+- [x] Recette locale ciblée, matrice des références et limites dans INTERACTION-DELIVERY-LAB.md.
+- [ ] Fusion après lot de Claude, image Docker, validation des versions réelles des plugins.
+- [ ] Adaptations autorisées par plugin pour une session reprise et preuve applicative.
+- [ ] Coordination navigateur dédiée, file avant grab, édition équivalente et nouvelle intention explicite.
+
+### Lot isolé — reprises interactives et éditions équivalentes
+
+Voir [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) : console,
+attentes avant/après grab, hooks SDK, sélection prépublication et tests
+synthétiques. Fusion avec Claude, adaptation des plugins réels et recette
+Docker à faire. Aucune publication/deploiement.
+
+### Lot isolé — navigateur embarqué
+
+- [x] Console interactive, contrôleur Chromium, sessions et fermeture isolées.
+- [x] Proxy de sortie HTTPS limité par session, DNS et adresses publiques.
+- [x] Overlay Compose optionnel, deux clés distinctes et sandbox.
+- [x] Tests synthétiques des contrôles et des routes privées.
+- [ ] Construction/recette Docker et Chromium réel (non disponibles localement).
+- [ ] Fusion Claude et adaptation/reprise métier de chaque plugin.
+
+### 0.4.0 — FlareSolverr externe, langues, SDK 1.1 (2026-12-29)
+
+- [x] FlareSolverr partagé, domaines déduits des fournisseurs, `renderer-test`.
+- [x] Langue des titres cherchés, par fournisseur ou groupe.
+- [x] SDK 1.1 fusionné avec la branche Codex : un seul contrat, `render-check`.
+- [x] Filtre réseau imposé au navigateur ; `FLARESOLVERR_EGRESS_VERIFIED` retiré.
+- [x] Revue de sécurité (Opus) du rendu filtré : huit défauts corrigés.
+- [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
+- [ ] Recette par l'utilisateur.
+- [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
+- [ ] Publication de la 0.5.0, sur accord.

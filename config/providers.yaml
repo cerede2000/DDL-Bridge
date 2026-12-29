@@ -1,8 +1,17 @@
 # Fournisseurs. Tous désactivés par défaut. Voir docs/PROVIDERS.md.
+# Facultatif sur chacun :
+#   search_language: fr-CA   # titre cherché ; sinon groupe, puis DDL_SEARCH_LANGUAGE
+#   allow_render: true       # peut demander au FlareSolverr de rendre SES domaines
+# Facultatif au premier niveau (voir docs/LANGUES.md) :
+# groups:
+#   quebec: {providers: [distant], search_language: fr-CA}
 providers:
   - id: catalogue
     type: json_catalog
     enabled: false
+    # allow_http2: false  # option du client SDK propre à l'instance
+    # interaction_url: https://example.test/account  # page officielle statique facultative
+    # interaction_browser_hosts: []  # hôtes HTTPS supplémentaires exacts pour le navigateur manuel
     config:
       path: /config/catalogue.json
 

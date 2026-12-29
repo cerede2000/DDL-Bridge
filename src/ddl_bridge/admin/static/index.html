@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DDL Bridge FR — Administration</title>
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <main id="login" hidden>
+    <form id="login-form" class="card">
+      <h1>DDL Bridge FR</h1>
+      <p>Administration. Saisir la clé <code>ADMIN_API_KEY</code>.</p>
+      <label>Clé d'administration
+        <input id="login-key" type="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Se connecter</button>
+      <p id="login-error" class="bad" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header>
+      <strong>DDL Bridge FR</strong>
+      <nav id="nav">
+        <a href="#tableau">Tableau de bord</a>
+        <a href="#fournisseurs">Fournisseurs</a>
+        <a href="#recherche">Recherche</a>
+        <a href="#cache">Cache</a>
+        <a href="#profils">Profils</a>
+        <a href="#interactions">Validations</a>
+        <a href="#rdt">RDT Client</a>
+        <a href="#maintenance">Maintenance</a>
+      </nav>
+      <button id="logout" type="button" class="ghost">Déconnexion</button>
+    </header>
+    <p id="notice" role="status" hidden></p>
+    <main id="view"></main>
+  </div>
+  <script src="static/app.js" defer></script>
+</body>
+</html>

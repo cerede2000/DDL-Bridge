@@ -40,8 +40,8 @@ def configure_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
-    # Ces bibliothèques écrivent les URL complètes au niveau INFO/DEBUG.
-    for noisy in ("httpx", "httpcore", "uvicorn.access"):
+    # Les traces réseau et HPACK peuvent exposer des URL ou en-têtes sensibles.
+    for noisy in ("httpx", "httpcore", "h2", "hpack", "hyperframe", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     for name in ("uvicorn", "uvicorn.error"):
         logging.getLogger(name).handlers[:] = []

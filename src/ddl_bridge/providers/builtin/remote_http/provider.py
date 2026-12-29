@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
@@ -22,6 +23,12 @@ from ddl_bridge.sdk import (
     valid_candidates,
 )
 
+_SDK_11_FIELDS: dict[str, Any] = {
+    "language": True,
+    "search_title": True,
+    "media": {"original_title", "original_language", "english_title", "localized", "provenance"},
+}
+
 
 class RemoteHttpConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -29,6 +36,8 @@ class RemoteHttpConfig(BaseModel):
     url: str
     token_file: Path | None = None
     link_domains: tuple[str, ...] = ()
+    # Le service distant cherche ``search_title`` (protocole du SDK 1.1).
+    search_titles: bool = False
 
     def derived_domains(self) -> list[str]:
         return [urlsplit(self.url).hostname or ""]
@@ -56,7 +65,11 @@ class RemoteHttpProvider(Provider):
         return [Release.model_validate(item) for item in data.get("releases", [])[:500]]
 
     async def search(self, query: SearchQuery) -> list[Release] | SearchOutcome:
-        data = await self._call("/v1/search", query.model_dump(mode="json"))
+        # Un service écrit pour le SDK 1.0 reçoit exactement les mêmes champs.
+        payload = query.model_dump(
+            mode="json", exclude=None if self.config.search_titles else _SDK_11_FIELDS
+        )
+        data = await self._call("/v1/search", payload)
         if "status" not in data:
             return self._parse(data)
         if data.get("status") == "verification_required":

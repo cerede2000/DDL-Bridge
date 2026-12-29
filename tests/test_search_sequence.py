@@ -7,7 +7,8 @@ from collections import Counter
 from xml.etree import ElementTree as ET
 
 from conftest import NS, catalog_provider
-from ddl_bridge.resolve.pipeline import Package, Qualification
+from ddl_bridge.resolve import schedule
+from ddl_bridge.resolve.pipeline import Package
 from ddl_bridge.sdk import MediaType, SearchOutcome
 
 
@@ -98,19 +99,27 @@ async def test_partial_total_not_inflated_and_cursor_keeps_actual_count(
             )
         ]
     )
-    inspected = 0
+    inspected, expired = 0, False
+    real_walk = schedule.walk
 
-    async def qualify(members, states):
-        nonlocal inspected
-        inspected += 1
-        if inspected == 16:
+    async def walk(*args, **kwargs):
+        nonlocal expired
+        expired = False  # chaque demande a son délai
+        return await real_walk(*args, **kwargs)
+
+    async def verify(member, states, result, *, fresh=False, offline=False):
+        nonlocal inspected, expired
+        if not expired:
+            inspected += 1
+            expired = inspected == 16  # le délai tombe à la seizième vérification
+        if expired:
             raise TimeoutError
-        return Qualification(
-            packages=[Package(members[0], "synthetic", [])],
-            verdicts={"catalogue": Counter(hoster_link=1)},
-        )
+        result.packages.append(Package(member, "synthetic", []))
+        result.verdicts["catalogue"] = Counter(hoster_link=1)
+        result.work.add(member.id)
 
-    monkeypatch.setattr(bridge.services.resolver, "qualify", qualify)
+    monkeypatch.setattr(schedule, "walk", walk)
+    monkeypatch.setattr(bridge.services.resolver, "verify", verify)
     response, root = await request(bridge, t="movie", q="Lab", limit=20)
     first = [i.findtext("guid") for i in root.findall("channel/item")]
     assert len(first) == 15
@@ -173,7 +182,7 @@ async def test_series_timeout_and_negative_cache_do_not_affect_movie(bridge_fact
     assert response.headers["X-DDL-Search-Cached"] == "true"
     assert response.headers["X-DDL-Search-Partial"] == "true"
     # Simule uniquement l'expiration du cache dans la base de test.
-    bridge.services.db.execute("UPDATE search_cache SET expires_at = 0")
+    bridge.services.db.execute("UPDATE provider_cache SET expires_at = 0")
     slow = False
     assert len(await bridge.items(t="tvsearch", q="Lab")) == 1
 

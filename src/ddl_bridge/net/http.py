@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
@@ -19,6 +22,8 @@ import httpx
 
 from ddl_bridge import __version__
 from ddl_bridge.net.safety import BlockedDestination, GuardedBackend, HostPolicy, origin
+
+log = logging.getLogger("ddl_bridge.net.http")
 
 USER_AGENT = f"ddl-bridge/{__version__}"
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
@@ -50,6 +55,8 @@ class Fetched:
     headers: httpx.Headers
     body: bytes
     truncated: bool = False
+    http_version: str | None = None  # protocole de la réponse, non celui demandé
+    anonymous_get: bool = False  # ni cookie, secret ou en-tête propre, redirections comprises
 
     @property
     def content_type(self) -> str:
@@ -71,6 +78,74 @@ class Fetched:
 
     def json(self) -> Any:
         return json.loads(self.body)
+
+
+@dataclass(frozen=True)
+class Exchange:
+    """Ce qu'un appel a obtenu, sans URL ni contenu."""
+
+    status: int
+    retry_after: float | None = None
+
+
+_observed: ContextVar[list[Exchange] | None] = ContextVar("ddl_http_exchanges", default=None)
+MAX_OBSERVED = 32
+
+
+class QueueClock:
+    """Temps passé à attendre le quota d'un domaine : il n'est pas imputé à la
+    source. Il ne compte que si aucune de ses requêtes n'est en cours, car une
+    source qui attend derrière elle-même est lente, pas lésée. La valeur est
+    lisible pendant l'attente."""
+
+    def __init__(self) -> None:
+        self._total = 0.0
+        self._waiting = 0
+        self._running = 0
+        self._since: float | None = None  # début de l'attente en cours
+
+    def _change(self, waiting: int = 0, running: int = 0) -> None:
+        now = time.monotonic()
+        if self._since is not None:
+            self._total += now - self._since
+        self._waiting += waiting
+        self._running += running
+        self._since = now if self._waiting and not self._running else None
+
+    def enter(self) -> None:
+        self._change(waiting=1)
+
+    def leave(self) -> None:
+        self._change(waiting=-1)
+
+    def start(self) -> None:
+        self._change(running=1)
+
+    def stop(self) -> None:
+        self._change(running=-1)
+
+    def add(self, seconds: float) -> None:
+        self._total += seconds
+
+    def seconds(self) -> float:
+        current = 0.0 if self._since is None else time.monotonic() - self._since
+        return self._total + current
+
+
+queued_time: ContextVar[QueueClock | None] = ContextVar("ddl_http_queued", default=None)
+
+
+@contextmanager
+def observe() -> Iterator[list[Exchange]]:
+    """Relève les statuts reçus pendant un appel à une source, pour distinguer
+    une panne d'une réponse vide. Propre à la tâche asyncio en cours.
+    """
+    seen: list[Exchange] = []
+    token = _observed.set(seen)
+    try:
+        yield seen
+    finally:
+        _observed.reset(token)
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -119,17 +194,28 @@ class SafeHttp:
         timeout: float = 10.0,
         max_redirects: int = 5,
         max_attempts: int = 2,
+        allow_http2: bool = False,
+        provider_id: str | None = None,
+        allowed_origin: tuple[str, str, int | None] | None = None,
     ) -> None:
         self.policy = policy
+        self.allowed_origin = allowed_origin
+        self._sessions: list[SafeHttp] = []
+        self._timeout = timeout
         self.limiter = limiter or DomainLimiter()
         self.max_redirects = max_redirects
         self.max_attempts = max_attempts
-        transport = httpx.AsyncHTTPTransport(trust_env=False)
+        self.allow_http2 = allow_http2
+        self.provider_id = provider_id
+        self.last_response: dict[str, str | int | bool] | None = None
+        transport = httpx.AsyncHTTPTransport(trust_env=False, http1=True, http2=allow_http2)
         # Remplace le pool pour brancher la résolution vérifiée. La version
         # de httpx est bornée et un test vérifie que le garde-fou s'applique.
         transport._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
             network_backend=GuardedBackend(policy),
+            http1=True,
+            http2=allow_http2,
             max_connections=20,
             keepalive_expiry=5.0,
         )
@@ -143,7 +229,26 @@ class SafeHttp:
         )
 
     async def close(self) -> None:
+        for session in self._sessions:
+            await session.close()
+        self._sessions.clear()
         await self._client.aclose()
+
+    def session_for_origin(self, url: str) -> SafeHttp:
+        """New isolated cookie jar locked to one official origin (one per account)."""
+        self.policy.check_url(url)
+        if self.allowed_origin is not None:
+            raise ValueError("session already scoped")
+        session = SafeHttp(
+            self.policy,
+            self.limiter,
+            timeout=self._timeout,
+            allow_http2=self.allow_http2,
+            provider_id=self.provider_id,
+            allowed_origin=origin(url),
+        )
+        self._sessions.append(session)
+        return session
 
     def clear_cookies(self) -> None:
         self._client.cookies.clear()
@@ -167,10 +272,13 @@ class SafeHttp:
         current = url
         current_headers = dict(headers or {})
         visited: set[str] = set()
+        anonymous = True  # sur toute la chaîne, pas seulement le dernier saut
         for _hop in range(self.max_redirects + 1):
             result = await self._attempts(
                 method, current, current_headers, json_body, data, content, max_bytes, truncate
             )
+            anonymous = anonymous and result.anonymous_get
+            result.anonymous_get = anonymous
             if not follow_redirects or result.status not in _REDIRECTS:
                 return result
             location = result.headers.get("location")
@@ -201,15 +309,32 @@ class SafeHttp:
         self, method, url, headers, json_body, data, content, max_bytes, truncate
     ) -> Fetched:
         host = self.policy.check_url(url)
+        if self.allowed_origin is not None and origin(url) != self.allowed_origin:
+            raise BlockedDestination("origine de session interdite")
         idempotent = method in ("GET", "HEAD", "PROPFIND")
         attempts = self.max_attempts if idempotent else 1
         for attempt in range(1, attempts + 1):
             self.limiter.check(host)
             try:
-                async with self.limiter.semaphore(host):
+                semaphore = self.limiter.semaphore(host)
+                clock = queued_time.get()
+                if clock is not None:
+                    clock.enter()
+                try:
+                    await semaphore.acquire()
+                    if clock is not None:
+                        clock.start()
+                finally:  # une attente interrompue compte aussi
+                    if clock is not None:
+                        clock.leave()
+                try:
                     result = await self._once(
                         method, url, headers, json_body, data, content, max_bytes, truncate
                     )
+                finally:
+                    if clock is not None:
+                        clock.stop()
+                    semaphore.release()
             except (httpx.HTTPError, httpcore.ConnectError, OSError) as exc:
                 if attempt >= attempts:
                     raise FetchError(f"erreur réseau ({type(exc).__name__})") from exc
@@ -234,14 +359,59 @@ class SafeHttp:
         request = self._client.build_request(
             method, url, headers=headers, json=json_body, data=data, content=content
         )
+        started = time.monotonic()
         response = await self._client.send(request, stream=True)
+        if (seen := _observed.get()) is not None and len(seen) < MAX_OBSERVED:
+            retry_after = parse_retry_after(response.headers.get("retry-after"))
+            seen.append(Exchange(response.status_code, retry_after))
         try:
             body, truncated = bytearray(), False
             if method != "HEAD":
                 body, truncated = await _read(response, max_bytes, truncate)
-            return Fetched(response.status_code, url, response.headers, bytes(body), truncated)
+            return Fetched(
+                response.status_code,
+                url,
+                response.headers,
+                bytes(body),
+                truncated,
+                http_version=response.http_version,
+                anonymous_get=(
+                    method == "GET"
+                    and set(request.headers)
+                    <= {
+                        "host",
+                        "connection",
+                        "accept",
+                        "accept-encoding",
+                        "user-agent",
+                        "accept-language",
+                        "range",
+                    }
+                ),
+            )
         finally:
             await response.aclose()
+            if self.provider_id is not None:
+                # Rien d'autre que les champs synthétiques : pas de chemin, de
+                # query string, d'en-têtes ni de valeur provenant du corps.
+                info: dict[str, str | int | bool] = {
+                    "host": request.url.host,
+                    "status": response.status_code,
+                    "http_version": response.http_version,
+                    "http2_requested": self.allow_http2,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                }
+                self.last_response = info
+                log.debug(
+                    "provider=%s host=%s status=%d http_version=%s "
+                    "http2_requested=%s duration_ms=%d",
+                    self.provider_id,
+                    info["host"],
+                    info["status"],
+                    info["http_version"],
+                    info["http2_requested"],
+                    info["duration_ms"],
+                )
 
 
 async def _read(response: httpx.Response, max_bytes: int, truncate: bool) -> tuple[bytearray, bool]:

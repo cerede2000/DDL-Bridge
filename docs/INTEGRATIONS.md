@@ -75,30 +75,28 @@ MEDIAFLOW_URL=https://mediaflow.exemple.fr
 MEDIAFLOW_API_PASSWORD=…
 ```
 
-## FlareSolverr (facultatif, désactivé)
+## FlareSolverr (facultatif, désactivé) — SDK 1.1
 
-Sert uniquement à afficher une page qui a besoin de JavaScript. Il n'est jamais
-appelé pour un CAPTCHA, un 403 ou un 429. Il faut l'activer globalement, lister
-les domaines, et mettre `allow_render: true` sur le fournisseur.
-
-Mode recommandé, avec filtrage réseau :
+Sert uniquement à afficher une page HTML publique qui a besoin de JavaScript,
+pour les fournisseurs qui ont `allow_render: true`, sur leurs propres domaines.
+Jamais pour un CAPTCHA, un 403 ou un 429, et jamais avec une session. Une
+instance FlareSolverr existante convient : le bridge lui impose son filtre
+réseau à chaque rendu.
 
 ```ini
 FLARESOLVERR_ENABLED=true
-FLARESOLVERR_ALLOWED_HOSTS=exemple.org
+FLARESOLVERR_URL=http://flaresolverr:8191/v1
 ```
+
+Domaines, réseau, essai, pannes et limites : [FLARESOLVERR.md](FLARESOLVERR.md).
+Recette en une commande, sans RDT ni secret, depuis le conteneur actif :
 
 ```bash
-docker compose --profile browser up -d
+docker exec ddl-bridge ddl-bridge render-check \
+  --provider INSTANCE_DE_TEST \
+  --url https://DOMAINE_DE_TEST_AUTORISE/js-test \
+  --marker BRIDGE_JS_READY
 ```
-
-FlareSolverr est alors sur un réseau sans accès extérieur ; sa seule issue est
-le proxy `egress`, qui n'autorise que ces domaines, sur les ports 80 et 443, et
-refuse les services de CAPTCHA. Les sous-ressources d'autres domaines sont donc
-bloquées : ajoutez-les à la liste si une page en a besoin.
-
-Avec une instance FlareSolverr existante (`FLARESOLVERR_URL`), **ce filtrage ne
-s'applique pas** au navigateur.
 
 ## Notification (facultative)
 

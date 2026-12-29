@@ -8,11 +8,48 @@ et `enabled: true` pour être active. Champs communs :
 | `private_hosts` | noms ou IP privés que cette instance a le droit de joindre |
 | `domains` | domaines publics ajoutés à ceux du manifeste |
 | `timeout_seconds` | délai propre (60 s au plus) |
-| `allow_render` | autorise le navigateur optionnel pour ses pages |
+| `allow_render` | peut faire rendre ses pages par [FlareSolverr](FLARESOLVERR.md), sur ses seuls domaines |
+| `search_language` | langue des titres cherchés, voir [LANGUES.md](LANGUES.md) |
+| `allow_http2` | booléen strict, `false` par défaut, négociation HTTP/2 pour le client SDK de cette instance |
 | `config` | réglages propres au type |
 
 Sans `private_hosts`, toute adresse privée, locale ou de métadonnées cloud est
 refusée. `ddl-bridge check` signale les instances non chargées.
+
+### HTTP/2 (option par instance)
+
+Le champ est au même niveau que `allow_render`, pas dans `config`.
+Il accepte uniquement les booléens YAML (pas une chaîne ou un entier).
+L'absence du champ équivaut à `false`. Le modèle Pydantic expose ce champ
+dans son schéma JSON. Exemple sur un catalogue autorisé :
+
+```yaml
+providers:
+  - id: catalogue-h2
+    type: json_catalog
+    enabled: true
+    allow_http2: true
+    config:
+      url: https://fichiers.example.org/catalogue.json
+```
+
+Le client SDK négocie HTTP/2 par ALPN sur TLS, avec HTTP/1.1 disponible.
+Il ne s'agit pas d'une tentative de repli après un refus applicatif.
+Les 403, 429 et demandes de validation humaine restent visibles ; aucune
+nouvelle tentative n'est introduite. Les sondes génériques de liens et
+les clients RDT, métadonnées, rendu et notifications conservent HTTP/1.1.
+Le garde-fou DNS/IP est commun aux deux protocoles, et la limite de requêtes
+par domaine s'applique à chaque stream, pas seulement à chaque connexion.
+
+`Fetched.http_version` expose le protocole de réponse (champ optionnel
+ajouté en fin de dataclass, SDK 1.0 inchangé). Dans les diagnostics JSON
+privés, `allow_http2` et `last_http_response` indiquent le réglage et la dernière
+réponse terminée du client de l'instance (null avant toute réponse).
+Le journal DEBUG du module `ddl_bridge.net.http` contient uniquement
+l'identifiant, l'hôte, le statut, le protocole négocié, le réglage et la durée.
+Le rechargement à chaud remplace le client si le réglage change.
+
+
 
 ## Identité d'une édition
 
@@ -159,8 +196,140 @@ puis déclarer l'instance avec `trusted: true`. Exemple complet :
 **Un plugin importé est du code de confiance, pas un bac à sable** : relisez-le.
 Aucune dépendance n'est installée automatiquement.
 
+## SDK 1.1
+
+Ajouts facultatifs ; un plugin 1.0 fonctionne sans changement.
+
+- **Titres par langue** : capacité `search_titles`, `query.search_title` et
+  `query.language`. Voir [LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin).
+- **Rendu JavaScript, erreurs typées, sessions** : [plus bas](#sdk-11--rendu-public-avant-la-création-dun-candidat).
+
 ## Profils de filtrage
 
-`config/profiles.yaml` : `require_french_audio`, `languages`, `resolutions`,
-`providers`, `max_size_gb`. Le profil `arr`, s'il existe, s'applique à Newznab.
-Chaque jeton Stremio porte un profil (`ddl-bridge token add <profil>`).
+Filtres, classement et limites de `config/profiles.yaml` : voir
+[PROFILES.md](PROFILES.md).
+
+## SDK 1.1 — rendu public avant la création d'un candidat
+
+Le plugin ne connaît ni l'adresse de FlareSolverr ni ses limites : il remet au
+bridge la réponse HTTP qu'il a reçue, si elle a besoin de JavaScript.
+
+```python
+self.http.clear_cookies()  # le rendu n'accepte qu'un GET anonyme
+page = await self.http.get(url)
+if 'id="resultats"' not in page.text():  # votre marqueur métier
+    rendered = await self.context.renderer.render(page)
+    if rendered.ok:
+        html = rendered.text()
+    # sinon rendered.failure : voir le tableau ci-dessous
+```
+
+`ProviderContext(provider_id, config, http, logger, renderer=None)` reste
+compatible avec les quatre arguments du SDK 1.0. Le registre (y compris lors
+du rechargement) fournit un `PageRenderer` limité aux droits de l'instance.
+`Candidate.needs_render` est uniquement un indice pour la résolution des liens :
+il ne sert pas au catalogue, aux détails ni aux métadonnées.
+
+Imports publics :
+
+```python
+from ddl_bridge.sdk import (
+    SDK_VERSION,
+    Fetched,
+    PageRenderer,
+    RenderCapability,
+    RenderFailure,
+    RenderResult,
+    InteractionRequired,
+    InteractionSignal,
+    OperationSignal,
+    ProviderOperationError,
+    SafeHttp,
+    RateLimited,
+    parse_retry_after,
+)
+```
+
+Signatures (asynchrones) :
+
+- `PageRenderer.capability(url: str) -> RenderCapability` : vérifie configuration,
+  politique et résolution DNS actuelle ; `allowed` ne prouve pas que le service
+  est joignable. `reason` est un `RenderFailure` en cas de refus.
+- `PageRenderer.render(source: Fetched) -> RenderResult` : `source` est la
+  réponse d'un GET reçue avec `self.http`, **en 200, en HTML, complète et sans
+  cookie ni en-tête d'authentification**. Son adresse ne porte ni fragment,
+  ni identifiants, ni paramètre ressemblant à un secret (`sid`, `token`,
+  `apikey`…) ; `?q=film&page=2` convient. Le plugin doit connaître le marqueur
+  JavaScript métier, distinct d'une vérification humaine.
+- `RenderResult` : `source_status: int`, `status: int | None` (statut annoncé
+  par le service de rendu), `final_url: str | None` (contrôlée, absente en cas
+  d'échec), `content: bytes`, `content_type: str | None` (`text/html`),
+  `truncated: bool`, `duration_ms: int`, `failure: RenderFailure | None`,
+  `retry_after: float | None` ; `ok` et `text()` (UTF-8). Limite DOM 512 Kio,
+  enveloppe API 2 Mio. Un résultat en échec ne contient aucun HTML. Ne jamais
+  journaliser la réponse, le chemin ni le contenu. Les échecs attendus sont
+  retournés, `asyncio.CancelledError` se propage.
+
+| `RenderFailure` | Sens |
+|---|---|
+| `disabled` | FlareSolverr non configuré |
+| `instance_denied` | `allow_render` absent, ou instance rechargée |
+| `destination_denied` | hors des domaines de l'instance, adresse interne, port, paramètre sensible |
+| `unsafe_egress` | le rendu n'est pas passé par le filtre du bridge : résultat jeté |
+| `not_html`, `too_large` | la réponse directe ou le DOM ne convient pas |
+| `http_error` | la page a répondu autre chose que 200 (`source_status`) |
+| `human_verification` | vérification humaine : lever `InteractionRequired` |
+| `authentication_required` | page de connexion, ou réponse obtenue avec des cookies |
+| `rate_limited` | 429 ; respecter `retry_after` |
+| `unavailable`, `timeout`, `invalid_response` | le service de rendu ou le chargement a échoué |
+
+Le bridge retient la cause : une recherche dont le rendu a échoué n'est ni
+comptée ni gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
+`Candidate(needs_render=True)` passent par le même service.
+
+- `InteractionRequired(InteractionSignal(stage=..., reason=..., http_status=...))`
+  avant tout `Candidate`, pendant `search`, `details`, `get_links` et `resolve`.
+  `stage` vaut `search`, `login`, `details`, `links` ou `resolve` ; `reason` vaut
+  `human_verification`, `session_expired`, `authentication_required`.
+- `ProviderOperationError(OperationSignal(stage=..., reason=..., http_status=...,
+  retry_after=..., render_failure=...))` pour un échec non interactif. Les motifs
+  sont `validation_failed`, `forbidden`, `unauthorized`, `rate_limited`,
+  `invalid_json`, `http_error`, `render_failed`, `network`, `timeout`.
+  Un blocage n'est pas un catalogue vide. Le rapport de recherche garde le
+  signal et le cache d'erreur est temporaire ; les erreurs de liens n'entrent
+  pas dans le cache de listes de candidats et les verdicts interactifs de
+  résolution ne sont pas persistés. Le code `422` seul ne prouve pas un CAPTCHA.
+
+Voir le plugin exécutable `examples/providers/example_render/` (catalogue
+synthétique, API JSON directe ou HTML avec marqueur JS et repli central).
+La fixture `tests/data/render_sdk/turnstile_422.json` représente le constat
+`validation_failed` + champ `turnstileToken`, pas une capture du corps réel.
+Le plugin réel doit confirmer la structure exacte du JSON officiel.
+
+### Sessions applicatives officielles
+
+Une instance par compte ; pour une session dédiée à une origine :
+`client = self.http.session_for_origin("https://catalog.example")`.
+Il s'agit d'un nouveau `SafeHttp` avec sa propre jar HTTPX et les mêmes quotas,
+DNS vérifié et règles réseau. Le schéma, hôte et port sont verrouillés, même
+lors d'une redirection. Le cookie jar applique domaine, chemin, Secure et
+expiration. Ne créer qu'une session par couple compte/origine et la réutiliser ;
+le registre ferme les enfants au rechargement d'une configuration remplacée.
+Ne pas utiliser les cookies du navigateur ou en exporter/importer. Si l'API
+fournit officiellement un bearer, le garder en mémoire dans l'instance, jamais
+sur le renderer, dans `Release.data`, dans un diagnostic ou une exception.
+
+Le plugin reste responsable du protocole applicatif : durée de vie fournie par
+l'API, empreinte non publique de ses identifiants relus, `asyncio.Lock` par
+session et double contrôle de validité sous verrou avant renouvellement.
+Si fichier secret/compte/configuration change : effacer cookies et bearer et
+invalider la session avant tout appel. En cas de 401 attestant une session
+expirée, invalider seulement la génération qui a échoué et au plus une tentative
+sur demande officielle. Respecter `Retry-After` (`parse_retry_after` et
+`RateLimited`), ne pas tourner en boucle, et retenir un blocage de vérification
+jusqu'à une reprise officielle ou un changement d'identifiants. Le moteur
+change les clés de cache de recherche et de résolution et écarte les listes de
+candidats de l'ancien état lorsque les secrets désignés changent ; il ne valide pas
+l'authentification applicative à la place du plugin. Les méthodes de reprise
+recontrôlent le service, sans secret navigateur, et ne déclenchent pas une
+nouvelle remise si la tâche initiale est déjà terminée/annulée/expirée.

@@ -1,0 +1,47 @@
+# Banc de pagination : Prowlarr, Sonarr et Radarr réels devant une source
+# synthétique. Aucun compte, aucun média, aucun service existant.
+name: ddl-bridge-pagination
+
+x-arr-env: &arr-env
+  PUID: "1000"
+  PGID: "1000"
+  HTTP_PROXY: ${LAB_HTTP_PROXY:-}
+  HTTPS_PROXY: ${LAB_HTTP_PROXY:-}
+  NO_PROXY: localhost,127.0.0.1,ddl-bridge,recorder,prowlarr,sonarr,radarr
+
+services:
+  ddl-bridge:
+    image: ${DDL_BRIDGE_IMAGE:?image à essayer}
+    environment:
+      INTERNAL_URL: http://ddl-bridge:8787
+      PUBLIC_URL: http://ddl-bridge:8787
+      NEWZNAB_API_KEY: lab-newznab-key
+      ADMIN_API_KEY: lab-admin-key
+      STREMIO_TOKEN: lab-stremio-token-000000
+    volumes: ["${PAGINATION_CONFIG:?}:/config:ro"]
+
+  recorder:
+    image: ${DDL_BRIDGE_IMAGE:?image à essayer}
+    entrypoint: [python, /lab/recorder.py, "9000"]
+    volumes: ["./recorder.py:/lab/recorder.py:ro"]
+    healthcheck: {disable: true}
+
+  prowlarr:
+    image: linuxserver/prowlarr:latest@sha256:e89b1e7cabe90c1764742170febaaf01bb8feb2e59c1bbcdb76a3db20fd33c3f
+    environment: {PUID: "1000", PGID: "1000"}
+    ports: ["127.0.0.1:19696:9696"]
+
+  sonarr:
+    image: linuxserver/sonarr:latest@sha256:d6bac2bcea29983e4588289bfcea8264639a7f2fce5d2a71af2c4283c15e9293
+    environment: *arr-env
+    ports: ["127.0.0.1:18989:8989"]
+
+  radarr:
+    image: linuxserver/radarr:latest@sha256:19c62708aa10459ab1a71261e0b3d4827f619a08a6b0d9b10deea854b587f25a
+    environment: *arr-env
+    ports: ["127.0.0.1:17878:7878"]
+
+networks:
+  default:
+    external: true
+    name: ddl-lab

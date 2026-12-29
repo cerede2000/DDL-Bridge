@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Un nouvel envoi rend le précédent inutile.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,6 +22,7 @@ jobs:
         with:
           version: "0.11.32"
           python-version: "3.12"
+      - run: uv lock --check
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -31,4 +37,5 @@ jobs:
       - run: docker compose config -q
       - run: docker compose -f compose.yaml -f compose.test.yaml config -q
       - run: docker compose --profile browser config -q
+      - run: docker compose -f compose.yaml -f compose.profiles.yaml config -q
       - run: scripts/smoke.sh

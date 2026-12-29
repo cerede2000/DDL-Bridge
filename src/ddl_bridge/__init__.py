@@ -1,3 +1,7 @@
 """DDL Bridge FR : indexeur Newznab et addon Stremio pour sources DDL."""
 
-__version__ = "0.1.0"
+import os
+
+__version__ = "0.5.0"
+# Commit de l'image, fourni à la construction.
+__revision__ = os.environ.get("DDL_BRIDGE_REVISION") or "inconnue"

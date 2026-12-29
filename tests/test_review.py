@@ -105,12 +105,11 @@ async def test_new_grab_extends_an_open_delivery(bridge_factory, tmp_path):
     post = "http://x/releases/default/a"
     delivery.expect(post, "default", "a", "A")
     delivery._update(post, deadline_at=time.time() + 60, next_attempt_at=time.time() + 300)
-    delivery._update(post, post_attempted_at=1.0, post_attempts=1)
     delivery.expect(post, "default", "a", "A")
     current = delivery.get(post)
     assert current.deadline_at > time.time() + 3600
     assert current.next_attempt_at < time.time() + 5
-    assert current.post_attempts == 1
+    assert current.post_attempts == 0
 
 
 class Compressed(BaseHTTPRequestHandler):

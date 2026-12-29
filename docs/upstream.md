@@ -19,10 +19,64 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | Mathr81/movix-nuvio-addon | 4261f4e | **aucune** | identifiants de contenu | **Écarté** (aucune licence). |
 | newman2x/WebStreamrMBG | 89dae08 | MIT | modèles de résultat | **Référence**. |
 | Thenewchicken55/nodebrid | a0c975f | MIT | modèles de résultat | **Référence**. |
-| vatax3/ranger | 9885d8a | MIT | `core/netsafety.py`, `core/search.py` | **Référence** : liste de plages bloquées ; réécrit plus strict (IP épinglée, RFC1918 bloqué par défaut). Verrou par clé de recherche repris dans son principe. |
+| vatax3/ranger | 9885d8a (encore la dernière le 2026-12-29) | MIT | `core/{netsafety,search,cache,source_health,ranking,parsing,metadata,formatting}.py`, `main.py`, `templates/{admin,configure}.html`, `tests/test_providers.py` | **Adapté dans le principe, réécrit** : voir « Ranger » ci-dessous. Aucune couche réseau, cache, authentification ni interface reprise. |
 | genevieveringot/darkiarr | 6188abd | MIT | README | **Référence** (séparation indexeur/client). Émulation **écartée**. |
 | cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Image officielle essayée sur le banc, épinglée dans `lab/compose.yaml`, non redistribuée. |
 | FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
+
+## Pagination Newznab (lu le 2026-12-29, pour la 0.2.3)
+
+Code lu aux versions du banc, sans exécution. Chemins sous
+`src/NzbDrone.Core/Indexers/`.
+
+| Projet | Version et commit | Fichiers |
+|---|---|---|
+| Prowlarr | 3.2.1.5871, `51c6aab6474b4c24578b015a620e46743ea5d78b` (identique sur `develop` `0317c7b` pour la pagination) | `HttpIndexerBase.cs`, `IndexerBase.cs`, `Definitions/Newznab/{Newznab,NewznabRequestGenerator,NewznabRssParser,NewznabCapabilitiesProvider}.cs`, `IndexerSearch/ReleaseSearchService.cs`, `IndexerCapabilities.cs` |
+| Sonarr | 4.0.20.3014, `cab419ade8ac7fcab5bf80394ee492abd35d5f5a` | `HttpIndexerBase.cs`, `IndexerBase.cs`, `Newznab/*` |
+| Radarr | 7.1.2.11103, `20851c9cdf742c91a2d2d44a025ff0bf5d86273b` | idem |
+
+Constats :
+
+- Prowlarr ne pagine jamais de lui-même : une demande reçue donne une demande à
+  l'indexeur, avec l'`offset` et le `limit` reçus. Son interface demande 100 puis
+  avance de 100.
+- La taille de page de Sonarr et Radarr vient de `<limits>` : min(100, max) et
+  défaut bornés. Prowlarr la leur retransmet. Les capacités sont gardées 7 jours.
+- Sonarr et Radarr demandent la page suivante seulement si la page est pleine,
+  jusqu'à 1000 résultats et 30 pages. `newznab:response` (offset, total) n'est lu
+  nulle part, aucun en-tête `X-*` non plus.
+- Hors recherche interactive, Prowlarr écarte les éléments sans titre, taille ou
+  catégorie **avant** que Sonarr ou Radarr ne comptent la page.
+- Une erreur sur la page N fait perdre les pages précédentes et désactive
+  l'indexeur quelque temps. Délai HTTP par défaut : 100 s.
+- Les doublons sont retirés par GUID ; aucune troncature à `limit`.
+
+## FlareSolverr (vérifié le 2026-12-29 sur 3.5.2)
+
+`GET /` annonce la version ; `POST /v1` reçoit `{"cmd": "request.get", "url",
+"maxTimeout"}`. `solution.status` vaut toujours 200 et `headers` est vide : un
+refus visible seulement du navigateur ne se lit que dans la page. Les erreurs
+arrivent en HTTP 500 avec `status: "error"` et un message (`Timeout after …`,
+`Cloudflare has blocked this request`). Un défi Cloudflare passé par le service
+est annoncé par `message: "Challenge solved!"`. Une URL `data:` exécute son
+JavaScript, ce qui sert à l'auto-essai sans site. Empreinte essayée :
+`flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767`.
+
+## Cinemeta (vérifié le 2026-12-29)
+
+`/meta/{type}/{imdb}.json` ne rend qu'un `name` en anglais ; `?language=`,
+`?lang=` et `Accept-Language` sont sans effet. Les séries peuvent être redirigées
+vers un second hôte.
+
+## Ranger
+
+| Ranger | Ici | Pourquoi pas une copie |
+|---|---|---|
+| `source_health.py` (suspension après échecs) | `search/health.py` : trois états, sonde unique, nature des échecs, `Retry-After`, billets contre les verdicts tardifs | Besoin plus strict (accès refusés, vérification humaine, flux séparé). |
+| `cache.py` | `search/provider_cache.py` | Cache par fournisseur, lié à la version, à la configuration et aux secrets. |
+| `ranking.py` (critères ordonnés) | `search/ranking.py` | Critères du bridge, ordre historique conservé par défaut. |
+| `parsing.py` (HDR, audio, basse qualité) | `parsing/release.py`, `parsing/traits.py` | Notre parseur reste la référence : `1080p.UHD` reste 1080p, langue inconnue reste inconnue. |
+| `admin.html`, `configure.html` | `admin/` | Aucun code repris ; même idée d'un bilan par source. |
 
 ## RDT déployé
 

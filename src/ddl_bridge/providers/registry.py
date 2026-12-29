@@ -17,20 +17,28 @@ import os
 import re
 import sys
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
+from ddl_bridge.resolve.renderer import RenderService, ScopedRenderer
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
 
 log = logging.getLogger("ddl_bridge.providers")
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 BUILTIN_TYPES = ("json_catalog", "http_index", "internet_archive", "remote_http")
+
+
+class RegistryError(ValueError):
+    """Fixed, non-sensitive registry error (not arbitrary plugin text)."""
 
 
 class InstanceConfig(BaseModel):
@@ -44,7 +52,95 @@ class InstanceConfig(BaseModel):
     private_hosts: tuple[str, ...] = ()
     timeout_seconds: float | None = Field(default=None, gt=0, le=60)
     allow_render: bool = False
+    allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
+    interaction_url: str = ""
+    # Sans effet depuis la 0.5.0 (navigateur manuel retiré) : toujours accepté
+    # pour qu'un providers.yaml existant reste valide.
+    interaction_browser_hosts: tuple[str, ...] = ()
+    # Langue des titres cherchés chez ce fournisseur ; absente : groupe puis globale.
+    search_language: str | None = None
+
+    @field_validator("search_language")
+    @classmethod
+    def _search_language(cls, value: str | None) -> str | None:
+        return normalize_language(value) if value and value.strip() else None
+
+    @field_validator("interaction_url")
+    @classmethod
+    def _interaction_url(cls, value: str) -> str:
+        # Page officielle configurée par l'administrateur, jamais un lien de
+        # téléchargement, un callback, une URL avec secret ou des paramètres.
+        if value:
+            parts = urlsplit(value)
+            if (
+                parts.scheme != "https"
+                or not parts.hostname
+                or parts.username
+                or parts.password
+                or parts.query
+                or parts.fragment
+                or parts.port not in (None, 443)
+                or any(c.isspace() or c in "\\" for c in value)
+            ):
+                raise ValueError("interaction_url doit être une page HTTPS sans paramètres")
+        return value
+
+
+class GroupConfig(BaseModel):
+    """Des fournisseurs qui partagent une langue de recherche."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    providers: tuple[str, ...]
+    search_language: str | None = None
+
+    @field_validator("search_language")
+    @classmethod
+    def _search_language(cls, value: str | None) -> str | None:
+        return normalize_language(value) if value and value.strip() else None
+
+
+def _group_languages(raw: object, known: set[str]) -> tuple[dict[str, list], dict[str, str]]:
+    """(fournisseur → [(groupe, langue)], erreurs par groupe)."""
+    languages: dict[str, list[tuple[str, str]]] = {}
+    errors: dict[str, str] = {}
+    if raw is None:
+        return languages, errors
+    if not isinstance(raw, dict):
+        raise ValueError("groups doit associer un nom à un groupe")
+    for name, entry in raw.items():
+        label = f"groupe {name}" if re.fullmatch(r"[a-z0-9_-]{1,41}", str(name)) else "groupe ?"
+        try:
+            group = GroupConfig.model_validate(entry)
+        except ValidationError as exc:
+            fields = "; ".join(
+                f"{'.'.join(map(str, e['loc']))} ({e['type']})" for e in exc.errors()
+            )
+            errors[label] = f"ValidationError: {fields}"
+            continue
+        if unknown := [p for p in group.providers if p not in known]:
+            errors[label] = f"fournisseur(s) inconnu(s) : {', '.join(unknown)[:200]}"
+        if group.search_language:
+            for provider in group.providers:
+                languages.setdefault(provider, []).append((str(name), group.search_language))
+    return languages, errors
+
+
+def _effective_language(
+    conf: InstanceConfig, groups: list[tuple[str, str]], default: str
+) -> tuple[str, str]:
+    """(langue, origine) : fournisseur, puis groupe, puis réglage global."""
+    if conf.search_language:
+        return conf.search_language, "fournisseur"
+    if not groups:
+        return default, "global"
+    if len({language for _, language in groups}) > 1:
+        listed = ", ".join(f"{name} ({language})" for name, language in groups)
+        raise RegistryError(
+            f"search_language ambiguë : groupes {listed} ; la définir sur le fournisseur"
+        )
+    return groups[0][1], f"groupe {groups[0][0]}"
 
 
 @dataclass
@@ -58,29 +154,39 @@ class Instance:
     timeout: float
     allow_render: bool = False
     fingerprint: str = ""  # configuration et version, pour le cache de recherche
+    code_digest: str = ""  # code d'un plugin externe, pour le seul cache
+    secrets: Callable[[], str] = lambda: ""  # contenu actuel des secrets désignés
+    declared: dict[str, Any] = field(default_factory=dict)  # réglages de l'instance
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
     module_name: str | None = None
+    renderer: ScopedRenderer | None = None
+    search_language: str = DEFAULT_SEARCH_LANGUAGE
+    language_origin: str = "global"
+    search_titles: bool = False  # sait chercher le titre demandé, avec replis
+    source_fingerprint: str = ""  # ce que les images précédentes comparent
+    source_variants: frozenset[str] = frozenset()  # la même source, rendu ou non
+    render_cache_key: str = ""  # réglages du rendu : hors de l'identité des releases
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
     module_part, _, class_name = entrypoint.partition(":")
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", module_part) or not class_name:
-        raise ValueError("entrypoint invalide")
+        raise RegistryError("entrypoint invalide")
     path = directory / f"{module_part}.py"
     spec = importlib.util.spec_from_file_location(
         module_name, path, submodule_search_locations=[str(directory)]
     )
     if spec is None or spec.loader is None:
-        raise ValueError("module introuvable")
+        raise RegistryError("module introuvable")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
         cls = getattr(module, class_name)
         if not (isinstance(cls, type) and issubclass(cls, Provider)):
-            raise ValueError("la classe n'hérite pas de Provider")
+            raise RegistryError("la classe n'hérite pas de Provider")
         return cls
     except BaseException:
         _forget_module(module_name)
@@ -93,20 +199,38 @@ def _forget_module(prefix: str) -> None:
             sys.modules.pop(name, None)
 
 
+def _code_digest(directory: Path) -> str:
+    """Un plugin corrigé ne doit pas resservir ses anciens résultats en cache."""
+    digest = hashlib.sha256()
+    for path in sorted(directory.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
 def _secrets_digest(conf: InstanceConfig) -> str:
     """Empreinte des fichiers de secrets désignés : les changer change les droits."""
     digests = []
     for key, value in sorted(conf.config.items()):
         if key.endswith("_file") and value and Path(str(value)).is_file():
-            digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+            try:
+                digests.append(hashlib.sha256(Path(str(value)).read_bytes()).hexdigest())
+            except OSError:
+                digests.append("illisible")
         if key.endswith("_env") and isinstance(value, str) and value in os.environ:
             digests.append(hashlib.sha256(os.environ[value].encode()).hexdigest())
     return "".join(digests)
 
 
 class ProviderRegistry:
-    def __init__(self, limiter: DomainLimiter) -> None:
+    def __init__(
+        self,
+        limiter: DomainLimiter,
+        renderer: RenderService | None = None,
+        search_language: str = DEFAULT_SEARCH_LANGUAGE,
+    ) -> None:
         self.limiter = limiter
+        self.renderer = renderer or RenderService()
+        self.search_language = search_language
         self.instances: dict[str, Instance] = {}
         self.errors: dict[str, str] = {}
 
@@ -126,11 +250,19 @@ class ProviderRegistry:
             data = yaml.safe_load(content)
             if data is None and not strict:
                 data = {"providers": []}
-            if not isinstance(data, dict) or set(data) != {"providers"}:
+            if not isinstance(data, dict) or not {"providers"} <= set(data) <= {
+                "providers",
+                "groups",
+            }:
                 raise ValueError("document providers invalide")
             if not isinstance(data["providers"], list):
                 raise ValueError("providers doit être une liste")
             entries += data["providers"]
+        known = {str(raw.get("id")) for raw in entries if isinstance(raw, dict)}
+        groups, group_errors = _group_languages(
+            data.get("groups") if content is not None and data else None, known
+        )
+        self.errors.update(group_errors)
         seen: set[str] = set()
         for raw in entries:
             if not isinstance(raw, dict):
@@ -145,11 +277,14 @@ class ProviderRegistry:
             try:
                 conf = InstanceConfig.model_validate(raw)
                 if conf.id in seen:
-                    raise ValueError("identifiant en double")
+                    raise RegistryError("identifiant en double")
                 seen.add(conf.id)
                 if not conf.enabled:
                     continue
-                self.instances[conf.id] = self._build(conf, config_dir)
+                language = _effective_language(conf, groups.get(conf.id, []), self.search_language)
+                instance = self._build(conf, config_dir)
+                instance.search_language, instance.language_origin = language
+                self.instances[conf.id] = instance
             except ValidationError as exc:
                 # Champ et type seulement : la valeur peut être un secret.
                 fields = "; ".join(
@@ -157,8 +292,11 @@ class ProviderRegistry:
                 )
                 self.errors[name] = f"ValidationError: {fields}"
                 log.error("fournisseur %s non chargé (configuration)", name)
+            except RegistryError as exc:
+                self.errors[name] = str(exc)
+                log.error("fournisseur %s non chargé (configuration)", name)
             except Exception as exc:
-                self.errors[name] = f"{type(exc).__name__}: {exc}"
+                self.errors[name] = type(exc).__name__
                 log.error("fournisseur %s non chargé (%s)", name, type(exc).__name__)
 
     def _build(self, conf: InstanceConfig, config_dir: Path) -> Instance:
@@ -169,17 +307,17 @@ class ProviderRegistry:
             directory = config_dir / "providers" / conf.type
             module_name = f"ddl_bridge_plugins_{conf.type.replace('-', '_')}_{uuid.uuid4().hex}"
             if not conf.trusted:
-                raise ValueError("plugin externe : « trusted: true » requis après relecture")
+                raise RegistryError("plugin externe : « trusted: true » requis après relecture")
         manifest = ProviderManifest.load(directory / "manifest.yaml")
         missing = [m for m in manifest.dependencies if importlib.util.find_spec(m) is None]
         if missing:
-            raise ValueError(f"dépendances absentes : {', '.join(missing)}")
+            raise RegistryError(f"dépendances absentes : {', '.join(missing)}")
         # Les modules externes sont isolés par instance : un rechargement
         # n'écrase pas les imports relatifs d'un fournisseur encore utilisé.
         if conf.type in BUILTIN_TYPES:
             module_part, _, class_name = manifest.entrypoint.partition(":")
             if module_part != "provider":
-                raise ValueError("entrypoint intégré invalide")
+                raise RegistryError("entrypoint intégré invalide")
             cls = getattr(importlib.import_module(module_name), class_name)
         else:
             cls = _load_class(directory, manifest.entrypoint, module_name)
@@ -196,14 +334,52 @@ class ProviderRegistry:
         if callable(derived):
             domains += derived()
         policy = HostPolicy(tuple(dict.fromkeys(domains)), frozenset(private))
+        if conf.interaction_url:
+            # Aucun accès à une exception réseau privée pour l'interface.
+            HostPolicy(policy.allowed_domains).check_url(conf.interaction_url)
         timeout = conf.timeout_seconds or manifest.timeout_seconds
-        http = SafeHttp(policy, self.limiter, timeout=timeout)
-        context = ProviderContext(
-            conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
+        http = SafeHttp(
+            policy,
+            self.limiter,
+            timeout=timeout,
+            allow_http2=conf.allow_http2,
+            provider_id=conf.id,
         )
-        fingerprint = hashlib.sha256(
-            f"{conf.model_dump_json()}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
-        ).hexdigest()
+        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render)
+        context = ProviderContext(
+            conf.id,
+            config,
+            http,
+            logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
+            renderer,
+        )
+
+        # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
+        def digest(declared: InstanceConfig) -> str:
+            conf_json = declared.model_dump_json(
+                exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
+            )
+            material = f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}"
+            return hashlib.sha256(material.encode()).hexdigest()
+
+        # ``fingerprint`` sépare les caches. Les références, elles, ne sont
+        # retirées que si la source change : ni le rendu JavaScript ni les
+        # replis de titres ne changent ce qu'elle publie.
+        fingerprint = digest(conf)
+        stable = conf
+        if "search_titles" in conf.config:
+            kept = {k: v for k, v in conf.config.items() if k != "search_titles"}
+            stable = conf.model_copy(update={"config": kept})
+        source_fingerprint = digest(stable)
+        source_variants = frozenset(
+            digest(stable.model_copy(update={"allow_render": flag})) for flag in (False, True)
+        )
+        service = self.renderer
+        render_cache_key = repr(
+            (service.enabled, service.allowed_hosts, service.backend.timeout_ms)
+            if service.backend
+            else None
+        )
         return Instance(
             conf.id,
             conf.type,
@@ -214,7 +390,16 @@ class ProviderRegistry:
             timeout,
             conf.allow_render,
             fingerprint,
+            code_digest="" if conf.type in BUILTIN_TYPES else _code_digest(directory),
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
+            secrets=lambda: _secrets_digest(conf),
+            declared=conf.model_dump(mode="json"),
+            renderer=renderer,
+            search_titles="search_titles" in manifest.capabilities
+            or bool(getattr(config, "search_titles", False)),
+            source_fingerprint=source_fingerprint,
+            source_variants=source_variants,
+            render_cache_key=render_cache_key,
         )
 
     async def start(self) -> None:
@@ -233,6 +418,8 @@ class ProviderRegistry:
 
     @staticmethod
     async def close_instance(instance: Instance) -> None:
+        if instance.renderer is not None:
+            instance.renderer.revoke()
         try:
             await asyncio.wait_for(instance.provider.close(), instance.timeout)
         except Exception as exc:

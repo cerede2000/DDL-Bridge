@@ -22,6 +22,27 @@ de développement). Il remplace toute spécification antérieure.
 8. Rien n'est publié (GitHub, GHCR) et aucun service existant n'est touché sans
    autorisation explicite.
 
+## Repères
+
+- Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
+  métriques, classement). Un échec n'est jamais un résultat vide. Ce qui est
+  gardé ou partagé est copié (`_detached`) : `superseded` se marque en place.
+- Vérification : `resolve/schedule.py` (une file par source, délai commun) ;
+  tout appel à une source passe par `candidates()` ou `resolve()`, qui respectent
+  la pause.
+- Pagination : la reprise désigne des identifiants, pas une position ; contraintes
+  de Prowlarr/Sonarr/Radarr dans `docs/upstream.md`, banc `lab/pagination/`.
+- Identité des releases : ne jamais y faire entrer un détail ajouté au parseur ;
+  l'empreinte d'instance est figée par un test (`tests/test_providers.py`).
+- Console : `admin/` sous `/admin` ; `textContent` seulement, aucun lien ni
+  secret dans une réponse ; elle n'agit jamais sur RDT.
+- Diagnostic (console) : `publish=False` et `Resolver.observer()` ; il n'écrit
+  rien que les sorties lisent. Limites de profil : après vérification
+  (`ranking.Quota`).
+- Exploitation : `scripts/stack/` (essais : `lab/rollback_test.sh`,
+  `lab/compose_test.sh`) ; ne réécrire que l'image du service visé.
+- Docs : `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
+
 ## Commandes
 
 ```bash

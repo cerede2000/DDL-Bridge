@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 
 SECRET_NAMES = (
     "NEWZNAB_API_KEY",
@@ -38,6 +41,9 @@ class Settings(BaseModel):
 
     data_dir: Path = Path("/data")
     config_dir: Path = Path("/config")
+    # Dossier facultatif où la console écrit profiles.yaml ; /config peut alors
+    # rester en lecture seule.
+    profiles_dir: Path | None = None
     bind_host: str = "0.0.0.0"  # noqa: S104 - dans le conteneur ; l'hôte limite l'exposition
     port: int = 8787
 
@@ -57,10 +63,17 @@ class Settings(BaseModel):
     cache_ttl_positive: int = 900
     cache_ttl_negative: int = 120
     cache_ttl_partial: int = 60
+    cache_ttl_error: int | None = None  # erreur temporaire ; vide : cache_ttl_partial
+    cache_ttl_resolution: int = 900  # verdict sur un lien
+    cache_ttl_metadata: int = 7 * 86400
+    cache_max_entries: int = Field(5000, ge=10, le=200_000)
+    circuit_failure_threshold: int = Field(2, ge=1, le=100)
+    circuit_cooldown_seconds: float = Field(300.0, ge=0, le=86400)  # 0 : désactivé
+    circuit_max_cooldown_seconds: float = Field(3600.0, ge=0, le=86400)
     rss_refresh_seconds: int = 900
     config_reload_seconds: float = Field(2.0, ge=0.1, le=60)
     nzb_link_ttl_seconds: int = 14 * 86400
-    max_qualify: int = 40  # vérifications nouvelles par page, en plus de sa taille
+    max_qualify: int = 40  # vérifications neuves par fournisseur, en plus de la page
     qualify_budget_seconds: float = Field(20.0, gt=0, le=80)
     domain_concurrency: int = 2
 
@@ -82,14 +95,35 @@ class Settings(BaseModel):
 
     notify_webhook_url: str = ""
 
+    admin_ui_enabled: bool = True  # console sous /admin, protégée par ADMIN_API_KEY
+    admin_session_ttl: int = Field(8 * 3600, ge=300, le=7 * 86400)
+
+    # Langue des titres cherchés ; surchargeable par fournisseur ou par groupe.
+    ddl_search_language: str = DEFAULT_SEARCH_LANGUAGE
+    # Langue demandée à TMDB ; vide : la langue de recherche globale.
+    tmdb_language: str = ""
+
     flaresolverr_enabled: bool = False
     flaresolverr_url: str = "http://flaresolverr:8191/v1"
-    flaresolverr_timeout_ms: int = 20000
-    flaresolverr_max_concurrency: int = 1
+    flaresolverr_timeout_ms: int = Field(20000, ge=1, le=60000)
+    flaresolverr_max_concurrency: int = Field(1, ge=1, le=16)
     flaresolverr_allowed_hosts: tuple[str, ...] = ()
+    # Nom ou adresse du bridge vus de FlareSolverr, pour le filtre imposé à son
+    # navigateur. Vide : l'adresse du bridge sur le réseau qu'ils partagent.
+    flaresolverr_proxy_host: str = ""
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
+
+    @field_validator("ddl_search_language")
+    @classmethod
+    def _search_language(cls, value: str) -> str:
+        return normalize_language(value) if value.strip() else DEFAULT_SEARCH_LANGUAGE
+
+    @field_validator("tmdb_language")
+    @classmethod
+    def _tmdb_language(cls, value: str) -> str:
+        return normalize_language(value) if value.strip() else ""
 
     _csv_fields = field_validator(
         "rdt_supported_hosters", "rdt_categories", "flaresolverr_allowed_hosts", mode="before"
@@ -106,6 +140,19 @@ class Settings(BaseModel):
         if parts.query or parts.fragment or parts.username:
             raise ValueError("URL sans identifiants ni paramètres attendue")
         return value.rstrip("/")
+
+    @field_validator("flaresolverr_proxy_host")
+    @classmethod
+    def _proxy_host(cls, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,253}|[0-9a-fA-F:]{2,45}", value):
+            raise ValueError("nom d'hôte ou adresse attendu, sans schéma ni port")
+        return value
+
+    @property
+    def profiles_target(self) -> Path:
+        """Là où la console écrit."""
+        return (self.profiles_dir or self.config_dir) / "profiles.yaml"
 
     @property
     def release_base(self) -> str:

@@ -179,7 +179,7 @@ async def test_qualification_timeout_is_reported_without_publishing(bridge, monk
     async def slow(*args, **kwargs):
         await asyncio.sleep(10)
 
-    monkeypatch.setattr(bridge.services.resolver, "qualify", slow)
+    monkeypatch.setattr(bridge.services.resolver, "verify", slow)
     monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", 0.05)
     response = await bridge.client.get(
         "/api", params={"t": "movie", "q": "Sintel", "apikey": "nzb-key"}

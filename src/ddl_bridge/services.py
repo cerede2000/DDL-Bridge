@@ -12,8 +12,9 @@ from collections import Counter
 from ddl_bridge.config import Settings
 from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
-from ddl_bridge.integrations.rdt import DeliveryService, RdtClient
+from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
 from ddl_bridge.metadata.resolver import MetadataResolver
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -21,9 +22,11 @@ from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import host_key
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
-from ddl_bridge.resolve.renderer import FlareSolverrRenderer
-from ddl_bridge.sdk import ResolutionState
-from ddl_bridge.search.engine import SearchEngine, Stored, group_releases
+from ddl_bridge.resolve.renderer import renderer_from
+from ddl_bridge.sdk import InteractionResume, InteractionSignal, ResolutionState, SearchQuery
+from ddl_bridge.search.engine import SearchEngine, SearchResult, Stored, group_releases
+from ddl_bridge.search.health import CircuitBreaker
+from ddl_bridge.search.provider_cache import provider_key
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
 
 log = logging.getLogger("ddl_bridge")
@@ -33,7 +36,7 @@ def one_package_per_hoster(result: Qualification) -> list[str]:
     """RDT télécharge tous les liens de l'hébergeur retenu : un seul
     conditionnement par hébergeur, les autres hébergeurs servant de miroirs.
     """
-    links: list[str] = []
+    links = SelectedLinks()
     used: set[str] = set()
     for package in result.packages:
         urls = [r.url for r in package.resolutions if r.url]
@@ -41,8 +44,10 @@ def one_package_per_hoster(result: Qualification) -> list[str]:
         if hosts & used:
             continue
         used |= hosts
-        links += urls
-    return list(dict.fromkeys(links))
+        links.extend(url for url in urls if url not in links)
+        if urls:
+            links.sources[package.member.id] = package.member.release.provider
+    return links
 
 
 def _resolution_settings(settings: Settings) -> str:
@@ -62,8 +67,11 @@ class Services:
         self.settings = settings
         data = settings.data_dir
         self.db = Database(data / "ddl-bridge.sqlite")
+        self.interactions = Interactions(self.db)
         self.newznab_key = ensure_secret(data, "newznab_api_key", settings.newznab_api_key)
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
+        if len(self.admin_key) < 16:
+            log.warning("ADMIN_API_KEY est courte : la laisser vide pour une clé générée")
         self.signer = Signer(ensure_secret(data, "signing_key", settings.signing_key))
         self.tokens = TokenStore(self.db)
         self.tokens.set_initial(
@@ -71,7 +79,7 @@ class Services:
         )
         self.configuration = ConfigGate()
         self._extra_providers = list(extra_providers or [])
-        self._config_snapshot = snapshot(settings.config_dir)
+        self._config_snapshot = snapshot(settings.config_dir, settings.profiles_dir)
         self._reload_lock = asyncio.Lock()
         self.config_reload: dict[str, object] = {
             "generation": 1,
@@ -80,12 +88,11 @@ class Services:
         }
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
-        self.registry = ProviderRegistry(self.limiter)
+        self.renderer = renderer_from(settings, self.limiter)
+        self.registry = ProviderRegistry(self.limiter, self.renderer, settings.ddl_search_language)
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
-        with self.db.transaction():
-            self._record_sources(self.registry.instances)
         self.engine = SearchEngine(
             self.db,
             self.registry,
@@ -93,23 +100,23 @@ class Services:
             ttl_positive=settings.cache_ttl_positive,
             ttl_negative=settings.cache_ttl_negative,
             ttl_partial=settings.cache_ttl_partial,
+            ttl_error=settings.cache_ttl_error,
             rss_refresh=settings.rss_refresh_seconds,
+            max_entries=settings.cache_max_entries,
+            breaker=CircuitBreaker(
+                threshold=settings.circuit_failure_threshold,
+                cooldown=settings.circuit_cooldown_seconds,
+                max_cooldown=settings.circuit_max_cooldown_seconds,
+            ),
         )
-        self.renderer = None
-        if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
-            self.renderer = FlareSolverrRenderer(
-                settings.flaresolverr_url,
-                allowed_hosts=settings.flaresolverr_allowed_hosts,
-                timeout_ms=settings.flaresolverr_timeout_ms,
-                concurrency=settings.flaresolverr_max_concurrency,
-            )
+        with self.db.transaction():
+            self._record_sources(self.registry.instances)
         self.resolver = Resolver(
             self.db,
             self.registry,
             self.limiter,
             settings.rdt_supported_hosters,
-            self.renderer,
-            ttl=settings.cache_ttl_positive,
+            ttl=settings.cache_ttl_resolution,
             settings_key=_resolution_settings(settings),
             titles=self.known_titles,
         )
@@ -119,6 +126,8 @@ class Services:
             tmdb_url=settings.tmdb_url,
             tmdb_api_key=settings.tmdb_api_key,
             cinemeta_url=settings.cinemeta_url if settings.cinemeta_enabled else "",
+            ttl=settings.cache_ttl_metadata,
+            language=settings.tmdb_language or settings.ddl_search_language,
         )
         self.mediaflow = None
         if settings.mediaflow_url and settings.mediaflow_api_password:
@@ -165,7 +174,9 @@ class Services:
         if not (release.imdb_id or release.tmdb_id):
             return ()
         media = await self.metadata.resolve(release.type, release.imdb_id, release.tmdb_id)
-        return media.all_titles()
+        languages = {i.search_language for i in self.registry.instances.values()}
+        localized = [media.localized_title(tag) for tag in sorted(languages)]
+        return tuple(dict.fromkeys([*media.all_titles(), *(t for t in localized if t)]))
 
     @property
     def arr_profile(self) -> Profile:
@@ -177,6 +188,171 @@ class Services:
             return None
         return self.profiles.get(name) or (self.profiles["default"] if name == "default" else None)
 
+    def interaction_fingerprint(self, instance: Instance, profile_id: str) -> str:
+        profile = self.profiles.get(profile_id)
+        rules = self.engine.fingerprint(profile) if profile else ""
+        return hashlib.sha256(
+            (
+                self.interactions.fingerprint(instance)
+                + rules
+                + str(instance.declared.get("interaction_url") or "")
+                + (
+                    json.dumps(instance.declared.get("interaction_browser_hosts"))
+                    if instance.declared.get("interaction_browser_hosts")
+                    else ""
+                )
+            ).encode()
+        ).hexdigest()
+
+    def record_search_interactions(
+        self, profile: Profile, query: SearchQuery, result: SearchResult
+    ) -> None:
+        for report in result.reports:
+            instance = self.registry.get(report.provider)
+            if instance and report.ok and report.kept and not report.cached:
+                self.interactions.close_before(
+                    "search",
+                    provider_key(instance, query, instance.secrets()),
+                    profile.id,
+                    instance.id,
+                    self.interaction_fingerprint(instance, profile.id),
+                )
+            if instance and report.interaction:
+                self.interactions.record_before(
+                    kind="search",
+                    member=provider_key(instance, query, instance.secrets()),
+                    profile=profile.id,
+                    provider=instance.id,
+                    fingerprint=self.interaction_fingerprint(instance, profile.id),
+                    account_scope=self.interactions.fingerprint(instance),
+                    signal=InteractionSignal.model_validate(report.interaction),
+                    title=(query.media.title if query.media else query.text) or "Recherche",
+                    payload=query.model_dump_json(),
+                )
+
+    def record_qualification_interaction(
+        self, profile: Profile, member: Stored, signal: InteractionSignal
+    ) -> None:
+        instance = self.registry.get(member.release.provider)
+        if instance and self.engine.admits(profile, member):
+            self.interactions.record_before(
+                kind="qualification",
+                member=member.id,
+                profile=profile.id,
+                provider=instance.id,
+                fingerprint=self.interaction_fingerprint(instance, profile.id),
+                account_scope=self.interactions.fingerprint(instance),
+                signal=signal,
+                title=member.release.name,
+            )
+
+    def close_qualification_interaction(self, profile: Profile, member: Stored) -> None:
+        instance = self.registry.get(member.release.provider)
+        if instance:
+            self.interactions.close_before(
+                "qualification",
+                member.id,
+                profile.id,
+                instance.id,
+                self.interaction_fingerprint(instance, profile.id),
+            )
+
+    def interaction_current(self, row: dict) -> bool:
+        instance = self.registry.get(row["provider"])
+        profile = self.profiles.get(row["profile"])
+        if not instance or not profile:
+            return False
+        if not self.interactions.matches(
+            row["id"], self.interaction_fingerprint(instance, profile.id)
+        ):
+            return False
+        if row["kind"] == "delivery":
+            return not (
+                self.refusal(row["release_id"], profile.id)
+                or self.refusal(row["member_id"], profile.id)
+            )
+        if row["kind"] == "qualification":
+            return not self.refusal(row["member_id"], profile.id)
+        return bool(
+            instance.healthy
+            and instance.id in {inst.id for inst in self.engine.instances_for(profile, None)}
+        )
+
+    async def retry_before(self, ident: str) -> None:
+        """Une vérification autorisée sans création de tâche, après clic administrateur."""
+        async with self.configuration.read():
+            row = self.interactions.before(ident)
+            if not row:
+                return
+            if not self.interaction_current(row):
+                self.interactions.discard_before(ident)
+                return
+            instance = self.registry.get(row["provider"])
+            if instance is None:
+                return
+            fp = self.interaction_fingerprint(instance, row["profile"])
+            request = self.interactions.claim_before(ident, fp)
+            if request is None:
+                return
+            success = False
+            try:
+                if row["kind"] == "search":
+                    query = SearchQuery.model_validate_json(row["payload"])
+                    profile = self.profiles[row["profile"]]
+                    if instance.id in {
+                        i.id for i in self.engine.instances_for(profile, query.media_type)
+                    }:
+                        result = await self.engine.provider_results(
+                            instance, query, publish=False, refresh=True, resume=request
+                        )
+                        success = result.report.ok and bool(result.items)
+                else:
+                    member = self.engine.load(row["member_id"])
+                    if member:
+                        qualified = await self.resolver.qualify(
+                            [member],
+                            frozenset({ResolutionState.HOSTER_LINK}),
+                            fresh=True,
+                            resumes={member.id: request},
+                        )
+                        success = qualified.usable
+            except Exception as exc:
+                log.warning("reprise de %s : %s", instance.id, type(exc).__name__)
+            if (
+                self.interaction_current(row)
+                and self.interaction_fingerprint(instance, row["profile"]) == fp
+                and self.interactions.finish_before(request, success, fp)
+            ):
+                self.db.execute(
+                    "DELETE FROM provider_cache WHERE provider=? "
+                    "AND state IN ('empty','partial','error')",
+                    (instance.id,),
+                )
+                if row["kind"] == "qualification":
+                    self.db.execute(
+                        "DELETE FROM resolutions WHERE release_id=?", (row["member_id"],)
+                    )
+                    self.resolver.forget_member(row["member_id"])
+                self.engine.forget_previews()
+                self.resolver.forget_failures(instance.id)
+                self.engine.breaker.reset(instance.id, keep_rate_limit=True)
+
+    async def _interaction_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.interactions.expire()
+                rows = self.db.fetchall(
+                    "SELECT id FROM interactions WHERE kind!='delivery' AND state='resume' "
+                    "ORDER BY created_at LIMIT 4"
+                )
+                await asyncio.gather(*(self.retry_before(row["id"]) for row in rows))
+            except Exception as exc:  # la boucle ne doit pas mourir
+                log.error("boucle d'interactions : %s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self._stop.wait(), 1)
+            except TimeoutError:
+                pass
+
     def siblings(self, item: Stored, profile: Profile) -> list[Stored]:
         """La release et ses éditions identiques chez d'autres fournisseurs ;
         vide si le profil ou ses fournisseurs ne l'admettent plus.
@@ -184,16 +360,25 @@ class Services:
         if not self.engine.admits(profile, item):
             return []
         rows = self.db.fetchall(
-            "SELECT id FROM releases WHERE media_type = ? AND norm_title = "
-            "(SELECT norm_title FROM releases WHERE id = ?) AND season IS ? LIMIT 200",
-            (item.release.type, item.id, item.release.season),
+            "SELECT id FROM releases WHERE media_type = ? AND season IS ? AND superseded = 0 "
+            "AND (norm_title = (SELECT norm_title FROM releases WHERE id = ?) "
+            "OR (imdb_id IS NOT NULL AND imdb_id = ?) OR (tmdb_id IS NOT NULL AND tmdb_id = ?)) "
+            "ORDER BY provider, id",
+            (
+                item.release.type,
+                item.release.season,
+                item.id,
+                item.release.imdb_id,
+                item.release.tmdb_id,
+            ),
         )
         stored = [
             s
             for row in rows
             if (s := self.engine.load(row["id"])) and self.engine.admits(profile, s)
         ]
-        stored.sort(key=lambda s: s.id != item.id)  # la release demandée reste principale
+        # Le primaire reste la référence, même si sa position a changé en base.
+        stored = [item, *(s for s in stored if s.id != item.id)]
         for group in group_releases(stored):
             if group.primary.id == item.id:
                 return group.members
@@ -212,14 +397,81 @@ class Services:
             return [], SUBSTITUTED
         if not self.engine.admits(profile, item):
             return [], "hors_profil"
+        members = self.siblings(item, profile)
+        eligible = []
+        waiting = False
+        resumes: dict[str, InteractionResume] = {}
+        for member in members:
+            instance = self.registry.get(member.release.provider)
+            if instance:
+                blocked, resume = self.interactions.decision(
+                    release_id,
+                    profile_id,
+                    member.id,
+                    self.interaction_fingerprint(instance, profile_id),
+                )
+                if blocked:
+                    waiting = True
+                    continue
+                if resume is not None:
+                    resumes[member.id] = resume
+            eligible.append(member)
         result = await self.resolver.qualify(
-            self.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK}), fresh=True
+            eligible,
+            frozenset({ResolutionState.HOSTER_LINK}),
+            fresh=True,
+            **({"resumes": resumes} if resumes else {}),
         )
+        # Une confirmation arrive parfois après l'expiration ou l'annulation.
+        late = {
+            member for member, request in resumes.items() if not self.interactions.checking(request)
+        }
+        waiting |= bool(late)
         if refused := self.refusal(release_id, profile_id):  # apparu pendant la vérification
             return [], refused
+        # Un miroir peut être retiré pendant la qualification d'un autre.
+        result.packages = [
+            package
+            for package in result.packages
+            if package.member.id not in late and not self.refusal(package.member.id, profile_id)
+        ]
         links = one_package_per_hoster(result)
         if links:
+            for package in result.packages:
+                if package.member.id not in resumes:
+                    continue
+                provider = package.member.release.provider
+                self.db.execute(
+                    "DELETE FROM provider_cache WHERE provider=? "
+                    "AND state IN ('empty','partial','error')",
+                    (provider,),
+                )
+                self.db.execute("DELETE FROM resolutions WHERE release_id=?", (package.member.id,))
+                self.resolver.forget_failures(provider)
+                self.engine.breaker.reset(provider, keep_rate_limit=True)
+            self.interactions.close(release_id, profile_id)
             return links, ""
+        for member in eligible:
+            if member.id in late:
+                continue
+            signal = result.interactions.get(member.id)
+            # Une réponse vide / en panne après l'action ne valide rien.
+            if signal is None and member.id in resumes:
+                signal = resumes[member.id].signal
+                waiting = True
+            instance = self.registry.get(member.release.provider)
+            if signal and instance and not self.refusal(member.id, profile_id):
+                self.interactions.record(
+                    release_id,
+                    profile_id,
+                    member.id,
+                    instance.id,
+                    self.interaction_fingerprint(instance, profile_id),
+                    signal,
+                    self.interactions.fingerprint(instance),
+                )
+        if waiting or result.interactions:
+            return [], "interaction_required"
         reason = result.excluded.most_common(1)
         return [], reason[0][0] if reason else "aucun_lien"
 
@@ -252,20 +504,23 @@ class Services:
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
+        self._tasks.append(asyncio.create_task(self._interaction_loop()))
         self._tasks.append(asyncio.create_task(self._watch_configuration()))
 
     def _record_sources(self, providers: dict[str, Instance]) -> set[str]:
         """Retirer les références des sources dont le contexte a changé,
         y compris après un arrêt. Ne jamais effacer les tâches RDT ni les secrets.
         """
-        current = {name: instance.fingerprint for name, instance in providers.items()}
+        current = {name: instance.source_fingerprint for name, instance in providers.items()}
         row = self.db.fetchone("SELECT value FROM kv WHERE key = 'config:sources'")
         if row:
             previous = json.loads(row["value"])
             changed = {
                 name
                 for name in set(previous) | set(current)
-                if previous.get(name) != current.get(name)
+                if name not in previous
+                or name not in providers
+                or previous[name] not in providers[name].source_variants
             }
         else:
             # Première mise à jour : l'ancienne base ne possède pas de preuve
@@ -280,6 +535,8 @@ class Services:
                 (name,),
             )
             self.db.execute("UPDATE releases SET superseded = 1 WHERE provider = ?", (name,))
+            # Seul le cache des fournisseurs modifiés est invalidé.
+            self.db.execute("DELETE FROM provider_cache WHERE provider = ?", (name,))
         if changed:
             self.db.execute("DELETE FROM search_cache")
             self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
@@ -288,6 +545,9 @@ class Services:
             (json.dumps(current, sort_keys=True),),
         )
         return changed
+
+    def _observe_configuration(self) -> Snapshot:
+        return snapshot(self.settings.config_dir, self.settings.profiles_dir)
 
     async def _watch_configuration(self) -> None:
         # Deux observations identiques évitent de charger un fichier en cours
@@ -302,7 +562,7 @@ class Services:
             except TimeoutError:
                 pass
             try:
-                observed = snapshot(self.settings.config_dir)
+                observed = self._observe_configuration()
                 if (
                     observed == previous
                     and observed != self._config_snapshot
@@ -323,7 +583,9 @@ class Services:
         async with self._reload_lock:
             if observed == self._config_snapshot:
                 return False
-            staged = ProviderRegistry(self.limiter)
+            staged = ProviderRegistry(
+                self.limiter, self.renderer, self.settings.ddl_search_language
+            )
             retired: list[Instance] = []
             try:
                 if any(
@@ -349,7 +611,13 @@ class Services:
                     providers = dict(staged.instances)
                     for name, old in self.registry.instances.items():
                         new = providers.get(name)
-                        if new and new.fingerprint == old.fingerprint:
+                        if (
+                            new
+                            and new.fingerprint == old.fingerprint
+                            and new.declared == old.declared
+                            and new.search_language == old.search_language
+                            and new.language_origin == old.language_origin
+                        ):
                             await staged.close_instance(new)
                             staged.instances.pop(name)
                             providers[name] = old
@@ -365,20 +633,30 @@ class Services:
                         raise RuntimeError("initialisation fournisseur")
 
                 async with self.configuration.write():
-                    if self._stop.is_set() or snapshot(self.settings.config_dir) != observed:
+                    if self._stop.is_set() or self._observe_configuration() != observed:
                         return False
                     with self.db.transaction():
-                        self.db.execute("DELETE FROM search_cache")
+                        # Les filtres s'appliquent à la lecture : un profil modifié
+                        # n'invalide aucun résultat de fournisseur.
                         self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
                         self._record_sources(providers)
                     self.profiles = profiles
                     self.registry.instances = providers
+                    # Les autorisations de rendu retirées cessent tout de suite.
+                    for old in retired:
+                        if old.renderer is not None:
+                            old.renderer.revoke()
                     if observed[1] != self._config_snapshot[1]:
                         self.registry.errors = {}
                     self._config_snapshot = observed
+                    self.engine.forget_previews()
                     staged.instances.clear()  # les nouveaux objets appartiennent au registre actif
                     for name in changed:
                         self.engine.last_reports.pop(name, None)
+                        self.engine.breaker.reset(name, keep_rate_limit=True)
+                        if name not in providers:
+                            self.engine.metrics.forget(name)
+                            self.renderer.forget(name)
                     if changed:
                         await self.resolver.reset_provider_state(changed)
                     self.config_reload = {
@@ -406,6 +684,8 @@ class Services:
     async def _housekeeping(self) -> None:
         while not self._stop.is_set():
             self.db.purge_expired()
+            self.interactions.expire()
+            self.interactions.purge()
             try:
                 await asyncio.wait_for(self._stop.wait(), 600)
             except TimeoutError:

@@ -22,7 +22,6 @@ Trois niveaux, à ne pas confondre :
 | Page « Lien protégé » jamais contournée ; miroir libre retenu | contrat | `test_outputs.py`, `test_resolve.py` |
 | HEAD vide puis 206, faux MP4, 416, 401 à 429, boucles | contrat | `test_resolve.py` |
 | SSRF, rebinding, métadonnées cloud, lectures bornées | contrat | `test_net.py`, `test_review.py` |
-| Navigateur filtré par le proxy de sortie | conteneurs (manuel) | FlareSolverr 3.5.2, page JavaScript locale |
 | Fournisseurs JSON, HTTP/WebDAV, Internet Archive, distant, plugin externe | contrat | `test_providers.py` |
 | Le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
 | Image non root, lecture seule, démarrage sans secret | conteneurs | `scripts/smoke.sh`, CI |
@@ -32,6 +31,31 @@ Trois niveaux, à ne pas confondre :
 | Expiration d'un verdict en cache ; fichier et épisode signés dans `/play` | contrat | `test_audit_bd8ec77.py` |
 | Image étiquetée par son commit, labels OCI vérifiés | conteneurs | `scripts/image.sh` |
 | Retour à `ca8ce07` sur une base migrée, puis nouvelle mise à jour | conteneurs (manuel) | 2026-12-28 |
+| Cache par fournisseur, un seul appel simultané, migration depuis l'ancienne base | contrat | `test_provider_cache.py`, `test_resilience.py` |
+| Coupe-circuit, `Retry-After`, métriques bornées | contrat | `test_resilience.py` |
+| Parseur enrichi sans changer les identités | contrat | `test_parsing_details.py`, `parser_baseline.json` |
+| Filtres et classement des profils, anciens profils inchangés | contrat | `test_profiles_advanced.py` |
+| Console : authentification, CSRF, limites, masquage, profils | contrat | `test_admin.py` |
+| Pages de la console, bureau et mobile | navigateur (manuel) | Chromium, données de démo, 2026-12-29 |
+| Mise à jour depuis `270489f` puis retour arrière : GUID, releases, NZB, remises | local (manuel) | 2026-12-29, base écrite par `270489f` |
+| Console servie par l'image, commit annoncé | conteneurs, CI | `scripts/smoke.sh` |
+| Limites de profil après vérification des liens | contrat | `test_limits.py` |
+| Diagnostic sans publication ni écriture | contrat | `test_diagnostic_isolation.py` |
+| Verdicts antérieurs à une réinitialisation ignorés | contrat | `test_breaker_reset.py` |
+| Sauvegarde, mise à jour, retour arrière (depuis `270489f` et `98e14d6`) | conteneurs (manuel) | `lab/rollback_test.sh`, 2026-12-29 |
+| Image essayée avant publication, `:test` posé après relecture | CI | `publish.yml` |
+| Domaines rendables, SDK de rendu, console | contrat | `test_renderer.py` |
+| SDK 1.1 : registre et moteur réels, 422, sessions, cache, annulation, remise unique | contrat | `test_sdk_renderer.py` |
+| Filtre du navigateur : hôtes, ports, rebinding, origine, fin de rendu | contrat | `test_render_proxy.py` |
+| Isolation entre rendus : port neuf, connexions étrangères, adresse finale, page qui ne finit pas, secrets d'URL, arrêt | contrat | `test_render_isolation.py` |
+| Vrai FlareSolverr 3.5.2 : filtre traversé, rendu jusqu'à Newznab, `render-check`, page qui tente de sortir de ses domaines, panne et reprise | conteneurs, CI | `lab/flaresolverr_test.sh` |
+| Langues, groupes, replis, cache par langue, identités inchangées | contrat | `test_language.py` |
+| Mise à jour depuis `c3677b4` (0.3.0) puis retour arrière : GUID, NZB, remises | conteneurs (manuel) | `lab/rollback_test.sh c3677b4`, 2026-12-29 |
+| Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams avec la 0.4.0 | conteneurs (manuel) | `lab/run_lab.sh`, 2026-12-29 |
+
+L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
+avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de
+l'utilisateur.
 
 ## Limites restantes par intégration
 
@@ -72,8 +96,10 @@ Trois niveaux, à ne pas confondre :
   refiltrés.
 
 **Fournisseurs**
-- Aucun fournisseur réel essayé ; Internet Archive n'est testé que contre un
-  double. Aucun adaptateur de site DDL n'est livré.
+- Internet Archive et Cinemeta ont été essayés en réel le 2026-12-29 (fiches
+  seulement, voir [LANGUES.md](LANGUES.md#essai-réel-archiveorg-29-décembre-2026)) ;
+  les autres sources et TMDB ne le sont que contre des doubles. Aucun adaptateur
+  de site DDL n'est livré, et le plugin externe FS24 n'a pas été essayé.
 - Un nom de fichier opaque ne permet pas de vérifier l'édition : le fournisseur
   en répond seul. Un plugin ou un fournisseur distant doit filtrer ses liens sur
   l'édition entière (voir [PROVIDERS.md](PROVIDERS.md)).
@@ -81,7 +107,11 @@ Trois niveaux, à ne pas confondre :
 **MediaFlow** : essayé avec un média synthétique en HTTP simple, pas en HLS ni
 derrière un reverse proxy.
 
-**FlareSolverr** : vérifié à la main avant ces corrections. Avec une instance
-FlareSolverr existante, le filtrage réseau du profil `browser` ne s'applique pas.
+**FlareSolverr** : essayé avec la 3.5.2 et des pages synthétiques, pas sur un
+site réel ni avec votre instance. La boucle locale de son conteneur, les
+adresses `169.254` écrites telles quelles et l'UDP de WebRTC échappent au filtre
+(voir [FLARESOLVERR.md](FLARESOLVERR.md#ce-que-le-filtre-ne-couvre-pas)). Un
+refus que seul le navigateur voit (403 sans marque dans la page) n'est pas
+reconnu.
 
 **Plate-forme** : Linux amd64 uniquement.

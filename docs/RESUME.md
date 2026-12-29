@@ -15,14 +15,27 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Les audits de ca8ce07, 00f212e et bd8ec77 sont traités (rapports `AUDIT-*.md`).
-Le 2026-12-28, l'utilisateur a autorisé la fusion de la PR 1 et la publication
-de l'image corrigée (`:test` et `:sha-<commit>`). Attendre le retour de sa
-recette (`recette/`). Toute nouvelle publication ou tout changement de ses
-services demande de nouveau son accord.
+0.4.0 publiée : commit `f00a590`, `ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590`
+(`sha256:3c05d9f0c0ab…`), PR 2 à jour, non fusionnée.
+0.5.0 (demandée le 2026-12-29 à 21:11) : navigateur manuel retiré, essais en
+parallèle. Poussée sur la branche, **image non publiée** : l'autorisation de
+publication couvrait la 0.4.0, demander avant `publish/…`.
+Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
+l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
+Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
+Plugins non modifiés, rien n'est déployé par la session.
 
-## Lot local suivant
+## Branche isolée feature/interaction-delivery
 
-Appliquer le correctif de métadonnées/rechargement à chaud sur 4b7eb07,
-valider la suite et reconstruire une image de lab. Le plugin externe
-correspondant reste hors dépôt. Publication et déploiement soumis à accord.
+Le lot [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) complète
+la remise unique. Rebaser après la livraison Claude, résoudre les migrations
+et les conflits de qualification, obtenir les sources exactes des plugins et
+valider en lab avant toute publication.
+
+### Navigateur embarqué
+
+Voir [MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md). Branche isolée, pas de
+publication. Valider les deux images et la recette Chromium dans le lab.
+Fusionner ensuite le dernier travail de Claude ; vérifier les signaux et
+les hooks de reprise par plugin. Ne transférer aucun état navigateur
+ou jeton de vérification au SDK.

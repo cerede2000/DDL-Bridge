@@ -57,6 +57,16 @@ Les réponses Newznab et stream Stremio indiquent également dans leurs en-tête
   groupes et des fournisseurs a été examinée ; `X-DDL-Next-Offset` indique
   une reprise disponible, quand la qualification a progressé.
 
+Une source restée sans réponse dans le délai, ou en pause, figure dans
+`sources_stalled` du bilan, ses versions sous `source_lente` ; une source dont
+les liens sont en échec compte sous `source_en_echec`. Tant que ces versions
+restent sans verdict, `X-DDL-Total-Exact` vaut `false` et la réponse Stremio
+n'est pas mise en cache.
+
+`timeout` signifie que le délai a manqué : des versions n'ont pas eu leur
+chance, ou il est tombé avant le moindre verdict. Une source seule restée muette
+pendant que les autres répondaient laisse le statut `complete`.
+
 `complete` signifie que la qualification du périmètre a terminé son parcours et
 non que tous les candidats ont été acceptés. En Newznab, le bilan conserve les
 motifs d'exclusion et les nombres de groupes examinés/restants. Une page normale
@@ -67,6 +77,24 @@ Newznab et Stremio restent inchangés ; les valeurs de pagination ont été corr
 réponse partielle ou interrompue. Le budget, les limites, le contrôle d'accès et
 le comportement RDT demeurent inchangés.
 
+## Bilan de la vérification par fournisseur
+
+`last_qualification.<sortie>.qualification` (et `qualification` dans la réponse
+du diagnostic de la console) :
+
+| Champ | Sens |
+|---|---|
+| `budget_seconds`, `elapsed_seconds` | délai commun accordé et durée réelle |
+| `budget_exhausted` | le délai a manqué à des versions dont la source n'est pas en cause |
+| `limit_reached` | un fournisseur a atteint son plafond (`MAX_QUALIFY`, ou 30 groupes Stremio) |
+| `providers.<id>.groups` / `verified` / `cached` / `usable` / `open` | versions concernées, vérifiées, déjà connues, utilisables, sans verdict |
+| `providers.<id>.seconds` / `queued_seconds` | temps passé à vérifier, dont attente du quota du domaine |
+| `providers.<id>.cut` / `cancelled` | interrompues à la fin du délai, ou devenues inutiles |
+| `providers.<id>.circuit` | `ferme`, `pause_echecs` ou `pause_delai` |
+| `providers.<id>.open_reasons` | `delai`, `pause`, `echec`, `limite`, `inutile` |
+
+Aucun nom de release, adresse, clé ni jeton n'y figure.
+
 ## Recherches enchaînées et pagination
 
 Le cache inclut le type de média, les identifiants, le titre, la saison et
@@ -75,16 +103,19 @@ d'un marqueur de saison/épisode explicite ; les paramètres contradictoires
 renvoient une erreur Newznab 201. Le namespace du cache est renouvelé sans
 supprimer l'index, ni les résolutions, ni les tâches existantes.
 
-Après une qualification interrompue, le total Newznab est un majorant calculé
-à partir des groupes qualifiés et des groupes restant à examiner, sans
-ajouter les places non remplies. Les curseurs conservent la position et le
-nombre effectivement retourné, distinct d'un offset avancé de la taille
-d'une page. Un offset de compatibilité est conservé pour ce dernier cas ;
-la réponse indique l'offset réel. Suivre `X-DDL-Next-Offset` lorsque présent
-ou relancer la même page si aucune progression n'a été possible. Un client
-tiers qui ignore les états partiels et s'arrête sur une page courte peut
-nécessiter une nouvelle recherche : aucun total artificiel n'est annoncé
-pour contourner ce comportement.
+La page annoncée aux clients est de 50 (100 reste accepté). Après une
+qualification interrompue, le total Newznab est un majorant calculé à partir
+des versions rendues et de celles restant à examiner, sans ajouter les places
+non remplies. La reprise (gardée `CACHE_TTL_POSITIVE` secondes) retient les
+identifiants rendus et ceux constatés morts, pas une position : une version
+restée sans verdict revient à la page suivante, une publication apparue entre
+deux pages n'est pas perdue. Une recherche relancée (`offset=0`) remplace la
+reprise précédente.
+
+Limite : quand le délai coupe une page, elle reste courte et ne contient que des
+versions vérifiées. Sonarr et Radarr n'en demandent alors pas d'autre ; un
+client à pas fixe arrêté au total peut manquer la fin. La recherche suivante
+repart des verdicts acquis (D49).
 
 Les fournisseurs HTTP isolés peuvent retourner explicitement un
 `SearchOutcome` via `status` et `releases`. Les réponses historiques sans

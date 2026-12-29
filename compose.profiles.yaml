@@ -1,0 +1,11 @@
+# Profils modifiables depuis la console, /config restant en lecture seule.
+#   mkdir -p profiles && sudo chown 10001:10001 profiles
+#   docker compose -f compose.yaml -f compose.profiles.yaml up -d
+# Répéter les deux « -f » à chaque commande, définir COMPOSE_FILE dans .env, ou
+# reporter ces lignes dans votre fichier Compose (scripts/stack les reprend seuls).
+services:
+  ddl-bridge:
+    environment:
+      PROFILES_DIR: /profiles
+    volumes:
+      - ${PROFILES_PATH:-./profiles}:/profiles

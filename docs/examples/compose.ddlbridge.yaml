@@ -1,0 +1,42 @@
+# Pile pour /server/stacks/ddlbridge/compose.yml : le seul bridge, avec un
+# FlareSolverr déjà installé ailleurs. Sans fichier .env.
+#
+# C'est un modèle, pas un remplacement : ne reportez dans votre fichier que les
+# lignes qui vous manquent. Vos variables, volumes, ports et réseaux (lignes
+# « À REPRENDRE ») restent les vôtres. Ne changez pas le nom du projet ni celui
+# des volumes : la base, les clés et les remises en cours y sont.
+services:
+  ddl-bridge:
+    image: ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 200
+    environment:
+      # À REPRENDRE : toutes vos variables actuelles (PUBLIC_URL, clés, RDT_…).
+      DDL_SEARCH_LANGUAGE: "fr-FR"
+      # TMDB_LANGUAGE: "fr-FR"          # facultative
+      FLARESOLVERR_ENABLED: "true"
+      FLARESOLVERR_URL: "http://flaresolverr:8191/v1"   # nom de VOTRE conteneur
+      FLARESOLVERR_TIMEOUT_MS: "20000"
+      FLARESOLVERR_MAX_CONCURRENCY: "1"
+      # FLARESOLVERR_ALLOWED_HOSTS: ""  # facultative, restriction seulement
+    ports:
+      - "127.0.0.1:8787:8787" # À REPRENDRE : votre ligne actuelle
+    volumes:
+      - data:/data # À REPRENDRE : vos volumes actuels
+      - ./config:/config:ro
+    # À REPRENDRE : vos réseaux actuels, plus celui de FlareSolverr.
+    networks: [default, rendu]
+
+volumes:
+  data: # À REPRENDRE : votre déclaration actuelle
+
+networks:
+  default: {}
+  rendu:
+    external: true
+    name: NOM_DU_RESEAU_DE_FLARESOLVERR # voir docs/FLARESOLVERR.md

@@ -1,0 +1,9 @@
+providers:
+  - id: rendu-lab
+    type: lab_js
+    enabled: true
+    trusted: true
+    allow_render: true
+    private_hosts: [pages]
+    config:
+      url: http://pages:8000/catalogue

@@ -45,6 +45,9 @@ série Pioneer One (`tt1748166`).
 | Installation, réseau, mise à jour | [docs/INSTALLATION.md](docs/INSTALLATION.md) |
 | RDT, Prowlarr, Sonarr, Radarr, AIOStreams, MediaFlow, FlareSolverr | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
 | Fournisseurs : catalogue JSON, HTTP/WebDAV, Internet Archive, plugins | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
+| Rendu JavaScript avec un FlareSolverr existant | [docs/FLARESOLVERR.md](docs/FLARESOLVERR.md) |
+| Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
+| Recette de mise à jour et retour arrière | [docs/RECETTE.md](docs/RECETTE.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
 | Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |

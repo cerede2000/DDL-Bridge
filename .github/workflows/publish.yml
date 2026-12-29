@@ -1,7 +1,7 @@
 # Publication de l'image, à la demande uniquement : lancement manuel, étiquette
 # de version ou envoi sur une branche publish/….
-#   publish/test → :test et :sha-xxxxxxx
-#   v1.2.3 → :1.2.3 et :latest     v1.2.3-rc1 → :1.2.3-rc1 et :test
+#   publish/… → :sha-xxxxxxx, puis :test une fois l'image essayée et relue
+#   v1.2.3 → :1.2.3 (jamais « latest »)     v1.2.3-rc1 → :1.2.3-rc1 et :test
 name: Publication de l'image
 
 on:
@@ -14,6 +14,14 @@ permissions:
   contents: read
   packages: write
 
+# Deux publications ne doivent pas se disputer le tag « test ».
+concurrency:
+  group: publication
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/cerede2000/ddl-bridge-fr
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -23,29 +31,86 @@ jobs:
         with:
           version: "0.11.32"
           python-version: "3.12"
+      # 1. Tests et analyse statique.
+      - run: uv lock --check
       - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      # La couverture est exigée par la CI ; ici, seuls les essais, en parallèle.
       - run: uv run pytest -q
-      - run: scripts/smoke.sh
+      - run: docker compose config -q
+      - run: docker compose -f compose.yaml -f compose.test.yaml config -q
+      - run: docker compose -f compose.yaml -f compose.profiles.yaml config -q
+      # 2. Image candidate, construite sur le poste et pas encore envoyée.
       - uses: docker/setup-buildx-action@v4
+      - id: tags
+        run: |
+          echo "sha=sha-${GITHUB_SHA::7}" >>"$GITHUB_OUTPUT"
+          extra=test
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+            [[ "$version" == *-* ]] && extra="$version test" || extra="$version"
+          fi
+          echo "extra=$extra" >>"$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          build-args: REVISION=${{ github.sha }}
+          tags: ${{ env.IMAGE }}:${{ steps.tags.outputs.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+      # 3. Essai de la candidate.
+      - name: Essayer l'image candidate
+        run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" scripts/smoke.sh
+      - name: Essayer avec un vrai FlareSolverr
+        run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/flaresolverr_test.sh
+      # 4. Publication sous le seul tag du commit.
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/cerede2000/ddl-bridge-fr
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}}
-            type=sha,format=short
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
-            type=raw,value=test,enable=${{ !startsWith(github.ref, 'refs/tags/v') || contains(github.ref, '-') }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - id: push
+        name: Publier la candidate sous son commit
+        env:
+          TAG: ${{ steps.tags.outputs.sha }}
+        run: |
+          docker push "$IMAGE:$TAG"
+          digest="$(docker image inspect "$IMAGE:$TAG" \
+            --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -m1 "^$IMAGE@" | cut -d@ -f2)"
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      # 5. Relue depuis le registre : digest, commit, démarrage et parcours.
+      - name: Vérifier l'image publiée
+        env:
+          TAG: ${{ steps.tags.outputs.sha }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          image="$IMAGE@$DIGEST"
+          docker image rm "$IMAGE:$TAG" >/dev/null
+          docker pull "$image"
+          revision="$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+          test "$revision" = "$GITHUB_SHA"
+          DDL_BRIDGE_IMAGE="$image" scripts/smoke.sh
+      # 6. Le tag de référence ne bouge qu'une fois l'image validée.
+      - name: Déplacer les tags de référence
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          EXTRA: ${{ steps.tags.outputs.extra }}
+        run: |
+          for tag in $EXTRA; do
+            docker buildx imagetools create --prefer-index=false -t "$IMAGE:$tag" "$IMAGE@$DIGEST"
+          done
+          # Lecture sans authentification : chaque tag désigne le digest essayé.
+          token="$(curl -fsS 'https://ghcr.io/token?scope=repository:cerede2000/ddl-bridge-fr:pull' | jq -r .token)"
+          for tag in "sha-${GITHUB_SHA::7}" $EXTRA; do
+            found="$(curl -fsSI -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/cerede2000/ddl-bridge-fr/manifests/$tag" |
+              tr -d '\r' | sed -n 's/^docker-content-digest: //Ip')"
+            test "$found" = "$DIGEST"
+          done
+          echo "::notice title=Image publiée::digest=$DIGEST revision=$GITHUB_SHA tags=sha-${GITHUB_SHA::7},${EXTRA// /,} tirage_anonyme=oui h2_et_parcours=ok"

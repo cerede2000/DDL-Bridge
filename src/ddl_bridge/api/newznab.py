@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -21,8 +20,13 @@ from ddl_bridge import __version__
 from ddl_bridge.metadata.resolver import normalize_imdb
 from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
-from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
+from ddl_bridge.parsing.traits import traits
+from ddl_bridge.profiles import Profile
+from ddl_bridge.resolve import schedule
+from ddl_bridge.resolve.pipeline import Qualification
+from ddl_bridge.sdk import InteractionSignal, Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
+from ddl_bridge.search.ranking import Quota
 from ddl_bridge.security import same_secret
 from ddl_bridge.services import Services
 
@@ -32,8 +36,11 @@ router = APIRouter()
 NEWZNAB_NS = "http://www.newznab.com/DTD/2010/feeds/attributes/"
 NZB_NS = "http://www.newzbin.com/DTD/2003/nzb"
 ET.register_namespace("newznab", NEWZNAB_NS)
-MAX_LIMIT = 100
-DEFAULT_LIMIT = 50
+MAX_LIMIT = 100  # accepté (l'interface de Prowlarr demande 100)
+# Page annoncée. Sonarr et Radarr cessent de paginer à la première page plus
+# courte : plus elle est petite, plus elle se remplit dans le délai (D49).
+PAGE_SIZE = 50
+DEFAULT_LIMIT = PAGE_SIZE
 CATEGORIES = {
     2000: ("Movies", {2030: "SD", 2040: "HD", 2045: "UHD"}),
     5000: ("TV", {5030: "SD", 5040: "HD", 5045: "UHD"}),
@@ -84,7 +91,13 @@ def arr_title(stored: Stored) -> str:
     if "VO" in r.languages and not french:
         tags.append("VO")
     parts += tags
-    parts += [p for p in (r.resolution, r.source, r.video_codec, r.hdr, r.audio_codec) if p]
+    found = traits(r)
+    # Plusieurs HDR ou l'Atmos sont repris pour les Custom Formats des Arr.
+    hdr = ".".join(found.hdr) if len(found.hdr) > 1 else r.hdr
+    audio = r.audio_codec
+    if found.atmos:
+        audio = f"{audio}.Atmos" if audio else "Atmos"
+    parts += [p for p in (r.resolution, r.source, r.video_codec, hdr, audio) if p]
     name = ".".join(parts)
     return f"{name}-{r.group}" if r.group else name
 
@@ -101,7 +114,7 @@ def caps(services: Services) -> Response:
     tmdb = ",tmdbid" if services.settings.tmdb_api_key else ""
     root = ET.Element("caps")
     ET.SubElement(root, "server", version=__version__, title="DDL Bridge FR")
-    ET.SubElement(root, "limits", max=str(MAX_LIMIT), default=str(DEFAULT_LIMIT))
+    ET.SubElement(root, "limits", max=str(PAGE_SIZE), default=str(DEFAULT_LIMIT))
     searching = ET.SubElement(root, "searching")
     for name, params in (
         ("search", "q"),
@@ -221,95 +234,193 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 
 async def usable_groups(
-    services: Services, groups: list[Group], offset: int, limit: int, pages: str
+    services: Services, groups: list[Group], offset: int, limit: int, pages: str, quota: Quota
 ) -> tuple[list[Group], int, dict]:
     """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
-    Seules les vérifications nouvelles (appel à la source ou sonde) entament le
-    budget : les verdicts en cache sont gratuits. Une page arrêtée par le budget
-    ou le délai est plus courte ; la suivante reprend à la version où elle s'est
-    arrêtée, pour n'en sauter aucune.
+    Les sources sont vérifiées en parallèle (``resolve/schedule.py``). La reprise
+    retient les versions déjà rendues et celles constatées mortes, pas une
+    position : une version restée sans verdict revient à la page suivante.
+
+    Les limites du profil (``quota``) ne comptent que les versions remettables :
+    une version morte laisse sa place, et une version dont la place est prise
+    n'est pas vérifiée.
     """
-    cursor = _resume_at(services, groups, pages, offset)
-    start, previous = cursor if cursor is not None else (0, 0)
+    cursor = _resume_at(services, pages, offset, quota, groups)
+    emitted, dead, previous = cursor if cursor is not None else (set(), set(), 0)
     skip = offset if cursor is None else 0
     needed = skip + limit
-    budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
-    started = time.monotonic()
-    deadline = started + services.settings.qualify_budget_seconds
+    todo = [
+        g
+        for g in groups
+        # Un miroir revenu depuis garde sa chance même si son pair était mort.
+        if not any(m.id in emitted for m in g.members)
+        and not all(m.id in dead for m in g.members)
+        and not quota.full(g)
+    ]
+
+    def room(above: list[tuple[Group, Qualification]], group: Group) -> bool:
+        trial, count = quota.copy(), 0
+        for other, _ in above:
+            if not trial.full(other):
+                trial.take(other)
+                count += 1
+        return count < needed and not trial.full(group)
+
+    started, asked = time.monotonic(), time.time()
+    walk = await schedule.walk(
+        services.resolver,
+        todo,
+        frozenset({ResolutionState.HOSTER_LINK}),
+        budget=services.settings.qualify_budget_seconds,
+        gate=room,
+        cap=services.settings.max_qualify + min(needed, 2 * MAX_LIMIT),
+        first_success=True,
+    )
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
-    stop_reason = "complete"
     usable: list[Group] = []
-    position = start
-    spent = 0
-    while position < len(groups) and len(usable) < needed and spent < budget:
-        remaining_time = deadline - time.monotonic()
-        if remaining_time <= 0:
-            stop_reason = "timeout"
-            break
-        group = groups[position]
-        try:
-            result = await asyncio.wait_for(
-                services.resolver.qualify(group.members, frozenset({ResolutionState.HOSTER_LINK})),
-                remaining_time,
-            )
-        except TimeoutError:
-            stop_reason = "timeout"
-            break
-        position += 1
-        spent += result.fresh
+    open_groups: list[Group] = []
+    newly_dead: set[str] = set()
+    pending: list[tuple[Group, Stored, InteractionSignal]] = []
+    set_aside = 0  # refus peut-être passagers
+    progressed = False  # un de ces refus vient d'être constaté
+    decided = 0
+    for index, group in enumerate(todo):
+        result = walk.result(index)
         excluded.update(result.excluded)
         for provider, counts in result.verdicts.items():
             verdicts.setdefault(provider, Counter()).update(counts)
-        if result.usable:
-            usable.append(group)
+        outcome = walk.outcome(index, result)
+        decided += outcome != "open"
+        if outcome == "usable":
+            for member in group.members:
+                services.close_qualification_interaction(services.arr_profile, member)
         else:
             services.excluded.update(result.excluded)
-    page = usable[skip : skip + limit]
-    remaining = len(groups) - position
+            pending += [
+                (group, member, signal)
+                for member in group.members
+                if (signal := result.interactions.get(member.id))
+            ]
+        if outcome == "dead":
+            # Un refus peut-être passager n'est pas noté : la page suivante la
+            # réexamine. Il ne compte pas non plus dans le total.
+            if result.transient:
+                set_aside += 1
+                progressed |= bool(result.work)
+            else:
+                newly_dead |= {m.id for m in group.members}
+        # Version principale retirée entre-temps : son lien ne serait pas honoré.
+        elif outcome == "usable" and not services.resolver.retired(group.primary):
+            if len(usable) < needed and not quota.full(group):
+                usable.append(group)
+                quota.take(group)
+                for member in group.members:
+                    services.close_qualification_interaction(services.arr_profile, member)
+            else:
+                open_groups.append(group)
+        else:
+            open_groups.append(group)
+    for group, member, signal in pending:  # une équivalente retenue rend la demande vaine
+        if quota.alternate_selected(group):
+            services.close_qualification_interaction(services.arr_profile, member)
+        else:
+            services.record_qualification_interaction(services.arr_profile, member, signal)
+    page = usable[skip:]
+    remaining = quota.within(open_groups)
     # Le total est un majorant réel des groupes qualifiables, jamais un
     # nombre de places de pagination. Un curseur conserve le nombre réellement
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
-    total = previous + len(usable) + remaining
+    total = previous + len(usable) + len(remaining)
+    idle = not usable and not newly_dead and not progressed  # aucune progression
     next_offset = None
-    if remaining and position > start and len(usable) >= skip:
+    if remaining and len(usable) >= skip:
         returned = previous + len(usable)
-        next_offset = returned if page else offset + limit
-        value = json.dumps({"id": groups[position - 1].primary.id, "returned": returned})
-        for following in {next_offset, offset + limit} - {offset}:
+        following = {offset + limit}
+        if not idle:
+            # La suite avance toujours : après des pages vides, le nombre retourné
+            # reste inférieur à l'offset demandé et ferait reculer le client.
+            next_offset = returned if page and returned > offset else offset + limit
+            following.add(next_offset)
+        # Sans aucune progression, la suite est tout de même notée : sinon
+        # « offset » ferait sauter autant de versions jamais rendues.
+        value = json.dumps(
+            {
+                "emitted": sorted(emitted | {m.id for g in usable for m in g.members}),
+                "dead": sorted(dead | newly_dead),
+                "returned": returned,
+                "taken": quota.taken,
+                "chosen": list(quota.chosen),
+                "idle": idle,
+                "at": time.time(),
+            }
+        )
+        for target in following - {offset}:
+            kept = services.db.fetchone(
+                "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
+                (f"page:{pages}:{target}", time.time()),
+            )
+            if kept and (idle or _keep(kept["value"], returned, asked)):
+                continue
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
                 (
-                    f"page:{pages}:{following}",
+                    f"page:{pages}:{target}",
                     value,
                     time.time() + services.settings.cache_ttl_positive,
                 ),
             )
-    if remaining and stop_reason == "complete":
-        stop_reason = "page_limit" if len(usable) >= needed else "budget_exhausted"
+    status = "complete"
+    if remaining:
+        if walk.timed_out:
+            status = "timeout"
+        elif walk.capped:
+            status = "budget_exhausted"
+        elif len(usable) >= needed:
+            status = "page_limit"
     report = {
-        "status": stop_reason,
-        "groups_examined": position - start,
+        "status": status,
+        "groups_examined": decided,
         "groups_total": len(groups),
         "offset": previous if cursor is not None else offset,
         "total_upper_bound": total,
         "next_offset": next_offset,
-        "total_exact": remaining == 0,
-        "groups_remaining": remaining,
+        "total_exact": not remaining and not set_aside and not walk.unverified(),
+        "sources_stalled": walk.left_behind(),
+        "groups_remaining": len(remaining),
         "groups_returned": len(page),
-        "fresh_groups": spent,
+        "fresh_groups": len(walk.charged),
         "excluded_candidates": dict(excluded),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
+        "qualification": walk.report(),
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
     return page, total, report
 
 
+def _keep(cursor: str, returned: int, asked: float) -> bool:
+    """La suite déjà notée l'emporte-t-elle sur celle d'une demande arrivée à
+    ``asked`` et ayant rendu ``returned`` résultats ?
+
+    Entre demandes qui se chevauchent, la moins avancée : un doublon est sans
+    effet, un résultat sauté est perdu. Sinon la nouvelle : le client qui relance
+    une recherche suit ce qu'il vient de recevoir, et non l'essai précédent.
+    Une suite notée sans progression ne remplace rien et cède la place à toute
+    autre.
+    """
+    try:
+        kept = json.loads(cursor)
+        return not kept["idle"] and kept["at"] >= asked and kept["returned"] < returned
+    except (ValueError, KeyError, TypeError):
+        return False  # illisible : la remplacer
+
+
 def _resume_at(
-    services: Services, groups: list[Group], pages: str, offset: int
-) -> tuple[int, int] | None:
-    """Position suivant la dernière version examinée pour la page précédente."""
+    services: Services, pages: str, offset: int, quota: Quota, groups: list[Group]
+) -> tuple[set[str], set[str], int] | None:
+    """Versions déjà rendues ou constatées mortes avant cette page, et nombre
+    de résultats rendus."""
     if not offset:
         return None
     row = services.db.fetchone(
@@ -320,31 +431,27 @@ def _resume_at(
         return None
     try:
         cursor = json.loads(row["value"])
-        identity, returned = cursor["id"], cursor["returned"]
-        if not isinstance(returned, int) or returned < 0:
-            return None
+        emitted, dead = set(cursor["emitted"]), set(cursor["dead"])
+        returned, taken = cursor["returned"], cursor["taken"]
+        chosen = cursor.get("chosen", [])
     except (ValueError, KeyError, TypeError):
         return None
-    for i, group in enumerate(groups):
-        if group.primary.id == identity and returned <= i + 1:
-            return i + 1, returned
-    return None
+    if not isinstance(chosen, list) or not all(isinstance(x, str) for x in chosen):
+        return None
+    if not isinstance(returned, int) or returned < 0 or not quota.restore(taken):
+        return None
+    if quota.equivalent_editions:  # les éditions retenues écartent leurs équivalentes
+        known = {g.primary.id: g.primary.release for g in groups}
+        quota.chosen = {ident: known[ident] for ident in chosen if ident in known}
+    return emitted, dead, returned
 
 
-def _pages_key(services: Services, mode: str, params, limit: int, groups: list[Group]) -> str:
-    """Une même recherche, sous les mêmes filtres, partage ses reprises de page."""
+def _pages_key(services: Services, mode: str, params) -> str:
+    """Une même recherche, sous les mêmes filtres, partage ses reprises de page,
+    quelle que soit la taille demandée. La liste des versions n'en fait pas
+    partie : la reprise les désigne par leur identifiant."""
     criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
-    # Ne pas reprendre un curseur si l'index ou l'ordre des éditions a changé.
-    raw = json.dumps(
-        [
-            2,
-            services.engine.fingerprint(services.arr_profile),
-            mode,
-            limit,
-            *criteria,
-            [[m.id for m in g.members] for g in groups],
-        ]
-    )
+    raw = json.dumps([5, services.engine.fingerprint(services.arr_profile), mode, *criteria])
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -382,6 +489,15 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
             attr(field, value)
     if release.languages:
         attr("languages", ",".join(release.languages))
+    found = traits(release)
+    if found.hdr:
+        attr("hdr_formats", ",".join(found.hdr))
+    if found.audio:
+        attr("audio_formats", ",".join((*found.audio, *(["Atmos"] if found.atmos else []))))
+    if found.channels:
+        attr("audio_channels", found.channels)
+    if found.subtitles:
+        attr("subtitles", ",".join(found.subtitles))
     if release.size:
         attr("size", release.size)
     if release.imdb_id:
@@ -394,6 +510,17 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
         attr("episode", release.episodes[0])
     if any(t in release.languages for t in _FRENCH):
         attr("language", "French")
+
+
+def quota_for(profile: Profile, query: SearchQuery | None) -> Quota:
+    """Le flux des nouveautés n'est pas limité : il sert à découvrir, et cinq
+    titres figeraient la veille de Sonarr et Radarr. Une recherche de saison
+    compte les places épisode par épisode.
+    """
+    if query is None:
+        return Quota(Profile(id=profile.id))
+    season = query.season is not None and query.episode is None
+    return Quota(profile.for_type(query.media_type), per_episode=season, select_equivalent=True)
 
 
 async def search(services: Services, mode: str, params) -> Response:
@@ -414,10 +541,12 @@ async def search(services: Services, mode: str, params) -> Response:
             groups = [g for g in groups if g.primary.release.type == MediaType.SERIES]
     else:
         search_result = await services.engine.search(profile, query)
+        services.record_search_interactions(profile, query, search_result)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    pages = _pages_key(services, mode, params, limit, groups)
-    page, total, qualification = await usable_groups(services, groups, offset, limit, pages)
+    quota = quota_for(profile, query)
+    pages = _pages_key(services, mode, params)
+    page, total, qualification = await usable_groups(services, groups, offset, limit, pages, quota)
     request_id = uuid4().hex
     qualification.update(
         {
@@ -527,7 +656,9 @@ async def nzb(release_id: str, request: Request) -> Response:
     if services.refusal(release_id, profile):  # retirée pendant la vérification
         return error(300, "Release currently unavailable", 410)
     post = services.delivery.post_url(profile, release_id, services.settings.release_base)
-    services.delivery.expect(post, profile, release_id, arr_title(stored))
+    if not services.delivery.expect(post, profile, release_id, arr_title(stored)):
+        # Plutôt un échec visible dans Sonarr ou Radarr qu'une tâche jamais servie.
+        return error(300, "Delivery cancelled from the console, retry later", 410)
     log.info("NZB de liaison émis (release %s)", release_id[:8])
     return Response(build_nzb(stored, post), media_type="application/x-nzb", headers=headers)
 

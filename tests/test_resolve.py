@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from conftest import catalog_provider, start_server
+from conftest import browse_through, catalog_provider, start_server
 from ddl_bridge.net.safety import host_matches
 from ddl_bridge.sdk import Candidate, Release
 from ddl_bridge.sdk import ResolutionState as State
@@ -24,7 +24,7 @@ async def resolving(bridge_factory, tmp_path, media):
 
     async def run(path: str, *, settings: dict | None = None, extra: dict | None = None, **link):
         if not hasattr(run, "bridge"):
-            provider = catalog_provider(tmp_path, [], **(extra or {}))
+            provider = catalog_provider(tmp_path, [], domains=["127.0.0.1"], **(extra or {}))
             run.bridge = await bridge_factory([provider], **(settings or {}))
         services = run.bridge.services
         item = services.engine.store(
@@ -126,8 +126,12 @@ class Solver(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).requests.append(body)
+        browse_through(body)
         payload = json.dumps(
-            {"status": "ok", "solution": {"url": body["url"], "response": type(self).html}}
+            {
+                "status": "ok",
+                "solution": {"url": body["url"], "status": 200, "response": type(self).html},
+            }
         ).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(payload)))
@@ -148,6 +152,7 @@ def solver():
 def renderer_settings(endpoint: str, hosts: str = "127.0.0.1", enabled: bool = True) -> dict:
     return {
         "flaresolverr_enabled": enabled,
+        "flaresolverr_proxy_host": "127.0.0.1",
         "flaresolverr_url": endpoint,
         "flaresolverr_allowed_hosts": hosts,
         "flaresolverr_timeout_ms": 1000,
@@ -172,8 +177,7 @@ async def test_renderer_follows_the_rendered_link(resolving, solver):
 @pytest.mark.parametrize(
     ("settings", "extra"),
     [
-        ({"hosts": ""}, {"allow_render": True}),  # liste vide : aucun domaine
-        ({"hosts": "autre.example"}, {"allow_render": True}),
+        ({"hosts": "autre.example"}, {"allow_render": True}),  # restriction globale
         ({"hosts": "127.0.0.1"}, {"allow_render": False}),  # non activé par fournisseur
     ],
 )
@@ -183,6 +187,16 @@ async def test_renderer_needs_global_and_provider_permission(resolving, solver, 
     )
     assert result.state == State.EXTERNAL
     assert Solver.requests == []
+
+
+async def test_renderer_domains_come_from_the_provider(resolving, solver):
+    # Contrat changé en 0.4 : une liste globale vide ne bloque plus tout, les
+    # domaines viennent du fournisseur qui a ``allow_render``.
+    result = await resolving(
+        "/js-page", settings=renderer_settings(solver, hosts=""), extra={"allow_render": True}
+    )
+    assert result.state == State.PLAYABLE_HTTP
+    assert len(Solver.requests) == 1
 
 
 async def test_renderer_never_sees_captcha_or_403(resolving, solver):

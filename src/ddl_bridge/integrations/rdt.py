@@ -11,9 +11,11 @@ failed.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
@@ -31,8 +33,18 @@ WAITING_FOR_LINKS = "Waiting for links"
 OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
 FINAL_STATES = ("submitted", "expired", "failed")
 MAX_POST_ATTEMPTS = 3
+# Après un envoi sans réponse, une tâche neuve n'est servie que passé ce délai,
+# très supérieur à celui d'une requête à RDT. L'envoi en suspens vise l'ancienne
+# tâche : il ne peut pas alimenter la nouvelle.
+REPLAY_HOLD = 120.0
+# Après une annulation à la console, un même téléchargement du NZB ne réarme rien.
+CANCEL_HOLD = 3600.0
 # Refus qu'aucune attente ne lèvera : il faut un nouveau grab.
 PERMANENT_REFUSALS = frozenset({"profil_supprime", "fichier_substitue", "release_inconnue"})
+
+
+class _StaleDelivery(Exception):
+    """Une autre opération a modifié la génération persistée."""
 
 
 class RdtError(Exception):
@@ -52,6 +64,8 @@ class DdlItem:
     from_file: bool
     debrid_error: bool
     complete_answer: bool  # tous les champs nécessaires à la décision sont là
+    bytes_done: int = 0  # avancement annoncé par RDT, pour l'affichage seulement
+    bytes_total: int = 0
 
     @property
     def fed(self) -> bool:
@@ -62,6 +76,12 @@ class DdlItem:
         downloads = data.get("downloads")
         status = data.get("statusText")
         count = data.get("downloadsCount")
+
+        def total(field: str) -> int:
+            parts = downloads if isinstance(downloads, list) else []
+            values = [p.get(field) for p in parts if isinstance(p, dict)]
+            return sum(v for v in values if isinstance(v, int) and v > 0)
+
         return cls(
             torrent_id=str(data.get("torrentId") or ""),
             post_url=str(data.get("postUrl") or ""),
@@ -80,6 +100,8 @@ class DdlItem:
                 and "completed" in data
                 and "error" in data
             ),
+            bytes_done=total("bytesDone"),
+            bytes_total=total("bytesTotal"),
         )
 
 
@@ -87,19 +109,19 @@ def assess(item: DdlItem, categories: tuple[str, ...]) -> tuple[str, str]:
     """(décision, motif). « feed » : envoyer ; « done » : déjà alimentée ;
     « wait » : relire plus tard ; « fail » : abandonner jusqu'à un nouveau grab.
     """
+    if categories and item.category.lower() not in categories:
+        return "fail", "categorie_inattendue"
+    if item.from_file:
+        return "fail", "tache_hors_postUrl"
+    if not item.complete_answer or item.counted != item.downloads:
+        return "wait", "reponse_rdt_incomplete"
     if item.fed:
         return "done", "tache_en_erreur" if item.error else ""
     if item.error:
         # Une tâche terminée en erreur ne redemandera pas de liens.
         return ("fail" if item.completed else "wait"), "tache_en_erreur"
-    if not item.complete_answer:
-        return "wait", "reponse_rdt_incomplete"
     if item.completed:
         return "fail", "tache_terminee_sans_liens"
-    if categories and item.category.lower() not in categories:
-        return "fail", "categorie_inattendue"
-    if item.from_file:
-        return "fail", "tache_hors_postUrl"
     if item.debrid_error:
         return "wait", "erreur_debrideur"
     if item.counted != 0 or item.status != WAITING_FOR_LINKS:
@@ -139,7 +161,7 @@ class RdtClient:
             method, f"{self.base}{path}", follow_redirects=False, **kwargs
         )
         # rdt-client 2.0.147 répond 403 (et non 401) sans session.
-        if response.status in (401, 403) and self.username:
+        if response.status in (401, 403) and self.username and method == "GET":
             await self.login()  # une seule reconnexion
             response = await self.http.request(
                 method, f"{self.base}{path}", follow_redirects=False, **kwargs
@@ -184,6 +206,18 @@ class Delivery:
     notified_at: float | None
     detail: str
     post_attempts: int
+    generation: int
+    send_state: str
+    attempt_id: str | None
+    selected_sources: str
+
+
+class SelectedLinks(list[str]):
+    """Liste compatible avec les anciens appelants et provenance interne des liens."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sources: dict[str, str] = {}  # release_id → provider_id
 
 
 # (release_id, profil) → liens d'hébergeur à jour, ou raison de l'échec.
@@ -217,6 +251,7 @@ class DeliveryService:
         self.uncertain_hold = uncertain_hold
         self.config_lease = config_lease
         self._locks: dict[str, asyncio.Lock] = {}
+        self.reconcile()
 
     # -- enregistrement --------------------------------------------------
 
@@ -236,9 +271,11 @@ class DeliveryService:
         )
         return url
 
-    def expect(self, post_url: str, profile: str, release_id: str, title: str) -> None:
-        """Note qu'un NZB a été émis. Un nouveau grab réarme une remise terminée
-        (la tâche RDT est relue avant tout envoi) et prolonge une remise en cours.
+    def expect(self, post_url: str, profile: str, release_id: str, title: str) -> bool:
+        """Note qu'un NZB a été émis. Un nouveau grab relance une remise terminée
+        et prolonge une remise en cours. Ce qui a pu être envoyé reste noté avec sa
+        tâche : seule une tâche RDT neuve pourra recevoir des liens (``_read``).
+        Faux si la remise vient d'être annulée à la console.
         """
         now = time.time()
         self.db.execute(
@@ -248,14 +285,63 @@ class DeliveryService:
             "ON CONFLICT(post_url) DO UPDATE SET state = 'pending', attempts = 0, "
             "next_attempt_at = excluded.next_attempt_at, deadline_at = excluded.deadline_at, "
             "notified_at = NULL, detail = '', updated_at = excluded.updated_at, "
-            "post_attempted_at = NULL, torrent_id = NULL, post_attempts = 0 "
-            "WHERE deliveries.state IN ('expired', 'failed', 'submitted')",
-            (post_url, profile, release_id, title, now + 1, now + self.deadline, now, now),
+            "torrent_id = CASE WHEN send_state = 'none' THEN NULL ELSE torrent_id END, "
+            "post_attempted_at = CASE WHEN send_state = 'none' THEN NULL "
+            "ELSE post_attempted_at END, "
+            "post_attempts = CASE WHEN send_state = 'none' THEN 0 ELSE post_attempts END, "
+            "generation = generation + 1 "
+            "WHERE (deliveries.state IN ('expired', 'failed', 'submitted') "
+            "OR deliveries.send_state != 'none') "
+            "AND (deliveries.detail != 'annulation_admin' OR deliveries.updated_at < ?)",
+            (
+                post_url,
+                profile,
+                release_id,
+                title,
+                now + 1,
+                now + self.deadline,
+                now,
+                now,
+                now - CANCEL_HOLD,
+            ),
         )
         self.db.execute(
-            "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0 "
-            "WHERE post_url = ? AND state IN (?, ?, ?)",
+            "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0, "
+            "generation = generation + 1 "
+            "WHERE post_url = ? AND state IN (?, ?, ?) AND send_state = 'none' "
+            "AND post_attempted_at IS NULL",
             (now + self.deadline, now + 1, post_url, *OPEN_STATES),
+        )
+        current = self.get(post_url)
+        return current is not None and current.detail != "annulation_admin"
+
+    def reconcile(self) -> None:
+        """Une version antérieure (retour arrière) ignore l'état d'envoi : le
+        recaler sur ce qu'elle a réellement écrit.
+        """
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'accepted', generation = generation + 1 "
+            "WHERE state = 'submitted' AND send_state != 'accepted'"
+        )
+        # Aucune trace d'envoi : un nouveau grab de l'ancienne version a tout
+        # remis à zéro, ou n'a jamais rien envoyé.
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'none', torrent_id = NULL, "
+            "generation = generation + 1 WHERE state != 'submitted' "
+            "AND send_state != 'none' AND post_attempted_at IS NULL AND post_attempts = 0"
+        )
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
+            "WHERE state != 'submitted' AND send_state = 'none' "
+            "AND (post_attempted_at IS NOT NULL OR post_attempts > 0)"
+        )
+        # « accepté » avec un envoi daté mais sans confirmation : l'ancienne
+        # version a pu renvoyer sans réponse. Mieux vaut le signaler que de
+        # conclure à un succès.
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
+            "WHERE state NOT IN ('submitted', 'pending') AND send_state = 'accepted' "
+            "AND post_attempted_at IS NOT NULL"
         )
 
     def get(self, post_url: str) -> Delivery | None:
@@ -276,25 +362,37 @@ class DeliveryService:
         values["updated_at"] = time.time()
         columns = ", ".join(f"{k} = ?" for k in values)  # noms fixés par le code
         self.db.execute(
-            f"UPDATE deliveries SET {columns} WHERE post_url = ?",  # noqa: S608
+            f"UPDATE deliveries SET {columns}, generation = generation + 1 WHERE post_url = ?",  # noqa: S608
             (*values.values(), post_url),
         )
 
-    def _held(self, delivery: Delivery) -> bool:
-        """Un envoi resté sans réponse il y a peu : RDT peut encore l'exécuter."""
-        return (
-            delivery.detail == "envoi_incertain"
-            and delivery.post_attempted_at is not None
-            and time.time() < delivery.post_attempted_at + self.uncertain_hold
+    def _transition(self, delivery: Delivery, **values) -> None:
+        """CAS SQLite : aucune écriture d'un worker sur un instantané périmé."""
+        values["updated_at"] = time.time()
+        columns = ", ".join(f"{key} = ?" for key in values)
+        count = self.db.execute(
+            f"UPDATE deliveries SET {columns}, generation = generation + 1 "  # noqa: S608
+            "WHERE post_url = ? AND generation = ?",
+            (*values.values(), delivery.post_url, delivery.generation),
         )
+        if count != 1:
+            raise _StaleDelivery
+        delivery.generation += 1
+        for key, value in values.items():
+            if key != "updated_at":
+                setattr(delivery, key, value)
+
+    def _held(self, delivery: Delivery) -> bool:
+        """Aucune échéance ne constitue une preuve de non-acceptation."""
+        return delivery.send_state == "uncertain"
 
     def _later(self, delivery: Delivery, state: str, detail: str) -> None:
         if self._held(delivery):
-            detail = delivery.detail  # ne pas oublier l'envoi en suspens
+            detail = "envoi_incertain"  # ne pas oublier l'envoi en suspens
         delay = min(300.0, self.poll * 1.6 ** min(delivery.attempts, 12))
         delay *= 0.8 + random.random() * 0.4  # noqa: S311 - gigue
-        self._update(
-            delivery.post_url,
+        self._transition(
+            delivery,
             state=state,
             detail=detail,
             attempts=delivery.attempts + 1,
@@ -320,20 +418,26 @@ class DeliveryService:
             if delivery is None or delivery.state not in OPEN_STATES or self.client is None:
                 return delivery.state if delivery else "inconnu"
             try:
-                await self._step(delivery)
-            except (RdtError, FetchError, BlockedDestination, ValueError) as exc:
-                self._later(delivery, delivery.state, f"rdt_indisponible:{type(exc).__name__}")
-                log.warning("remise en attente : %s", exc)
-                self._expire(self.get(post_url))
+                try:
+                    await self._step(delivery)
+                except (RdtError, FetchError, BlockedDestination, ValueError) as exc:
+                    self._later(delivery, delivery.state, f"rdt_indisponible:{type(exc).__name__}")
+                    log.warning("remise en attente : %s", type(exc).__name__)
+                    self._expire(delivery)
+            except _StaleDelivery:
+                # Le worker qui détient la génération récente poursuit la réconciliation.
+                pass
             return self.get(post_url).state  # type: ignore[union-attr]
 
     def _expire(self, delivery: Delivery | None) -> bool:
         if delivery and delivery.state in OPEN_STATES and time.time() >= delivery.deadline_at:
+            if self._held(delivery):
+                return False  # seule la lecture de RDT reste permise
             detail = delivery.detail or "echeance"
             if delivery.state == "pending":
                 # Jamais vue chez RDT : client mal routé ou NZB envoyé en addurl.
                 detail = "tache_introuvable_verifier_client_sabnzbd_et_addfile"
-            self._update(delivery.post_url, state="expired", detail=detail)
+            self._transition(delivery, state="expired", detail=detail)
             return True
         return False
 
@@ -344,27 +448,37 @@ class DeliveryService:
         if item is None:
             return
         if self._held(delivery):  # seulement relire la tâche, sans renvoyer
-            self._later(delivery, "waiting_rdt", delivery.detail)
+            if time.time() >= (delivery.post_attempted_at or 0.0) + self.uncertain_hold:
+                await self._waiting_user(delivery, "envoi_incertain")
+            else:
+                self._later(delivery, "waiting_rdt", delivery.detail)
             return
         links, reason = await self.links_for(delivery.release_id, delivery.profile)
         if not links:
             await self._refused(delivery, reason or "aucun_lien")
             return
         if delivery.post_attempts >= MAX_POST_ATTEMPTS:
-            self._update(delivery.post_url, state="failed", detail="envois_epuises")
+            self._transition(delivery, state="failed", detail="envois_epuises")
             return
         # La vérification des liens prend du temps : la tâche est relue juste
         # avant l'envoi.
-        item = await self._read(self.get(delivery.post_url))  # type: ignore[arg-type]
-        if item is None:
+        item = await self._read(delivery)
+        if item is None or self._expire(delivery):
             return
         # Dernier contrôle, sans rien attendre entre lui et l'envoi.
-        if self.refusal and (reason := self.refusal(delivery.release_id, delivery.profile)):
-            await self._refused(delivery, reason)
-            return
+        sources = links.sources if isinstance(links, SelectedLinks) else {}
+        if self.refusal:
+            for ident in dict.fromkeys((delivery.release_id, *sources)):
+                if reason := self.refusal(ident, delivery.profile):
+                    await self._refused(delivery, reason)
+                    return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
-        self._update(
-            delivery.post_url,
+        self._transition(
+            delivery,
+            state="waiting_rdt",
+            send_state="uncertain",
+            attempt_id=uuid.uuid4().hex,
+            selected_sources=json.dumps(sources, sort_keys=True),
             post_attempted_at=time.time(),
             post_attempts=delivery.post_attempts + 1,
             torrent_id=item.torrent_id,
@@ -373,21 +487,27 @@ class DeliveryService:
             detail="envoi_incertain",
         )
         try:
-            status, message = await self.client.add_links(item.torrent_id, links)  # type: ignore[union-attr]
+            status, _message = await self.client.add_links(item.torrent_id, links)  # type: ignore[union-attr]
         except FetchError:
             self._later(delivery, "waiting_rdt", "envoi_incertain")
             return
         if status == 200:
-            self._update(delivery.post_url, state="submitted", detail="remis")
+            self._transition(delivery, state="submitted", send_state="accepted", detail="remis")
             log.info("liens remis à RDT (%d)", len(links))
             return
         after = await self.client.get_ddl(delivery.post_url)  # type: ignore[union-attr]
-        if after and after.fed and after.torrent_id == item.torrent_id:
-            self._update(delivery.post_url, state="submitted", detail="deja_alimentee")
-        elif status == 400 and "No links" in message:
-            await self._waiting_user(delivery, "liens_refuses_par_rdt")
+        if (
+            after
+            and after.post_url == delivery.post_url
+            and after.torrent_id == item.torrent_id
+            and assess(after, self.categories)[0] == "done"
+        ):
+            self._transition(
+                delivery, state="submitted", send_state="accepted", detail="deja_alimentee"
+            )
         else:
-            self._later(delivery, "waiting_rdt", f"envoi_refuse_http_{status}")
+            # Aucun statut d'erreur seul ne certifie que RDT n'a rien enregistré.
+            self._later(delivery, "waiting_rdt", "envoi_incertain")
 
     async def _read(self, delivery: Delivery) -> DdlItem | None:
         """La tâche si elle attend bien des liens, sinon l'état est mis à jour."""
@@ -396,51 +516,86 @@ class DeliveryService:
             if delivery.state == "pending":
                 self._later(delivery, "pending", "tache_pas_encore_creee")
             elif delivery.post_attempted_at:
-                self._update(
-                    delivery.post_url, state="failed", detail="tache_supprimee_apres_envoi"
-                )
+                self._transition(delivery, state="failed", detail="tache_supprimee_apres_envoi")
+            elif delivery.torrent_id:
+                self._transition(delivery, state="failed", detail="tache_disparue")
             else:
                 self._later(delivery, "pending", "tache_disparue")
             return None
         if item.post_url != delivery.post_url or not item.torrent_id:
-            self._update(delivery.post_url, state="failed", detail="identite_divergente")
+            self._transition(delivery, state="failed", detail="identite_divergente")
             return None
-        if delivery.post_attempted_at and delivery.torrent_id not in (None, item.torrent_id):
-            self._update(delivery.post_url, state="failed", detail="tache_remplacee_apres_envoi")
+        if delivery.state == "pending" and self._new_task(delivery, item):
+            # Un nouveau grab a créé une autre tâche : elle n'a jamais rien reçu.
+            self._transition(
+                delivery,
+                send_state="none",
+                attempt_id=None,
+                selected_sources="{}",
+                post_attempted_at=None,
+                post_attempts=0,
+                torrent_id=None,
+                detail="",
+            )
+        if delivery.torrent_id not in (None, item.torrent_id):
+            self._transition(
+                delivery,
+                state="failed",
+                detail="tache_remplacee_apres_envoi"
+                if delivery.post_attempted_at
+                else "tache_remplacee",
+            )
             return None
         decision, reason = assess(item, self.categories)
         if decision == "done":
             # Réconciliation : envoi précédent abouti, ou saisie manuelle.
             detail = "confirme" if delivery.post_attempted_at else "alimentee_hors_bridge"
-            self._update(
-                delivery.post_url,
+            self._transition(
+                delivery,
                 state="submitted",
+                send_state="accepted",
                 torrent_id=item.torrent_id,
                 detail=f"{detail}_{reason}" if reason else detail,
             )
         elif decision == "fail":
-            self._update(
-                delivery.post_url, state="failed", torrent_id=item.torrent_id, detail=reason
-            )
+            self._transition(delivery, state="failed", torrent_id=item.torrent_id, detail=reason)
         elif decision == "wait":
-            self._update(delivery.post_url, torrent_id=item.torrent_id)
+            self._transition(delivery, torrent_id=item.torrent_id)
             self._later(delivery, "waiting_rdt", reason)
+        elif delivery.send_state == "accepted":  # la même tâche a déjà reçu ses liens
+            self._transition(
+                delivery, state="submitted", torrent_id=item.torrent_id, detail="deja_remise"
+            )
         else:
-            if delivery.state == "pending":
-                self._update(delivery.post_url, state="waiting_rdt", torrent_id=item.torrent_id)
+            if delivery.state == "pending" or delivery.torrent_id is None:
+                self._transition(delivery, state="waiting_rdt", torrent_id=item.torrent_id)
             return item
         return None
 
+    @staticmethod
+    def _new_task(delivery: Delivery, item: DdlItem) -> bool:
+        """Une autre tâche que celle qui a pu recevoir les liens. Après un envoi
+        sans réponse, seulement une fois que celui-ci ne peut plus être en vol.
+        """
+        if delivery.send_state == "none" or not delivery.torrent_id:
+            return False
+        if item.torrent_id == delivery.torrent_id:
+            return False
+        return (
+            delivery.send_state == "accepted"
+            or time.time() >= (delivery.post_attempted_at or 0.0) + REPLAY_HOLD
+        )
+
     async def _refused(self, delivery: Delivery, reason: str) -> None:
         if reason in PERMANENT_REFUSALS:
-            self._update(delivery.post_url, state="failed", detail=reason)
+            self._transition(delivery, state="failed", detail=reason)
         else:
             await self._waiting_user(delivery, reason)
 
     async def _waiting_user(self, delivery: Delivery, reason: str) -> None:
         self._later(delivery, "waiting_user", reason)
         if self.notify and not delivery.notified_at:
-            self._update(delivery.post_url, notified_at=time.time())
+            self._transition(delivery, notified_at=time.time())
             try:
                 await self.notify(delivery.title)
             except Exception as exc:

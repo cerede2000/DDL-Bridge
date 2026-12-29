@@ -14,7 +14,7 @@ from conftest import start_server
 from ddl_bridge.net.http import DomainLimiter
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import ProviderRegistry
-from ddl_bridge.sdk import Media, MediaType, Release, SearchQuery
+from ddl_bridge.sdk import Media, MediaType, ProviderError, Release, SearchQuery
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "providers" / "example_catalog"
 NAME = "Film.2020.FRENCH.1080p.WEB-DL.x264-GRP"
@@ -174,6 +174,27 @@ async def test_internet_archive_keeps_only_open_items(load, fake):
     assert await provider.search(SearchQuery(media_type=MediaType.SERIES, text="Film")) == []
 
 
+async def test_internet_archive_tells_unread_items_from_empty(load, fake, monkeypatch):
+    entry = instance("internet_archive", base_url=fake)
+    entry["domains"] = ["127.0.0.1"]
+    provider = (await load(entry)).get("src").provider
+    read = provider._releases
+
+    async def one_unread(identifier):
+        return None if identifier == "ferme" else await read(identifier)
+
+    monkeypatch.setattr(provider, "_releases", one_unread)
+    outcome = await provider.search(query())
+    assert outcome.status == "partial" and len(outcome.releases) == 1
+
+    async def none_read(identifier):
+        return None
+
+    monkeypatch.setattr(provider, "_releases", none_read)
+    with pytest.raises(ProviderError):
+        await provider.search(query())
+
+
 async def test_remote_http_protocol(load, fake, tmp_path):
     token = tmp_path / "token"
     token.write_text("jeton-distant")
@@ -279,3 +300,32 @@ async def test_remote_http_explicit_search_outcome(load, fake, monkeypatch, stat
     result = await provider.search(query())
     assert result.status == status
     assert len(result.releases) == (0 if status == "verification_required" else 1)
+
+
+def test_instance_fingerprints_are_those_of_the_previous_release(tmp_path):
+    """Calculées avec 270489f : un écart retirerait toutes les références (GUID,
+    NZB émis, remises RDT) à la mise à jour."""
+    registry = ProviderRegistry(DomainLimiter(1))
+    registry.load(
+        tmp_path,
+        [
+            {
+                "id": "cat",
+                "type": "json_catalog",
+                "enabled": True,
+                "config": {"path": "/config/cat.json"},
+            },
+            {
+                "id": "far",
+                "type": "remote_http",
+                "enabled": True,
+                "domains": ["p.example.org"],
+                "allow_http2": True,
+                "config": {"url": "https://p.example.org"},
+            },
+        ],
+    )
+    assert {name: instance.fingerprint for name, instance in registry.instances.items()} == {
+        "cat": "51d336615c97999ebb639457fe893b62928dd2e98e763a0f34d0a27e27ac8331",
+        "far": "c1ffe9d2797950e5febfea66fcedd42ef596daeff740c042a5fb98c6dff9f3ac",
+    }

@@ -20,3 +20,144 @@
 | D16 | 2026-12-28 | Un titre différent n'est refusé que si le nom porte au moins un indice de release. | Audit P1-03, sans refuser les noms opaques. |
 | D17 | 2026-12-28 | Un lien `/play` porte la référence de son jeton et cesse avec lui. | Une révocation doit fermer les accès déjà émis par le bridge. |
 | D18 | 2026-12-28 | Après un envoi sans réponse, la tâche est seulement relue pendant au moins 30 s. | Un renvoi immédiat pouvait doubler les liens. |
+| D19 | 2026-12-29 | HTTP/2 strictement en opt-in par instance du SDK ; sondes et services annexes inchangés. | ALPN, garde réseau et limite par domaine conservés ; aucun repli sur refus HTTP. |
+| D20 | 2026-12-29 | Le cache de recherche est tenu par fournisseur et contient les releases conformes à la question, avant tout profil. | Une question, un appel ; une source en échec est seule rappelée ; changer un profil n'invalide rien. |
+| D21 | 2026-12-29 | La table `search_cache` est conservée ; `provider_cache` s'ajoute (migration 0006). | Retour arrière vers l'image précédente sans restaurer la base. |
+| D22 | 2026-12-29 | Coupe-circuit en mémoire, trois états. Refus d'accès : suspension au premier constat ; vide : jamais un échec. | Ne pas marteler une source ni faire bloquer un compte. |
+| D23 | 2026-12-29 | Une liste vide alors qu'aucun échange HTTP n'a abouti est une erreur, pas un résultat vide. | Un plugin peut avaler une erreur. |
+| D24 | 2026-12-29 | Les réglages du coupe-circuit sont globaux (environnement), pas par instance. | Un champ d'instance changerait l'empreinte et retirerait toutes les références à la mise à jour. |
+| D25 | 2026-12-29 | Les détails ajoutés au parseur (formats HDR et audio, canaux, sous-titres, édition, basse qualité) n'entrent ni dans les champs historiques ni dans l'identité d'une édition. | GUID, NZB et tâches RDT inchangés à la mise à jour ; corpus figé en test. |
+| D26 | 2026-12-29 | Tout nouveau filtre est opt-in ; une information absente n'écarte que si le profil le demande (résolution et langue : comme avant). | Aucune disparition de résultats à la mise à jour. |
+| D27 | 2026-12-29 | Variantes par type par convention de nom (`<profil>-movie`, `<profil>-series`). | Les identifiants de profil portés par les jetons et les liens signés ne changent pas. |
+| D28 | 2026-12-29 | Classement : liste ordonnée de critères (idée de `ranking.py` de Ranger), départagée par l'ordre historique. | Déterministe, stable entre les pages, sans doubler les Custom Formats. |
+| D29 | 2026-12-29 | Console dans l'application existante, HTML/CSS/JS sans dépendance, activée par défaut. | Aucun service de plus ; la demande est d'administrer le bridge. `ADMIN_UI_ENABLED=false` la retire. |
+| D30 | 2026-12-29 | Sessions en mémoire ; pas de Basic sur la console. | Déconnexion réelle ; le navigateur ne renvoie pas d'identifiants de lui-même. |
+| D31 | 2026-12-29 | La console écrit `profiles.yaml` en texte, seulement si le montage l'accepte ; jamais `providers.yaml`. | YAML reste la référence, commentaires gardés, pas de contournement de la lecture seule. |
+| D32 | 2026-12-29 | Les corps de requête sont reçus entiers et bornés avant le verrou de configuration. | Relecture : un envoi lent anonyme bloquait tout au rechargement suivant. |
+| D33 | 2026-12-29 | Version 0.2.0 ; le commit de l'image est annoncé par `/version`. | Savoir ce qui tourne. |
+| D34 | 2026-12-29 | Les limites d'un profil ne comptent que les versions remettables ; une saison compte par épisode ; le flux des nouveautés n'est pas limité. | Une version morte ne doit pas masquer une version disponible, ni une limite masquer des épisodes. |
+| D35 | 2026-12-29 | Diagnostic : même moteur, aucune écriture, réponses en mémoire ; il informe le coupe-circuit. | Pas de publication indirecte vers les Arr, sans second moteur ni migration ; les appels à la source sont réels. |
+| D36 | 2026-12-29 | Réinitialisation automatique : l'attente `Retry-After` reste. | Respecter la limite annoncée ; le bouton manuel passe outre. |
+| D37 | 2026-12-29 | `PROFILES_DIR` facultatif, prioritaire dès que le fichier existe ; aucun lien sortant du dossier. | Écriture sans toucher aux fournisseurs ni aux plugins ; aucun profil perdu en activant la variable. |
+| D38 | 2026-12-29 | Retour arrière : image par digest et `profiles.yaml` sauvegardé ; base jamais restaurée sans option. | Ne pas perdre les remises créées depuis la sauvegarde. |
+| D39 | 2026-12-29 | Image essayée avant publication et avant `:test` ; plus de `latest`. | Le tag de référence ne désigne qu'une image validée. |
+| D40 | 2026-12-29 | Une source qui consomme seule tout le délai de vérification compte comme un échec. | Sans cela ses versions, classées devant, masquent les autres à chaque demande. |
+| D41 | 2026-12-29 | Vérification : une source attendue par d'autres a une part du délai (1/2 ou 1/3, 9/10 si les autres n'ont plus que du connu) pour ses versions sans résultat ; au-delà, écartée de la demande, et pause après trois dépassements. Remplace D40. | Isoler une source à toutes les étapes sans allonger le délai ni paralléliser la qualification. |
+| D42 | 2026-12-29 | Une source en pause sert encore ses verdicts en cache. | Ne pas perdre ce qui est déjà vérifié. |
+| D43 | 2026-12-29 | Les objets `Stored` sont copiés à l'entrée et à la sortie des réponses gardées ou partagées. | `superseded` est marqué en place pendant une vérification. |
+| D44 | 2026-12-29 | Scripts : réécriture de la seule valeur `image:` par position YAML, comparaison de `docker compose config`, retour automatique si non sain. | Fichier personnalisé avec secrets et autres services : rien d'autre ne doit bouger. |
+| D45 | 2026-12-29 | Page Newznab sans progression : suite notée à titre provisoire ; total toujours non gonflé. | Ne rien faire sauter sans annoncer de total artificiel. |
+| D46 | 2026-12-29 | Une remise (`/nzb`, `/play`) ignore la pause pour échecs. | Un appel borné, demandé par l'utilisateur ; un refus 410 ferait écarter la release. |
+| D47 | 2026-12-29 | `update.sh` : tout arrêt avant le constat « sain » lance le retour ; HUP ignoré. | Onglet Cockpit fermé ou Ctrl-C ne doivent pas laisser une version non vérifiée. |
+| D48 | 2026-12-29 | Vérification : une file par fournisseur, 2 à la fois au plus, 16 par demande, délai commun. Remplace D40 et D41. Détail ci-dessous. | Aucune part fixe du délai ne tient pour un nombre quelconque de sources. |
+| D49 | 2026-12-29 | Pagination : page annoncée de 50 (100 accepté) ; la reprise retient les versions rendues et mortes, plus une position ; une page coupée reste courte, faite de versions vérifiées. Détail ci-dessous. | Sonarr et Radarr s'arrêtent à la première page courte. |
+| D50 | 2026-12-29 | Une recherche relancée remplace la suite notée ; entre demandes qui se chevauchent, la moins avancée reste. | Un client à pas fixe recevait deux fois les mêmes versions et perdait la fin. |
+
+## D48 — partage du délai de vérification
+
+Approches étudiées.
+
+| | Principe | Ce qu'elle garantit pour une source saine derrière k bloquées | Verdict |
+|---|---|---|---|
+| A | Découper le temps restant entre les sources en attente | Une part d'environ délai/N, qui fond quand N grandit et coupe aussi des sources lentes mais valides | Déplace le seuil |
+| B | Ordonnancement séquentiel équitable, avec préemption | Même part ; chaque préemption perd l'appel en cours | Plus de code, même limite |
+| C | Une file par fournisseur, en parallèle | Tout le délai, quel que soit k | Cœur retenu |
+| D | C, verdicts connus d'abord, appels identiques mis en commun | Comme C, et le connu ne coûte rien | **Retenue** |
+
+Le parallélisme reste borné : par demande, 16 vérifications à la fois, dont une
+place propre à chaque fournisseur et, s'il en reste, une seconde ; les quotas
+réseau par domaine sont inchangés. L'ordre rendu suit le classement, jamais
+l'ordre des réponses.
+
+Garanties, avec N sources ayant du travail et B le délai moins sa marge :
+
+1. N ≤ 16 : chaque source garde sa place du début à la fin. Sa première
+   vérification plus courte que B aboutit, quel que soit le nombre de sources
+   bloquées.
+2. Les k versions suivantes d'une source aboutissent tant que la somme de leurs
+   durées tient dans B (la moitié avec sa seconde place), hors plafond.
+3. N > 16 : les places tournent, un tour valant B divisé par le nombre de vagues ;
+   chaque source reçoit un tour entier, et une vérification plus courte que ce
+   tour aboutit.
+4. La vérification finit en B, plus 0,25 s au plus pour un appel qui tarde à
+   s'interrompre ; il finit alors à part.
+5. Le plafond (`MAX_QUALIFY` plus la page, 30 groupes pour Stremio) vaut **par
+   fournisseur** : aucun ne consomme celui d'un autre, et la rapidité de l'un ne
+   décide pas des versions examinées chez l'autre. La réponse, elle, reste bornée.
+
+Le plafond par fournisseur peut coûter, au pire, N fois plus de vérifications
+qu'un plafond commun quand presque tout est mort chez plusieurs sources ; dès que
+la page est pleine, plus rien n'est lancé.
+
+Une réponse partielle reste inévitable : quand une source a besoin de plus que B,
+ou de plus de versions qu'elle ne peut en vérifier en B ; quand toutes les places
+d'un même fournisseur restent bloquées (l'isolation est entre fournisseurs, pas
+à l'intérieur) ; quand des sources partagent un domaine ou le moteur de rendu
+saturés ; quand un plugin bloque la boucle d'événements.
+
+Pause : au plus un dépassement compté par source et par demande, seulement si
+elle n'a donné aucun verdict nouveau et qu'une de ses vérifications a tourné au
+moins la moitié du délai, attente du quota réseau déduite, y compris celle d'un
+appel rejoint ou interrompu dans la file. Un délai de fournisseur dépassé surtout
+à attendre le quota n'est pas un échec. Au-delà de 16 sources, un tour est plus
+court que cette moitié : une source muette n'y est pas mise en pause.
+
+Une vérification interrompue parce qu'elle ne servait plus n'est pas un
+dépassement. Le temps passé à attendre derrière ses propres requêtes reste celui
+de la source.
+
+Un refus peut-être passager (débit limité, réseau, délai, 502, 504) écarte la
+version sans la noter morte et le total n'est pas dit exact. Le verdict reste en
+cache 60 s : une page demandée dans cet intervalle le relit sans rappeler la
+source, et la version n'est réexaminée qu'ensuite.
+
+La charge totale vaut demandes simultanées × 16 au pire, bornée en pratique par
+les quotas par domaine.
+
+## D49 — pagination
+
+Contraintes réelles lues dans le code amont (`docs/upstream.md`). Approches :
+
+| | Principe | Décision |
+|---|---|---|
+| A | Vue figée paginable | Partielle : la reprise retient des identifiants, sans figer la liste, qui peut recevoir de nouvelles publications |
+| B | Découpler recherche et vérification | Déjà le cas pour la recherche ; les verdicts en cache servent les pages suivantes |
+| C | Remplir la page avant de répondre | **Oui**, dans le délai, avec la vérification parallèle |
+| D | Caches de vérification | Oui : un verdict connu ne coûte ni appel ni délai |
+| E | Réponse partielle explicite | Oui pour les clients qui lisent les en-têtes ; Sonarr et Radarr les ignorent |
+| F | Poursuivre après la réponse | Non : aucune page suivante n'est demandée après une page courte, et cela ajoute des tâches sans demandeur |
+
+Page annoncée à 50 : chaque page doit réunir deux fois moins de versions dans son
+délai, et le plafond des 1000 résultats reste atteignable (20 pages). Contrepartie :
+deux fois plus de demandes, espacées de 2 s par Sonarr et Radarr.
+
+Compléter une page coupée avec des versions non vérifiées a été proposé puis
+**refusé** (carte de décision du 2026-12-29). Limite qui en découle : quand le
+délai coupe la première page, Sonarr et Radarr n'en demandent pas d'autre, et un
+client à pas fixe arrêté au total peut manquer la fin. La recherche suivante
+repart des verdicts acquis.
+
+## D51 à D58 — FlareSolverr et langues (0.4.0)
+
+| | Décision | Raison |
+|---|---|---|
+| D51 | Les domaines rendables sont ceux de chaque fournisseur `allow_render` ; `FLARESOLVERR_ALLOWED_HOSTS` ne fait que restreindre. Contrat changé : vide n'interdit plus tout. | Demande : ne rien redéclarer. Un essai de l'ancien contrat a été remplacé (`test_resolve.py`). |
+| D52 | Un seul service de rendu dans le cœur ; les plugins passent par `context.renderer` (SDK 1.1). | Sessions, limites et contrôle des domaines ne se dupliquent pas. |
+| D53 | Résultat d'un défi résolu par FlareSolverr jeté ; 401, 403, 429 et vérification humaine jamais renvoyés au navigateur ; aucun cookie transmis. | Aucun contournement d'un contrôle d'accès (invariant 6). |
+| D54 | Les titres localisés s'ajoutent à la requête ; l'identité d'une édition et l'empreinte d'instance n'incluent pas la langue. | Changer de langue ne doit créer ni GUID ni tâche RDT. |
+| D55 | Replis seulement après un résultat vide et sain, quatre titres au plus, et seulement pour les fournisseurs qui les déclarent (`search_titles`). | Pas de requêtes systématiques ni d'insistance sur un refus ; les plugins 1.0 reçoivent la même chose qu'avant. |
+| D56 | Cinemeta reste en anglais : aucune traduction sans clé TMDB. | Vérifié : les paramètres de langue sont ignorés ; ne pas annoncer ce qui n'existe pas. |
+| D57 | Le classement par qualité reste le défaut ; `default_ranking: neutral` le retire. | « Profils facultatifs » sans changer l'ordre vu aujourd'hui par les installations. |
+| D58 | `allow_render` et `search_titles` séparent les caches mais ne retirent pas les références ; `config:sources` reste comparable par la 0.3.0. | La revue : suivre la recette aurait renouvelé tous les GUID du fournisseur. |
+
+## D59 à D63 — Consolidation du SDK 1.1 (0.4.0)
+
+| | Décision | Raison |
+|---|---|---|
+| D59 | Les plugins reçoivent les noms et signatures écrits par Codex (`capability`, `render(source)`, `ProviderOperationError`, `session_for_origin`), portés par le service de rendu de la 0.4.0 ; l'interface `RenderStatus`/`render(url)`, jamais publiée en version, disparaît. | Un seul contrat à transmettre aux mainteneurs de plugins. |
+| D60 | `FLARESOLVERR_EGRESS_VERIFIED` retiré : le bridge donne à chaque `request.get` son proxy filtrant, un port neuf par rendu, et jette un résultat dont la page, à l'arrivée comme au départ, n'y est pas passée. | Une déclaration n'est pas une preuve ; le trafic observé en est une, et le FlareSolverr partagé n'est pas reconfiguré. |
+| D61 | Les limites restantes (boucle locale et `169.254` écrites telles quelles, UDP de WebRTC) sont documentées, pas masquées : FlareSolverr ne permet pas de les fermer. | Chromium ne les envoie à aucun proxy. |
+| D62 | `FLARESOLVERR_ALLOWED_HOSTS` reste facultative et les paramètres d'URL ordinaires restent admis ; seuls ceux qui ressemblent à un secret sont refusés. Deux essais du contrat de départ sont remplacés (`test_sdk_renderer.py`). | Le filtre borne chaque instance ; exiger une liste globale incluse dans chaque instance rendait deux sources incompatibles. |
+| D63 | Seule une réponse 200, HTML, complète et obtenue sans cookie est rendue (règle de Codex). | Le navigateur n'a pas la session : il afficherait autre chose que ce que le plugin a lu. |
+| D64 | Après la revue de sécurité du rendu filtré : port fermé avec chaque rendu, adresse étrangère écartée avant de compter, anonymat exigé sur toute la chaîne de redirections, page qui ne finit pas non imputée au service. Essais : `test_render_isolation.py`. | Un navigateur distant peut survivre à la réponse attendue ; un port réutilisé lui aurait donné les droits du rendu suivant. |
+| D65 | 0.5.0 : navigateur manuel, son relais et l'ancien proxy du profil `browser` retirés. `interaction_browser_hosts` reste accepté. Essais en parallèle ; la couverture reste exigée en CI, plus à la publication. | Demande de l'utilisateur : retirer ce qui ne sert plus et raccourcir build et essais, sans supprimer d'essai utile. |
