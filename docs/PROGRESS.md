@@ -112,7 +112,9 @@ Validation locale :
       (`test_language.py`).
 - [x] Deux revues Opus (rendu : 10 constats ; non-régression : 8), corrigés.
 - [x] Vrai FlareSolverr 3.5.2, banc des Arr, retour arrière depuis la 0.3.0.
-- [ ] Publication de l'image et recette par l'utilisateur.
+- [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
+- [ ] Recette par l'utilisateur.
+- [ ] Retrait du navigateur manuel, build et tests plus courts.
 
 ## Stabilisation 0.2.3 (2026-12-29)
 
@@ -159,4 +161,6 @@ Docker à faire. Aucune publication/deploiement.
 - [x] SDK 1.1 fusionné avec la branche Codex : un seul contrat, `render-check`.
 - [x] Filtre réseau imposé au navigateur ; `FLARESOLVERR_EGRESS_VERIFIED` retiré.
 - [x] Revue de sécurité (Opus) du rendu filtré : huit défauts corrigés.
-- [ ] Publication de l'image et recette par l'utilisateur.
+- [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
+- [ ] Recette par l'utilisateur.
+- [ ] Retrait du navigateur manuel, build et tests plus courts.

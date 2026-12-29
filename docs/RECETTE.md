@@ -5,7 +5,8 @@ Un bloc à la fois ; **s'arrêter à la première erreur**. Rien ici ne supprime
 volume, ne télécharge de média, ni ne modifie un autre service. Ne jamais lancer
 `docker compose down -v` ni `--remove-orphans`.
 
-Remplacer `COMMIT`, `SHA` et `DIGEST` par les valeurs de la livraison.
+Livraison : commit `f00a590`, image `sha-f00a590`, digest
+`sha256:3c05d9f0c0abef9933b2b89fdbf5816017dab6cf8deb9296f9533d116248933c`.
 
 ## 1. Sauvegarder le Compose et récupérer les scripts
 
@@ -15,7 +16,7 @@ cd /server/stacks/ddlbridge
 cp -p compose.yml compose.yml.avant-0.4.0
 mkdir -p outils && cd outils
 for f in common.sh compose_image.py backup.sh update.sh rollback.sh; do
-  curl -fsSLO "https://raw.githubusercontent.com/cerede2000/DDL-Bridge/COMMIT/scripts/stack/$f" || break
+  curl -fsSLO "https://raw.githubusercontent.com/cerede2000/DDL-Bridge/f00a59037045b1819d61573719cc64c950c2c90b/scripts/stack/$f" || break
 done
 ls
 ```
@@ -25,12 +26,12 @@ Les cinq fichiers doivent être listés.
 ## 2. Vérifier l'image
 
 ```bash
-docker pull ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA
-docker image inspect ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA \
+docker pull ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590
+docker image inspect ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590 \
   --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .RepoDigests 0}}'
 ```
 
-La révision doit commencer par `SHA` et le digest être `DIGEST`.
+La révision doit commencer par `f00a590` et le digest être celui ci-dessus.
 
 ## 3. Trouver FlareSolverr
 
@@ -90,7 +91,7 @@ cd /server/stacks/ddlbridge && docker compose config -q && echo valide
 
 ```bash
 cd /server/stacks/ddlbridge
-bash outils/update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA /server/stacks/ddlbridge
+bash outils/update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590 /server/stacks/ddlbridge
 ```
 
 Le message `ATTENTION … configuration a changé` est attendu (étape 4). Le script

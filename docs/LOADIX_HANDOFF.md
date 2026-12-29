@@ -60,8 +60,8 @@ divergence ; n'ajoute jamais un appel FlareSolverr direct pour compenser.
 
 ## Contrat final à transmettre à l'agent Loadix
 
-**Révision** : dépôt `cerede2000/DDL-Bridge`, commit `COMMIT`, image
-`ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA`. Bridge 0.4.0, SDK `1.1`. Un
+**Révision** : dépôt `cerede2000/DDL-Bridge`, commit `f00a59037045b1819d61573719cc64c950c2c90b`, image
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590` (`sha256:3c05d9f0c0abef9933b2b89fdbf5816017dab6cf8deb9296f9533d116248933c`). Bridge 0.4.0, SDK `1.1`. Un
 manifeste `sdk_version: "1.0"` reste chargé sans changement.
 
 **Imports** : uniquement depuis `ddl_bridge.sdk`.

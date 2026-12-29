@@ -15,10 +15,12 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-0.4.0 (FlareSolverr externe, langue des titres, SDK 1.1 consolidé avec la branche
-`feature/sdk-central-renderer-c3677b4`, filtre réseau du navigateur) : après les
-contrôles, publication par `publish/<nom>`, vérification du digest GHCR, mise à
-jour de la PR et contrat final pour l'agent Loadix.
+0.4.0 publiée : commit `f00a590`, `ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590`
+(`sha256:3c05d9f0c0ab…`), PR 2 à jour, non fusionnée.
+Ensuite, demandé par Benjamin le 2026-12-29 à 21:11 : retirer le navigateur
+manuel devenu inutile (code, image, Compose, essais, publication) sans toucher au
+filtre du rendu FlareSolverr, et raccourcir le build et les tests sans en
+supprimer d'utile (suite lancée deux fois, tests en parallèle).
 Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
 l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
 Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
