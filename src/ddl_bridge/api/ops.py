@@ -65,6 +65,8 @@ async def _report(services: Services) -> dict:
                 "type": instance.type,
                 "healthy": instance.healthy,
                 "version": instance.manifest.version,
+                "allow_http2": instance.http.allow_http2,
+                "last_http_response": instance.http.last_response,
                 "detail": instance.detail,
                 "last_search": last.public() if last else None,
                 "resolutions": dict(services.resolver.stats.get(instance.id, {})),

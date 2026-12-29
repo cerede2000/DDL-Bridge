@@ -47,8 +47,11 @@ licence est dans l'image, sous
 | defusedxml | 0.7.1 | PSF |
 | fastapi | 0.169.1 | MIT |
 | h11 | 0.16.0 | MIT |
+| h2 | 4.4.1 | MIT |
+| hpack | 4.2.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httpx | 0.28.1 | BSD-3-Clause |
+| hyperframe | 6.2.1 | MIT |
 | idna | 3.22 | BSD-3-Clause |
 | opentelemetry-api | 1.46.2 | Apache-2.0 |
 | pydantic | 2.14.4 | MIT |

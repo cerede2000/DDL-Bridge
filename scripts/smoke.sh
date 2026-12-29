@@ -27,6 +27,7 @@ base="http://127.0.0.1:${BRIDGE_HOST_PORT}"
 get() { curl --noproxy '*' -fsS "$@"; }
 
 "${compose[@]}" exec -T ddl-bridge test -s /app/LICENSE -a -s /app/THIRD_PARTY_NOTICES.md
+"${compose[@]}" exec -T ddl-bridge /app/.venv/bin/python3 -c 'import h2, httpx, httpcore; print("h2", h2.__version__, "httpx", httpx.__version__, "httpcore", httpcore.__version__)'
 get "$base/healthz" | grep -q '"ok"'
 get "$base/readyz" | grep -q ready
 keys="$("${compose[@]}" exec -T ddl-bridge ddl-bridge keys)"

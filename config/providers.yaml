@@ -3,6 +3,7 @@ providers:
   - id: catalogue
     type: json_catalog
     enabled: false
+    # allow_http2: false  # option du client SDK propre à l'instance
     config:
       path: /config/catalogue.json
 

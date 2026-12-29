@@ -25,3 +25,30 @@ stable, préparation isolée, bascule sous verrou lecteurs/rédacteur, retrait
 des références périmées, maintien des tâches et secrets. Tests synthétiques
 dans `tests/test_hot_reload.py`. Aucune publication ni modification des
 services de l'utilisateur.
+
+### Lot local — SafeHttp HTTP/2 (2026-12-29)
+
+Base vérifiée : main et image déclarée `7cea58c8057a3cdb1da0fb16bd938fd3342c6bec`
+sont la même révision Git. Branche locale `lab/safehttp-http2`. Aucune
+publication GHCR/GitHub, aucune action sur le serveur. Mise à jour limitée :
+opt-in booléen par instance, transport et pool gardé, HTTP/1.1 disponible,
+diagnostic protocole et silence des traces HTTP/2/HPACK, dépendances de
+production verrouillées, recettes Cockpit dans `docs/LAB-HTTP2.md`.
+
+Validation locale :
+- uv 0.11.32, `uv lock --check`, `uv sync --frozen` OK. Installation
+  indépendante `--no-dev --no-editable` OK : h2 4.4.1, httpx 0.28.1,
+  httpcore 1.0.9, hpack 4.2.0, hyperframe 6.2.1 ; licences MIT pour les
+  trois nouveaux paquets, textes présents dans les distributions.
+- Ruff check, format et mypy : OK.
+- Suite complète intermédiaire : 408 tests réussis, couverture 88,06 %
+  (seuil 80 %), 274,51 s ; 14 tests HTTP/2 inclus. Les cinq tests ajoutés
+  ensuite (YAML, Newznab/diagnostic, null, refus, logs) ont été validés avec
+  l'ensemble final de 19 tests ciblés. Pas de seconde exécution complète.
+- TLS/ALPN réel local : H2/H1, repli H1, TLS hostname, DNS/IP et domaine,
+  redirections, en-têtes explicites, buffers, délais, limitation de streams,
+  cookies isolés, refus HTTP et rechargement. Pas de mock du transport.
+- Docker non installé dans l'environnement : image finale non construite,
+  contrôles Compose/Docker et recette réelle impossibles ici. Le smoke
+  Docker vérifie désormais les imports. Plugins externes non présents
+  dans le dépôt. RDT du lab, serveur et endpoints Movix non sollicités.

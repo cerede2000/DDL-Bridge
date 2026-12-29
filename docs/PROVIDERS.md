@@ -9,10 +9,46 @@ et `enabled: true` pour être active. Champs communs :
 | `domains` | domaines publics ajoutés à ceux du manifeste |
 | `timeout_seconds` | délai propre (60 s au plus) |
 | `allow_render` | autorise le navigateur optionnel pour ses pages |
+| `allow_http2` | booléen strict, `false` par défaut, négociation HTTP/2 pour le client SDK de cette instance |
 | `config` | réglages propres au type |
 
 Sans `private_hosts`, toute adresse privée, locale ou de métadonnées cloud est
 refusée. `ddl-bridge check` signale les instances non chargées.
+
+### HTTP/2 (option par instance)
+
+Le champ est au même niveau que `allow_render`, pas dans `config`.
+Il accepte uniquement les booléens YAML (pas une chaîne ou un entier).
+L'absence du champ équivaut à `false`. Le modèle Pydantic expose ce champ
+dans son schéma JSON. Exemple sur un catalogue autorisé :
+
+```yaml
+providers:
+  - id: catalogue-h2
+    type: json_catalog
+    enabled: true
+    allow_http2: true
+    config:
+      url: https://fichiers.example.org/catalogue.json
+```
+
+Le client SDK négocie HTTP/2 par ALPN sur TLS, avec HTTP/1.1 disponible.
+Il ne s'agit pas d'une tentative de repli après un refus applicatif.
+Les 403, 429 et demandes de validation humaine restent visibles ; aucune
+nouvelle tentative n'est introduite. Les sondes génériques de liens et
+les clients RDT, métadonnées, rendu et notifications conservent HTTP/1.1.
+Le garde-fou DNS/IP est commun aux deux protocoles, et la limite de requêtes
+par domaine s'applique à chaque stream, pas seulement à chaque connexion.
+
+`Fetched.http_version` expose le protocole de réponse (champ optionnel
+ajouté en fin de dataclass, SDK 1.0 inchangé). Dans les diagnostics JSON
+privés, `allow_http2` et `last_http_response` indiquent le réglage et la dernière
+réponse terminée du client de l'instance (null avant toute réponse).
+Le journal DEBUG du module `ddl_bridge.net.http` contient uniquement
+l'identifiant, l'hôte, le statut, le protocole négocié, le réglage et la durée.
+Le rechargement à chaud remplace le client si le réglage change.
+
+
 
 ## Identité d'une édition
 

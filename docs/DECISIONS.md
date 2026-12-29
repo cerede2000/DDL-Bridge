@@ -20,3 +20,4 @@
 | D16 | 2026-12-28 | Un titre différent n'est refusé que si le nom porte au moins un indice de release. | Audit P1-03, sans refuser les noms opaques. |
 | D17 | 2026-12-28 | Un lien `/play` porte la référence de son jeton et cesse avec lui. | Une révocation doit fermer les accès déjà émis par le bridge. |
 | D18 | 2026-12-28 | Après un envoi sans réponse, la tâche est seulement relue pendant au moins 30 s. | Un renvoi immédiat pouvait doubler les liens. |
+| D19 | 2026-12-29 | HTTP/2 strictement en opt-in par instance du SDK ; sondes et services annexes inchangés. | ALPN, garde réseau et limite par domaine conservés ; aucun repli sur refus HTTP. |

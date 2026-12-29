@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -44,6 +44,7 @@ class InstanceConfig(BaseModel):
     private_hosts: tuple[str, ...] = ()
     timeout_seconds: float | None = Field(default=None, gt=0, le=60)
     allow_render: bool = False
+    allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -197,7 +198,13 @@ class ProviderRegistry:
             domains += derived()
         policy = HostPolicy(tuple(dict.fromkeys(domains)), frozenset(private))
         timeout = conf.timeout_seconds or manifest.timeout_seconds
-        http = SafeHttp(policy, self.limiter, timeout=timeout)
+        http = SafeHttp(
+            policy,
+            self.limiter,
+            timeout=timeout,
+            allow_http2=conf.allow_http2,
+            provider_id=conf.id,
+        )
         context = ProviderContext(
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )

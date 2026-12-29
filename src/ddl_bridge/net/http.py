@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import time
 import zlib
@@ -19,6 +20,8 @@ import httpx
 
 from ddl_bridge import __version__
 from ddl_bridge.net.safety import BlockedDestination, GuardedBackend, HostPolicy, origin
+
+log = logging.getLogger("ddl_bridge.net.http")
 
 USER_AGENT = f"ddl-bridge/{__version__}"
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
@@ -50,6 +53,7 @@ class Fetched:
     headers: httpx.Headers
     body: bytes
     truncated: bool = False
+    http_version: str | None = None  # protocole de la réponse, non celui demandé
 
     @property
     def content_type(self) -> str:
@@ -119,17 +123,24 @@ class SafeHttp:
         timeout: float = 10.0,
         max_redirects: int = 5,
         max_attempts: int = 2,
+        allow_http2: bool = False,
+        provider_id: str | None = None,
     ) -> None:
         self.policy = policy
         self.limiter = limiter or DomainLimiter()
         self.max_redirects = max_redirects
         self.max_attempts = max_attempts
-        transport = httpx.AsyncHTTPTransport(trust_env=False)
+        self.allow_http2 = allow_http2
+        self.provider_id = provider_id
+        self.last_response: dict[str, str | int | bool] | None = None
+        transport = httpx.AsyncHTTPTransport(trust_env=False, http1=True, http2=allow_http2)
         # Remplace le pool pour brancher la résolution vérifiée. La version
         # de httpx est bornée et un test vérifie que le garde-fou s'applique.
         transport._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
             network_backend=GuardedBackend(policy),
+            http1=True,
+            http2=allow_http2,
             max_connections=20,
             keepalive_expiry=5.0,
         )
@@ -234,14 +245,43 @@ class SafeHttp:
         request = self._client.build_request(
             method, url, headers=headers, json=json_body, data=data, content=content
         )
+        started = time.monotonic()
         response = await self._client.send(request, stream=True)
         try:
             body, truncated = bytearray(), False
             if method != "HEAD":
                 body, truncated = await _read(response, max_bytes, truncate)
-            return Fetched(response.status_code, url, response.headers, bytes(body), truncated)
+            return Fetched(
+                response.status_code,
+                url,
+                response.headers,
+                bytes(body),
+                truncated,
+                http_version=response.http_version,
+            )
         finally:
             await response.aclose()
+            if self.provider_id is not None:
+                # Rien d'autre que les champs synthétiques : pas de chemin, de
+                # query string, d'en-têtes ni de valeur provenant du corps.
+                info: dict[str, str | int | bool] = {
+                    "host": request.url.host,
+                    "status": response.status_code,
+                    "http_version": response.http_version,
+                    "http2_requested": self.allow_http2,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                }
+                self.last_response = info
+                log.debug(
+                    "provider=%s host=%s status=%d http_version=%s "
+                    "http2_requested=%s duration_ms=%d",
+                    self.provider_id,
+                    info["host"],
+                    info["status"],
+                    info["http_version"],
+                    info["http2_requested"],
+                    info["duration_ms"],
+                )
 
 
 async def _read(response: httpx.Response, max_bytes: int, truncate: bool) -> tuple[bytearray, bool]:

@@ -26,3 +26,11 @@ services demande de nouveau son accord.
 Appliquer le correctif de métadonnées/rechargement à chaud sur 4b7eb07,
 valider la suite et reconstruire une image de lab. Le plugin externe
 correspondant reste hors dépôt. Publication et déploiement soumis à accord.
+
+## Lot HTTP/2 (2026-12-29)
+
+Correctif local sur 7cea58c, branche `lab/safehttp-http2`.
+Lire `docs/LAB-HTTP2.md` et les résultats de `docs/PROGRESS.md`.
+Prochain geste : importer le bundle, construire l'image locale par commit
+et réaliser la recette autorisée du lab via Cockpit. Ne pas publier ni
+déployer sans autorisation. Aucun plugin externe n'a été modifié.
