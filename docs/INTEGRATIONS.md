@@ -77,28 +77,16 @@ MEDIAFLOW_API_PASSWORD=…
 
 ## FlareSolverr (facultatif, désactivé)
 
-Sert uniquement à afficher une page qui a besoin de JavaScript. Il n'est jamais
-appelé pour un CAPTCHA, un 403 ou un 429. Il faut l'activer globalement, lister
-les domaines, et mettre `allow_render: true` sur le fournisseur.
-
-Mode recommandé, avec filtrage réseau :
+Sert uniquement à afficher une page qui a besoin de JavaScript, pour les
+fournisseurs qui ont `allow_render: true`, sur leurs propres domaines. Jamais
+pour un CAPTCHA, un 403 ou un 429. Une instance existante convient.
 
 ```ini
 FLARESOLVERR_ENABLED=true
-FLARESOLVERR_ALLOWED_HOSTS=exemple.org
+FLARESOLVERR_URL=http://flaresolverr:8191/v1
 ```
 
-```bash
-docker compose --profile browser up -d
-```
-
-FlareSolverr est alors sur un réseau sans accès extérieur ; sa seule issue est
-le proxy `egress`, qui n'autorise que ces domaines, sur les ports 80 et 443, et
-refuse les services de CAPTCHA. Les sous-ressources d'autres domaines sont donc
-bloquées : ajoutez-les à la liste si une page en a besoin.
-
-Avec une instance FlareSolverr existante (`FLARESOLVERR_URL`), **ce filtrage ne
-s'applique pas** au navigateur.
+Domaines, réseau, essai, pannes et limites : [FLARESOLVERR.md](FLARESOLVERR.md).
 
 ## Notification (facultative)
 

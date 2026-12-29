@@ -8,7 +8,8 @@ et `enabled: true` pour être active. Champs communs :
 | `private_hosts` | noms ou IP privés que cette instance a le droit de joindre |
 | `domains` | domaines publics ajoutés à ceux du manifeste |
 | `timeout_seconds` | délai propre (60 s au plus) |
-| `allow_render` | autorise le navigateur optionnel pour ses pages |
+| `allow_render` | peut faire rendre ses pages par [FlareSolverr](FLARESOLVERR.md), sur ses seuls domaines |
+| `search_language` | langue des titres cherchés, voir [LANGUES.md](LANGUES.md) |
 | `allow_http2` | booléen strict, `false` par défaut, négociation HTTP/2 pour le client SDK de cette instance |
 | `config` | réglages propres au type |
 
@@ -194,6 +195,37 @@ puis déclarer l'instance avec `trusted: true`. Exemple complet :
 
 **Un plugin importé est du code de confiance, pas un bac à sable** : relisez-le.
 Aucune dépendance n'est installée automatiquement.
+
+## SDK 1.1
+
+Ajouts facultatifs ; un plugin 1.0 fonctionne sans changement.
+
+**Titres par langue** : capacité `search_titles`, `query.search_title` et
+`query.language`. Voir [LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin).
+
+**Rendu JavaScript** : `self.renderer`, avec `allow_render: true` sur
+l'instance. Le plugin ne connaît ni l'adresse du service, ni ses limites.
+
+```python
+from ddl_bridge.sdk import RenderStatus
+
+# Toujours essayer la requête directe d'abord.
+page = await self.http.get(url)
+if "resultats" not in page.text and self.renderer.available():
+    rendered = await self.renderer.render(url)
+    if rendered.ok:
+        html = rendered.html
+    else:
+        # rendered.status : disabled, not_allowed, unavailable, timeout,
+        # invalid_response, error, interaction_required, auth_required,
+        # forbidden, rate_limited.
+        ...
+```
+
+`render` ne lève pas pour ces cas : il rend un résultat typé, et le bridge
+retient la cause. Une recherche dont le rendu a échoué n'est ni comptée ni
+gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
+`Candidate(needs_render=True)` passent par le même service.
 
 ## Profils de filtrage
 

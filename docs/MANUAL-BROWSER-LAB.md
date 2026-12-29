@@ -3,10 +3,9 @@
 Intégré à la version 0.3.0. Ce document remplace le constat « navigateur non
 embarqué » de [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md).
 
-Pour une installation réelle, partir de
-[examples/compose.ddlbridge.yaml](examples/compose.ddlbridge.yaml) : images
-publiées, variables dans le fichier, sans `.env`. La suite décrit un lab
-construit sur place.
+Depuis la 0.4.0, il n'est plus déployé par le Compose d'exemple : il reste
+disponible par l'overlay `compose.manual-browser.yaml`, avec ses images
+publiées. La suite décrit un lab construit sur place.
 
 ## Périmètre
 

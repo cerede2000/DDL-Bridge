@@ -51,6 +51,23 @@ Constats :
   l'indexeur quelque temps. Délai HTTP par défaut : 100 s.
 - Les doublons sont retirés par GUID ; aucune troncature à `limit`.
 
+## FlareSolverr (vérifié le 2026-12-29 sur 3.5.2)
+
+`GET /` annonce la version ; `POST /v1` reçoit `{"cmd": "request.get", "url",
+"maxTimeout"}`. `solution.status` vaut toujours 200 et `headers` est vide : un
+refus visible seulement du navigateur ne se lit que dans la page. Les erreurs
+arrivent en HTTP 500 avec `status: "error"` et un message (`Timeout after …`,
+`Cloudflare has blocked this request`). Un défi Cloudflare passé par le service
+est annoncé par `message: "Challenge solved!"`. Une URL `data:` exécute son
+JavaScript, ce qui sert à l'auto-essai sans site. Empreinte essayée :
+`flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767`.
+
+## Cinemeta (vérifié le 2026-12-29)
+
+`/meta/{type}/{imdb}.json` ne rend qu'un `name` en anglais ; `?language=`,
+`?lang=` et `Accept-Language` sont sans effet. Les séries peuvent être redirigées
+vers un second hôte.
+
 ## Ranger
 
 | Ranger | Ici | Pourquoi pas une copie |

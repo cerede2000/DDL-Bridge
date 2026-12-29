@@ -1,5 +1,33 @@
 # Journal des versions
 
+## 0.4.0 — 2026-12-29
+
+### Ajouté
+- **FlareSolverr existant** : domaines déduits des fournisseurs qui ont
+  `allow_render`, interface `renderer` dans le SDK 1.1, erreurs typées, état en
+  console et commande `ddl-bridge renderer-test`
+  ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+- **Langue des titres** : `DDL_SEARCH_LANGUAGE` (`fr-FR`), `search_language` par
+  fournisseur ou par groupe, `TMDB_LANGUAGE`, replis de titre
+  ([docs/LANGUES.md](docs/LANGUES.md)).
+- Option de profil `default_ranking: neutral` : pas de classement par qualité.
+
+### Changé
+- `FLARESOLVERR_ALLOWED_HOSTS` n'est plus nécessaire : vide, chaque fournisseur
+  garde ses domaines. Renseignée, elle restreint. Auparavant, vide interdisait
+  tout rendu.
+- Une page dont le rendu échoue donne `rendu_indisponible`, jamais « aucun
+  résultat », sans pénaliser la source.
+- Le cache des métadonnées et des recherches est séparé par langue ; il se
+  reconstitue après la mise à jour. Aucune migration de base, GUID inchangés.
+- Le navigateur manuel n'est plus dans le Compose d'exemple ; il reste
+  facultatif.
+
+### Compatibilité
+- Les plugins SDK 1.0 fonctionnent sans changement.
+- Une image antérieure refuse `search_language`, `groups` et un plugin déclarant
+  `search_titles` : les retirer avant un retour arrière.
+
 ## 0.3.0 — 2026-12-29
 
 ### Ajouté

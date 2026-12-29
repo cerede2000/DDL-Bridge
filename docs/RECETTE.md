@@ -1,36 +1,175 @@
-# Recette après mise à jour
+# Recette 0.4.0 depuis Cockpit
 
-Sur l'installation réelle, après la procédure d'[INSTALLATION.md](INSTALLATION.md).
-Cocher au fur et à mesure.
+Pile `/server/stacks/ddlbridge/compose.yml`, service `ddl-bridge`, sans `.env`.
+Un bloc à la fois ; **s'arrêter à la première erreur**. Rien ici ne supprime de
+volume, ne télécharge de média, ni ne modifie un autre service. Ne jamais lancer
+`docker compose down -v` ni `--remove-orphans`.
 
-1. **Version** : `/version` annonce `0.2.3` et le commit de l'image.
-2. **Démarrage** : `docker compose logs ddl-bridge` sans `ERROR` ni `Traceback` ;
-   `docker compose exec ddl-bridge ddl-bridge check` : chaque fournisseur chargé.
-3. **Prowlarr** : test de l'indexeur réussi ; une recherche manuelle depuis
-   Radarr et une depuis Sonarr rendent des résultats.
-4. **Identité** : une release déjà vue avant la mise à jour garde son GUID
-   (Radarr ne la propose pas comme nouvelle). Son titre peut s'enrichir
-   (`DV.HDR10+`, `Atmos`).
-5. **Grab** : un téléchargement de Radarr ou Sonarr arrive dans RDT, une seule
-   tâche, liens remis, import réussi.
-6. **Remises en cours** avant la mise à jour : toujours présentes (console,
-   RDT Client) et non dupliquées.
-7. **Stremio** : manifeste installé inchangé ; un film et un épisode se lisent.
-8. **Console** `/admin/` : connexion ; tableau de bord ; recherche de diagnostic
-   d'un titre connu ; un test de fournisseur avec un titre.
-9. **HTTP/2** : page Fournisseurs, « HTTP négocié » conforme à `allow_http2`.
-10. **Cache** : la même recherche deux fois affiche « Cache : oui » la seconde.
-11. **Rechargement** : modifier `profiles.yaml`, attendre quelques secondes,
-    vérifier la génération sur le tableau de bord.
-12. **Diagnostic** : chercher dans la console un titre jamais demandé ; il
-    n'apparaît pas dans le flux (recherche Prowlarr sans critère).
-13. **Limites** : avec `max_results: 1` sur le profil `arr`, une recherche dont
-    la meilleure version est indisponible rend la suivante.
-14. **Profils dédiés** (si `PROFILES_DIR`) : enregistrer depuis la console ;
-    `providers.yaml` et les plugins restent en lecture seule.
-15. **Source lente** : avec deux fournisseurs, une source qui ne répond plus ne
-    vide pas les résultats de l'autre.
-16. **Autres services** : après `update.sh`, `docker compose ps` montre que seul
-    `ddl-bridge` a été recréé.
+Remplacer `COMMIT`, `SHA` et `DIGEST` par les valeurs de la livraison.
 
-En cas d'échec : export de diagnostic (page Maintenance) puis retour arrière.
+## 1. Sauvegarder le Compose et récupérer les scripts
+
+```bash
+sudo -i
+cd /server/stacks/ddlbridge
+cp -p compose.yml compose.yml.avant-0.4.0
+mkdir -p outils && cd outils
+for f in common.sh compose_image.py backup.sh update.sh rollback.sh; do
+  curl -fsSLO "https://raw.githubusercontent.com/cerede2000/DDL-Bridge/COMMIT/scripts/stack/$f" || break
+done
+ls
+```
+
+Les cinq fichiers doivent être listés.
+
+## 2. Vérifier l'image
+
+```bash
+docker pull ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA
+docker image inspect ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA \
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .RepoDigests 0}}'
+```
+
+La révision doit commencer par `SHA` et le digest être `DIGEST`.
+
+## 3. Trouver FlareSolverr
+
+```bash
+docker ps --format '{{.Names}}\t{{.Image}}' | grep -i flaresolverr
+```
+
+Avec le nom affiché :
+
+```bash
+docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' NOM
+```
+
+- Un réseau autre que `bridge` s'affiche : c'est lui.
+- Seulement `bridge` : en créer un et y brancher FlareSolverr, sans le recréer
+  (`docker network create ddl-rendu && docker network connect ddl-rendu NOM`).
+  Le branchement disparaît si FlareSolverr est recréé : l'ajouter ensuite à son
+  Compose.
+
+## 4. Compléter `compose.yml`
+
+Dans `ddl-bridge`, ajouter ces variables (le modèle complet est
+`docs/examples/compose.ddlbridge.yaml`) :
+
+```yaml
+      DDL_SEARCH_LANGUAGE: "fr-FR"
+      MANUAL_BROWSER_ENABLED: "false"
+      FLARESOLVERR_ENABLED: "true"
+      FLARESOLVERR_URL: "http://NOM:8191/v1"
+      FLARESOLVERR_TIMEOUT_MS: "20000"
+      FLARESOLVERR_MAX_CONCURRENCY: "1"
+```
+
+Ajouter `rendu` à la liste `networks` du service en gardant les autres (si le
+service n'en a pas, écrire `networks: [default, rendu]`), puis au premier niveau :
+
+```yaml
+networks:
+  rendu:
+    external: true
+    name: RESEAU_TROUVE
+```
+
+S'il existe déjà un bloc `networks:` au premier niveau, y ajouter seulement
+`rendu`. Sur les fournisseurs qui ont besoin de JavaScript, dans
+`providers.yaml` : `allow_render: true`. Puis vérifier, sans rien démarrer :
+
+```bash
+cd /server/stacks/ddlbridge && docker compose config -q && echo valide
+```
+
+## 5. Mettre à jour le seul bridge
+
+```bash
+cd /server/stacks/ddlbridge
+bash outils/update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-SHA /server/stacks/ddlbridge
+```
+
+Le message `ATTENTION … configuration a changé` est attendu (étape 4). Le script
+sauvegarde, recrée `ddl-bridge`, attend qu'il soit sain et affiche `/version`
+(`0.4.0`). S'il échoue, il remet l'image d'avant.
+
+```bash
+docker compose ps
+docker compose logs --since 5m ddl-bridge | grep -E "ERROR|Traceback" || echo "aucune erreur"
+docker compose exec ddl-bridge ddl-bridge check
+```
+
+## 6. Essayer le rendu
+
+```bash
+docker compose exec ddl-bridge ddl-bridge renderer-test
+```
+
+Cinq lignes `ok` (dns, connexion, api, rendu, javascript), puis la liste
+`rendu autorisé` avec les domaines de chaque fournisseur. Elle doit nommer les
+vôtres et aucun autre.
+
+Facultatif, avec une page d'un de ces fournisseurs (même chemin que le SDK) :
+
+```bash
+docker compose exec ddl-bridge ddl-bridge renderer-test \
+  --provider ID --url https://domaine-du-fournisseur/page
+```
+
+## 7. Langues
+
+Dans la console `/admin/` :
+
+1. tableau de bord : langue `fr-FR`, origine des métadonnées, FlareSolverr
+   actif ;
+2. recherche de diagnostic d'un film connu (identifiant IMDb) : colonnes
+   « Langue » et « Titres demandés ». Sans clé TMDB, les titres restent ceux de
+   Cinemeta, en anglais ;
+3. ajouter `search_language: en-US` à un fournisseur dans `providers.yaml`,
+   attendre quelques secondes, refaire la recherche : sa langue et ses titres
+   changent, les autres non. Refaire avec `fr-CA`, puis retirer la ligne.
+
+Le diagnostic ne télécharge rien et ne crée aucune tâche RDT.
+
+## 8. Vérifier que rien n'a bougé
+
+- Prowlarr : « Tester » l'indexeur, puis une recherche manuelle depuis Radarr et
+  Sonarr, **sans** lancer de téléchargement.
+- Une release déjà vue avant la mise à jour n'est pas proposée comme nouvelle.
+- Stremio et AIOStreams : le manifeste installé répond toujours.
+- RDT Client : les tâches en cours sont intactes, aucune nouvelle.
+
+## 9. Retirer le navigateur manuel (après validation)
+
+Tant que ses blocs sont encore dans `compose.yml` :
+
+```bash
+cd /server/stacks/ddlbridge
+docker compose stop manual-browser manual-egress
+docker compose rm -f manual-browser manual-egress
+```
+
+Puis retirer de `compose.yml` les services `manual-browser` et `manual-egress`,
+les réseaux `manual-control`, `manual-egress`, `manual-outbound` (et
+`manual-control` de la liste de `ddl-bridge`), les variables
+`MANUAL_BROWSER_URL`, `MANUAL_BROWSER_KEY`, `MANUAL_EGRESS_KEY`, et appliquer :
+
+```bash
+docker compose config -q && docker compose up -d --no-deps ddl-bridge
+```
+
+## Retour arrière
+
+```bash
+cd /server/stacks/ddlbridge
+ls -d sauvegarde-*                       # celle faite par l'étape 5
+cp -p compose.yml compose.yml.0.4.0
+cp -p compose.yml.avant-0.4.0 compose.yml
+bash outils/rollback.sh sauvegarde-AAAAMMJJ-HHMMSS
+```
+
+La base, les secrets, les plugins et les remises créées depuis sont conservés.
+Une version antérieure refuse `search_language`, `groups` et `search_titles` :
+si le script le signale, retirer ces lignes de `providers.yaml` (ou remettre
+l'ancien plugin) puis le relancer. Si l'étape 9 a été faite, relancer ensuite
+`docker compose up -d manual-egress manual-browser`.

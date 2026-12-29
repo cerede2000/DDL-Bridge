@@ -89,8 +89,10 @@ l'utilisateur.
   refiltrés.
 
 **Fournisseurs**
-- Aucun fournisseur réel essayé ; Internet Archive n'est testé que contre un
-  double. Aucun adaptateur de site DDL n'est livré.
+- Internet Archive et Cinemeta ont été essayés en réel le 2026-12-29 (fiches
+  seulement, voir [LANGUES.md](LANGUES.md#essai-réel-archiveorg-29-décembre-2026)) ;
+  les autres sources et TMDB ne le sont que contre des doubles. Aucun adaptateur
+  de site DDL n'est livré, et le plugin externe FS24 n'a pas été essayé.
 - Un nom de fichier opaque ne permet pas de vérifier l'édition : le fournisseur
   en répond seul. Un plugin ou un fournisseur distant doit filtrer ses liens sur
   l'édition entière (voir [PROVIDERS.md](PROVIDERS.md)).

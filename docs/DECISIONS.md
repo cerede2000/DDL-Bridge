@@ -136,3 +136,15 @@ Compléter une page coupée avec des versions non vérifiées a été proposé p
 délai coupe la première page, Sonarr et Radarr n'en demandent pas d'autre, et un
 client à pas fixe arrêté au total peut manquer la fin. La recherche suivante
 repart des verdicts acquis.
+
+## D51 à D57 — FlareSolverr et langues (0.4.0)
+
+| | Décision | Raison |
+|---|---|---|
+| D51 | Les domaines rendables sont ceux de chaque fournisseur `allow_render` ; `FLARESOLVERR_ALLOWED_HOSTS` ne fait que restreindre. Contrat changé : vide n'interdit plus tout. | Demande : ne rien redéclarer. Un essai de l'ancien contrat a été remplacé (`test_resolve.py`). |
+| D52 | Un seul service de rendu dans le cœur ; les plugins passent par `self.renderer` (SDK 1.1). | Sessions, limites et contrôle des domaines ne se dupliquent pas. |
+| D53 | Résultat d'un défi résolu par FlareSolverr jeté ; 401, 403, 429 et vérification humaine jamais renvoyés au navigateur ; aucun cookie transmis. | Aucun contournement d'un contrôle d'accès (invariant 6). |
+| D54 | Les titres localisés s'ajoutent à la requête ; l'identité d'une édition et l'empreinte d'instance n'incluent pas la langue. | Changer de langue ne doit créer ni GUID ni tâche RDT. |
+| D55 | Replis seulement après un résultat vide et sain, quatre titres au plus, et seulement pour les fournisseurs qui les déclarent (`search_titles`). | Pas de requêtes systématiques ni d'insistance sur un refus ; les plugins 1.0 reçoivent la même chose qu'avant. |
+| D56 | Cinemeta reste en anglais : aucune traduction sans clé TMDB. | Vérifié : les paramètres de langue sont ignorés ; ne pas annoncer ce qui n'existe pas. |
+| D57 | Le classement par qualité reste le défaut ; `default_ranking: neutral` le retire. | « Profils facultatifs » sans changer l'ordre vu aujourd'hui par les installations. |

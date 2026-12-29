@@ -39,6 +39,7 @@ services:
     command: [egress-proxy]
     mem_limit: 128m
     environment:
+      # Ce proxy filtre par sa propre liste : elle doit nommer les domaines.
       EGRESS_ALLOWED_HOSTS: ${FLARESOLVERR_ALLOWED_HOSTS:-}
       EGRESS_PRIVATE_HOSTS: ${EGRESS_PRIVATE_HOSTS:-}
       EGRESS_PORTS: ${EGRESS_PORTS:-80,443}
