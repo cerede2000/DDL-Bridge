@@ -79,5 +79,7 @@ Validation locale :
 - [x] P1 : sauvegarde, mise à jour, retour arrière (`lab/rollback_test.sh`).
 - [x] P2 : dossier de profils dédié (`PROFILES_DIR`).
 - [x] P2 : publication après validation ; PR vers `main`.
+- [x] Relecture indépendante : neuf remarques corrigées. 599 tests, 1 ignoré,
+      couverture 90 %.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 

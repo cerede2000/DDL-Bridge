@@ -121,6 +121,16 @@ Tests : `tests/test_postaudit_review.py` (échouent sans le correctif),
 `lab/rollback_test.sh` (deux fichiers Compose, retour vers un dossier de
 profils).
 
+## Validation
+
+599 tests réussis, 1 ignoré (droits en lecture seule, l'exécution se faisant en
+root), couverture 90 % ; `uv lock --check`, Ruff, Mypy, validation Compose ;
+`lab/rollback_test.sh` depuis `270489f` et `98e14d6` ; `scripts/image.sh` et
+`lab/run_lab.sh` (Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams, MediaFlow,
+médias synthétiques). Le digest de l'image publiée figure dans le compte rendu
+de livraison et dans l'annotation « Image publiée » du workflow : l'inscrire ici
+changerait la révision qu'il désigne.
+
 ## Restent à confirmer sur le serveur réel
 
 Vrais fournisseurs et débrideur, version de RDT Client déployée, lecture dans un
