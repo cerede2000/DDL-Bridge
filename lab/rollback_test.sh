@@ -88,12 +88,13 @@ def get(path):
     with urllib.request.urlopen(base + path, timeout=30) as response:
         return response.read()
 what = sys.argv[1]
-items = ET.fromstring(get(f"/api?t=movie&imdbid=1727587&apikey={key}")).findall("channel/item")
+imdb = sys.argv[2] if what == "grab" else "1727587"
+items = ET.fromstring(get(f"/api?t=movie&imdbid={imdb}&apikey={key}")).findall("channel/item")
 assert items, "aucun résultat"
 if what == "guids":
     print(json.dumps([i.findtext("guid") for i in items]))
 elif what == "grab":
-    url = items[int(sys.argv[2])].find("enclosure").get("url")
+    url = items[0].find("enclosure").get("url")
     path = url.split("8787", 1)[1]
     assert b"x-ddl-post" in get(path)
     print(path)
@@ -130,7 +131,7 @@ PY
 }
 
 probe guids >"$work/guids.avant"
-first="$(probe grab 0)"
+first="$(probe grab 1727587)"
 probe state >"$work/etat.avant"
 echo "ok   ancienne version ($old_commit) : recherche, NZB, remise"
 
@@ -156,7 +157,7 @@ sed -i 's|      - ./config:/config:ro|      - ./config:/config:ro\n      - ./pro
 printf '# écrit après la mise à jour\nprofiles:\n  arr:\n    max_results: 3\n' >config/profiles.yaml
 docker compose up -d --no-deps ddl-bridge >/dev/null
 wait_healthy
-second="$(probe grab 1)"
+second="$(probe grab 1254207)"
 probe state >"$work/etat.nouveau"
 echo "ok   nouveaux profils (dossier dédié) et second NZB"
 sleep 1
