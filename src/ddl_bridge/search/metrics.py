@@ -21,6 +21,10 @@ class ProviderMetrics:
     skipped_circuit_open: int = 0
     cache_hits: int = 0
     cache_misses: int = 0
+    # Recherches de la console, comptées à part.
+    diagnostic_searches: int = 0
+    diagnostic_errors: int = 0
+    diagnostic_cache_hits: int = 0
     raw_results: int = 0  # cumul sur les consultations, cache compris
     kept_results: int = 0
     excluded_results: int = 0
@@ -49,6 +53,10 @@ class ProviderMetrics:
         self.error_kinds[outcome] += 1
         self.last_error, self.last_error_at = error or outcome, time.time()
 
+    def diagnostic(self, outcome: str) -> None:
+        self.diagnostic_searches += 1
+        self.diagnostic_errors += outcome not in ("ok", "empty", "partial")
+
     def results(self, found: int, kept: int, rejected: dict[str, int]) -> None:
         self.raw_results += found
         self.kept_results += kept
@@ -70,6 +78,9 @@ class ProviderMetrics:
             "cache_hits": self.cache_hits,
             "cache_misses": self.cache_misses,
             "cache_hit_rate": round(self.cache_hits / lookups, 3) if lookups else None,
+            "diagnostic_searches": self.diagnostic_searches,
+            "diagnostic_errors": self.diagnostic_errors,
+            "diagnostic_cache_hits": self.diagnostic_cache_hits,
             "latency_ms": latency_summary(self.latencies),
             "raw_results": self.raw_results,
             "kept_results": self.kept_results,
@@ -126,6 +137,7 @@ class Metrics:
         return {
             "requests": self.requests,
             "provider_searches": sum(m.searches for m in all_),
+            "diagnostic_searches": sum(m.diagnostic_searches for m in all_),
             "errors": sum(m.errors for m in all_),
             "timeouts": sum(m.timeouts for m in all_),
             "cache_hits": hits,

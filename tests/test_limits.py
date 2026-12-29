@@ -103,7 +103,7 @@ async def test_limits_resume_after_an_exhausted_budget(bridge_factory, tmp_path,
     offset = 0
     exhausted = False
     for _ in range(30):
-        guids, total, headers = await page(bridge, limit=2, offset=offset)
+        guids, _, headers = await page(bridge, limit=2, offset=offset)
         exhausted |= headers["x-ddl-qualification-status"] == "budget_exhausted"
         seen += guids
         if "x-ddl-next-offset" not in headers:

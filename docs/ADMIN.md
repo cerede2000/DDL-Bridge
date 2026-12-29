@@ -24,9 +24,25 @@ docker compose exec ddl-bridge ddl-bridge keys      # « Clé de diagnostic »
 
 La console observe RDT : elle ne crée, n'alimente et ne relance aucune tâche.
 Une purge ne touche que le cache des recherches, jamais les releases, les NZB
-émis ni les remises. Une recherche de diagnostic ne télécharge rien ; comme
-toute recherche, elle ajoute ses résultats à l'index, donc au flux des
-nouveautés.
+émis ni les remises.
+
+## Diagnostic sans publication
+
+La recherche de diagnostic et le test d'un fournisseur interrogent la source
+avec le même moteur, mais n'écrivent rien de ce que les sorties lisent :
+
+- ni index des releases, donc rien dans le flux des nouveautés, aucun GUID
+  modifié et aucune édition retirée, même si la source a changé de fichier ;
+- ni NZB, ni remise, ni appel d'écriture vers RDT, ni webhook ;
+- ni cache persistant, ni verdict de lien, ni taille de référence.
+
+Elle peut **lire** le cache d'une recherche déjà faite par Sonarr, Radarr ou
+Stremio. Ses propres réponses restent en mémoire (100 au plus, mêmes durées) et
+disparaissent au redémarrage. Une recherche opérationnelle qui suit interroge la
+source et publie normalement. Ses appels sont comptés à part.
+
+Elle appelle réellement la source : un refus d'accès ou une limite de débit
+constatés suspendent la source comme pour toute recherche.
 
 ## Modifier les profils depuis la console
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -165,6 +166,17 @@ def is_complete(candidates: list[Candidate]) -> bool:
     return set(numbers) >= set(range(1, total + 1))
 
 
+class ReadOnly:
+    """La base, sans les écritures."""
+
+    def __init__(self, db: Database) -> None:
+        self.fetchone = db.fetchone
+        self.fetchall = db.fetchall
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        return 0
+
+
 class Resolver:
     def __init__(
         self,
@@ -190,6 +202,17 @@ class Resolver:
         self._links: dict[str, tuple[float, list[Candidate]]] = {}
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self.stats: dict[str, Counter] = {}
+
+    def observer(self) -> Resolver:
+        """Les mêmes vérifications sans trace : ni verdict mémorisé, ni taille de
+        référence, ni retrait d'édition, ni pause de source. Pour le diagnostic.
+        """
+        view = copy.copy(self)
+        view.db = ReadOnly(self.db)  # type: ignore[assignment]
+        view._links = {}
+        view._failures = dict(self._failures)
+        view.stats = {}
+        return view
 
     async def close(self) -> None:
         for client in self._probes.values():

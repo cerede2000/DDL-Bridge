@@ -125,7 +125,7 @@ async function dashboard() {
       figure("En service depuis", duration(d.uptime_seconds)),
       figure("SQLite", db.ok ? "disponible" : "en erreur", db.ok ? `schéma ${db.schema} · ${size(db.size_bytes)} · ${db.releases} release(s)` : db.error),
       figure("Fournisseurs", `${d.providers.available} / ${d.providers.loaded}`, `disponibles / chargés · ${d.providers.load_errors} erreur(s) de chargement`),
-      figure("Recherches", s.requests, `${s.provider_searches} appels aux sources`),
+      figure("Recherches", s.requests, `${s.provider_searches} appels aux sources · ${s.diagnostic_searches} de diagnostic`),
       figure("Latence des sources", ms(s.latency_ms.p50), `médiane · p95 ${ms(s.latency_ms.p95)} · moyenne ${ms(s.latency_ms.avg)}`),
       figure("Cache : succès", percent(s.cache_hit_rate), `${s.cache_hits} trouvés · ${s.cache_misses} manqués · ${d.cache.entries} entrées`),
       figure("Erreurs", s.errors, `${s.timeouts} délai(s) dépassé(s)`)),
@@ -174,6 +174,7 @@ function providerCard(p) {
       ["Recherches", `${m.searches} · ${m.successes} réussies · ${m.empty} vides · ${m.partial} partielles · ${m.errors} erreurs · ${m.timeouts} délais`],
       ["Latence", `moyenne ${ms(m.latency_ms.avg)} · p50 ${ms(m.latency_ms.p50)} · p95 ${ms(m.latency_ms.p95)} · p99 ${ms(m.latency_ms.p99)}`],
       ["Cache", `${m.cache_hits} trouvés · ${m.cache_misses} manqués · ${percent(m.cache_hit_rate)}`],
+      ["Diagnostic (compté à part)", `${m.diagnostic_searches} appels · ${m.diagnostic_errors} en échec · ${m.diagnostic_cache_hits} depuis le cache`],
       ["Résultats", `${m.raw_results} bruts · ${m.kept_results} retenus · ${m.excluded_results} écartés`],
       ["Écartés (dernière recherche)", p.exclusions.last_search],
       ["Écartés (depuis le démarrage)", p.exclusions.since_start],
@@ -214,6 +215,7 @@ const describeRelease = (r) => [
 
 function searchReport(report) {
   const out = [];
+  out.push(h("p", { class: "dim" }, "Rien n'est publié : ni flux des nouveautés, ni index, ni NZB, ni tâche RDT."));
   out.push(h("h2", null, `Sources (${report.duration_ms} ms)`));
   out.push(card(null, table(["Source", "État", "Cache", "Reçus", "Retenus", "Durée", "Écartés", "Erreur"],
     report.providers.map((p) => [p.provider, p.status, p.cached ? "oui" : "non", p.found, p.kept, ms(p.duration_ms), text(p.rejected),
@@ -226,7 +228,8 @@ function searchReport(report) {
   out.push(h("h2", null, `Résultats retenus : ${report.groups_total}${extra}`));
   out.push(card(null, table(["#", "Release", "Source", "Taille", "Détails", "Langues", "Classement", "Vérification"],
     report.groups.map((g) => [g.position,
-      h("div", null, g.name, h("div", { class: "dim" }, `annoncé : ${g.title}`)),
+      h("div", null, g.name, h("div", { class: "dim" }, `annoncé : ${g.title}`),
+        h("div", { class: "dim" }, g.published ? "déjà dans l'index" : "non publiée (diagnostic)")),
       [g.provider, ...g.mirrors].join(", "), size(g.size_bytes), describeRelease(g),
       h("div", null, text(g.languages), g.subtitles.length ? h("div", { class: "dim" }, `ST ${g.subtitles.join(" ")}`) : null),
       g.ranking.length ? g.ranking.map((l) => h("div", null, `${l.criterion} : ${text(l.value)} (rang ${l.rank})`)) : "—",

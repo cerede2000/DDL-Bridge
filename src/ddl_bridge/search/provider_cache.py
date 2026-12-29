@@ -221,5 +221,11 @@ class ProviderCache:
     def clear(self) -> int:
         return self.db.execute("DELETE FROM provider_cache")
 
+    def forget_failures(self, provider: str) -> int:
+        return self.db.execute(
+            "DELETE FROM provider_cache WHERE provider = ? AND state IN ('error', 'partial')",
+            (provider,),
+        )
+
     def purge_expired(self) -> int:
         return self.db.execute("DELETE FROM provider_cache WHERE expires_at <= ?", (time.time(),))

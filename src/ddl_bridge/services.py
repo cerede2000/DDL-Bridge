@@ -390,10 +390,11 @@ class Services:
                     if observed[1] != self._config_snapshot[1]:
                         self.registry.errors = {}
                     self._config_snapshot = observed
+                    self.engine.forget_previews()
                     staged.instances.clear()  # les nouveaux objets appartiennent au registre actif
                     for name in changed:
                         self.engine.last_reports.pop(name, None)
-                        self.engine.breaker.reset(name)
+                        self.engine.breaker.reset(name, keep_rate_limit=True)
                         if name not in providers:
                             self.engine.metrics.forget(name)
                     if changed:

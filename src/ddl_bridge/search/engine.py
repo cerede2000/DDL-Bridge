@@ -25,6 +25,7 @@ from ddl_bridge.search.provider_cache import CACHE_FORMAT, ProviderCache, provid
 from ddl_bridge.search.ranking import default_order, preference
 
 log = logging.getLogger("ddl_bridge.search")
+MAX_PREVIEWS = 100  # réponses de diagnostic gardées en mémoire
 
 
 @dataclass
@@ -246,6 +247,8 @@ class SearchEngine:
         self.last_reports: dict[str, ProviderReport] = {}
         self._flights: weakref.WeakValueDictionary[str, _Flight] = weakref.WeakValueDictionary()
         self._secrets: dict[str, str] = {}  # source → secrets vus en dernier
+        # Réponses obtenues pour un diagnostic : en mémoire, jamais dans l'index.
+        self._previews: dict[str, tuple[float, list[Stored], ProviderReport]] = {}
 
     # -- index -----------------------------------------------------------
 
@@ -283,7 +286,26 @@ class SearchEngine:
         )
         return self.load(identity)  # type: ignore[return-value]
 
-    def _revision(self, base: str, size: int | None) -> tuple[str, int]:
+    def preview(self, release: Release, media_title: str | None = None) -> Stored:
+        """Ce que ``store`` donnerait, sans rien écrire : ni publication dans le
+        flux, ni retrait d'une édition connue.
+        """
+        identity, _ = self._revision(release_identity(release), release.size, retire=False)
+        known = self.load(identity)
+        if known is None:
+            return Stored(identity, release, media_title, time.time(), release.size)
+        learned = {
+            key: getattr(known.release, key)
+            for key in ("imdb_id", "tmdb_id")
+            if getattr(known.release, key) and not getattr(release, key)
+        }
+        return replace(
+            known,
+            release=release.model_copy(update=learned),
+            media_title=media_title or known.media_title,
+        )
+
+    def _revision(self, base: str, size: int | None, *, retire: bool = True) -> tuple[str, int]:
         """L'identifiant courant de cette édition : le même tant que le fichier
         ne change pas, un nouveau après une substitution. Un identifiant retiré
         ne reprend jamais vie.
@@ -300,7 +322,8 @@ class SearchEngine:
                 continue
             if not substituted(row["size_ref"], size):
                 return row["id"], row["revision"]
-            supersede(self.db, row["id"])
+            if retire:
+                supersede(self.db, row["id"])
         if not rows:
             return base, 0
         revision = rows[0]["revision"] + 1
@@ -342,6 +365,8 @@ class SearchEngine:
         call: Callable[[Instance], Awaitable],
         circuit: str,
         ticket: Ticket,
+        *,
+        publish: bool = True,
     ) -> tuple[list[Release], ProviderReport]:
         """Un appel à la source, borné, et son bilan. Le coupe-circuit apprend
         le résultat ; il doit avoir été consulté par l'appelant.
@@ -394,7 +419,7 @@ class SearchEngine:
                     report.duration_ms,
                 )
             answered = any(e.status < 400 for e in exchanges)
-            self._judge(circuit, ticket, report, bool(releases), answered)
+            self._judge(circuit, ticket, report, bool(releases), answered, publish)
             judged = True
         finally:
             if not judged:  # requête abandonnée : aucun verdict sur la source
@@ -408,6 +433,7 @@ class SearchEngine:
         report: ProviderReport,
         found: bool,
         answered: bool,
+        publish: bool,
     ) -> None:
         kind = report.error_kind
         if report.ok:
@@ -429,43 +455,81 @@ class SearchEngine:
             outcome = kind or "provider"
             self.breaker.failure(circuit, outcome, report.retry_after, ticket)
         if circuit == report.provider:  # le flux RSS ne compte pas comme recherche
-            self.metrics.provider(report.provider).call(report.duration_ms, outcome, report.error)
+            metrics = self.metrics.provider(report.provider)
+            if publish:
+                metrics.call(report.duration_ms, outcome, report.error)
+            else:
+                metrics.diagnostic(outcome)
 
-    async def provider_results(
-        self, instance: Instance, query: SearchQuery, *, refresh: bool = False
-    ) -> ProviderResult:
-        """Les releases de cette source conformes à la question, depuis son
-        cache ou par un appel. Une même question posée plusieurs fois en même
-        temps ne donne qu'un appel.
-        """
+    def _check_credentials(self, instance: Instance) -> str:
         secrets = instance.secrets()
         if self._secrets.setdefault(instance.id, secrets) != secrets:
             # Nouveaux identifiants : l'ancienne suspension ne vaut plus.
             self._secrets[instance.id] = secrets
-            self.breaker.reset(instance.id)
+            self.breaker.reset(instance.id, keep_rate_limit=True)
+        return secrets
+
+    def _cached(self, key: str, *, publish: bool) -> ProviderResult | None:
+        if (cached := self.cache.get(key)) is not None:
+            ids, saved = cached
+            report = ProviderReport(**{k: v for k, v in saved.items() if k in _REPORT_FIELDS})
+            report.cached = True
+            items = [item for item in map(self.load, ids) if item is not None]
+            return ProviderResult(items, report, key)
+        if publish:
+            return None
+        kept = self._previews.get(key)
+        if kept is None or kept[0] <= time.monotonic():
+            return None
+        report = replace(kept[2], cached=True, rejected=dict(kept[2].rejected))
+        return ProviderResult(list(kept[1]), report, key)
+
+    def forget_previews(self) -> None:
+        self._previews.clear()
+
+    async def provider_results(
+        self,
+        instance: Instance,
+        query: SearchQuery,
+        *,
+        refresh: bool = False,
+        publish: bool = True,
+    ) -> ProviderResult:
+        """Les releases de cette source conformes à la question, depuis son
+        cache ou par un appel. Une même question posée plusieurs fois en même
+        temps ne donne qu'un appel.
+
+        ``publish=False`` (diagnostic) : rien n'entre dans l'index ni dans le
+        cache persistant ; les sorties Newznab et Stremio n'en voient rien.
+        """
+        secrets = self._check_credentials(instance)
         key = provider_key(instance, query, secrets)
-        flight = self._flights.get(key)
+        # Une recherche opérationnelle ne doit jamais reprendre le résultat, non
+        # indexé, d'un diagnostic en cours : les deux ne s'attendent pas.
+        lane = key if publish else f"diagnostic:{key}"
+        flight = self._flights.get(lane)
         if flight is None:
-            self._flights[key] = flight = _Flight()
+            self._flights[lane] = flight = _Flight()
         metrics = self.metrics.provider(instance.id)
         arrived = time.monotonic()
         async with flight.lock:
-            if not refresh and (cached := self.cache.get(key)) is not None:
-                ids, saved = cached
-                metrics.cache_hits += 1
-                report = ProviderReport(**{k: v for k, v in saved.items() if k in _REPORT_FIELDS})
-                report.cached = True
-                items = [item for item in map(self.load, ids) if item is not None]
-                return ProviderResult(items, report, key)
+            if not refresh and (cached := self._cached(key, publish=publish)) is not None:
+                if publish:
+                    metrics.cache_hits += 1
+                else:
+                    metrics.diagnostic_cache_hits += 1
+                return cached
             if flight.result is not None and flight.done_at >= arrived:
                 # Obtenu pendant l'attente, sans avoir été gardé en cache.
                 shared = flight.result
                 report = replace(shared.report, rejected=dict(shared.report.rejected))
                 return ProviderResult(list(shared.items), report, key)
-            metrics.cache_misses += 1
+            if publish:
+                metrics.cache_misses += 1
             ticket = self.breaker.acquire(instance.id)
             if ticket is None:
-                metrics.skipped_circuit_open += 1
+                if publish:
+                    metrics.skipped_circuit_open += 1
                 circuit = self.breaker.state(instance.id)
                 report = ProviderReport(
                     instance.id,
@@ -476,13 +540,16 @@ class SearchEngine:
                 )
                 return ProviderResult([], report, key)
             releases, report = await self._ask(
-                instance, lambda i: i.provider.search(query), instance.id, ticket
+                instance, lambda i: i.provider.search(query), instance.id, ticket, publish=publish
             )
+            # Réinitialisé pendant l'appel : cet échec ne vaut plus rien.
+            stale = not report.ok and self.breaker.outdated(instance.id, ticket)
             try:
-                items = self._index(releases, query, report)
+                items = self._index(releases, query, report, publish=publish)
                 ids = list(dict.fromkeys(item.id for item in items))
                 state, ttl = self._lifetime(report, bool(ids))
-                self.cache.put(key, instance.id, query, state, ids, asdict(report), ttl)
+                if not stale:
+                    self._keep(key, instance.id, query, state, items, report, ttl, publish)
             except Exception as exc:  # cette source seule échoue, pas la recherche
                 log.warning("résultats de %s inutilisables (%s)", instance.id, type(exc).__name__)
                 items, report.ok, report.error = [], False, type(exc).__name__
@@ -493,11 +560,38 @@ class SearchEngine:
             flight.done_at = time.monotonic()
             return ProviderResult(items, report, key)
 
+    def _keep(
+        self,
+        key: str,
+        provider: str,
+        query: SearchQuery,
+        state: str,
+        items: list[Stored],
+        report: ProviderReport,
+        ttl: float,
+        publish: bool,
+    ) -> None:
+        if publish:
+            ids = list(dict.fromkeys(item.id for item in items))
+            self.cache.put(key, provider, query, state, ids, asdict(report), ttl)
+            return
+        self._previews.pop(key, None)
+        if ttl > 0:
+            saved = replace(report, rejected=dict(report.rejected))
+            self._previews[key] = (time.monotonic() + ttl, list(items), saved)
+            while len(self._previews) > MAX_PREVIEWS:
+                del self._previews[next(iter(self._previews))]
+
     def _index(
-        self, releases: list[Release], query: SearchQuery, report: ProviderReport
+        self,
+        releases: list[Release],
+        query: SearchQuery,
+        report: ProviderReport,
+        *,
+        publish: bool = True,
     ) -> list[Stored]:
-        """Enregistre les releases qui répondent à la question, quel que soit
-        le profil qui l'a posée.
+        """Les releases qui répondent à la question, quel que soit le profil qui
+        l'a posée ; enregistrées si elles sont publiées.
         """
         canonical = query.media.title if query.media else None
         rejected: Counter[str] = Counter(report.rejected)
@@ -509,17 +603,19 @@ class SearchEngine:
             # La requête par identifiant confirme l'œuvre.
             if query.media and query.media.imdb_id and not release.imdb_id:
                 release = release.model_copy(update={"imdb_id": query.media.imdb_id})
-            if stored := self._store_one(release, canonical):
+            if stored := self._store_one(release, canonical, publish=publish):
                 items.append(stored)
             else:
                 rejected["illisible"] += 1
         report.rejected = dict(rejected)
         return items
 
-    def _store_one(self, release: Release, media_title: str | None = None) -> Stored | None:
+    def _store_one(
+        self, release: Release, media_title: str | None = None, *, publish: bool = True
+    ) -> Stored | None:
         """Une release aberrante (entier hors bornes…) est écartée seule."""
         try:
-            return self.store(release, media_title)
+            return (self.store if publish else self.preview)(release, media_title)
         except Exception as exc:
             log.warning("release de %s écartée (%s)", release.provider, type(exc).__name__)
             return None
@@ -532,7 +628,9 @@ class SearchEngine:
             return "partial", self.ttl_partial
         return "error", self.ttl_error
 
-    def apply_profile(self, profile: Profile, result: ProviderResult) -> list[Stored]:
+    def apply_profile(
+        self, profile: Profile, result: ProviderResult, *, record: bool = True
+    ) -> list[Stored]:
         """Filtres du profil sur les résultats bruts ; complète le bilan."""
         report = result.report
         rejected: Counter[str] = Counter(report.rejected)
@@ -548,6 +646,8 @@ class SearchEngine:
             else:
                 kept.append(item)
         report.rejected, report.kept = dict(rejected), len(kept)
+        if not record:
+            return kept
         self.metrics.provider(report.provider).results(report.found, report.kept, report.rejected)
         self.last_reports[report.provider] = report
         return kept
@@ -630,6 +730,7 @@ class SearchEngine:
         instances = [i for i in self.registry.enabled() if "recent" in i.manifest.capabilities]
 
         async def feed_of(instance: Instance) -> bool:
+            self._check_credentials(instance)
             circuit = feed(instance.id)
             ticket = self.breaker.acquire(circuit)
             if ticket is None:

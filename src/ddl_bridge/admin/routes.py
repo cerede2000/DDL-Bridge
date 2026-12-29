@@ -285,7 +285,7 @@ async def test_provider(name: str, request: Request) -> Response:
     if title := wanted.title.strip():
         kind = MediaType(wanted.kind)
         query = SearchQuery(media=Media(type=kind, title=title), media_type=kind)
-        found = await services.engine.provider_results(instance, query, refresh=True)
+        found = await services.engine.provider_results(instance, query, refresh=True, publish=False)
         found.report.kept = len(found.items)  # aucun profil appliqué ici
         result["search"] = {**found.report.public(), "releases": len(found.items)}
         if check["ok"] is not False:
@@ -306,6 +306,9 @@ async def reset_breaker(name: str, request: Request) -> Response:
     if name not in services.registry.instances:
         raise HTTPException(404, "fournisseur_inconnu")
     services.engine.breaker.reset(name)
+    # Une erreur mémorisée ne doit pas survivre à la réinitialisation.
+    services.engine.cache.forget_failures(name)
+    services.engine.forget_previews()
     security.audit("reinitialisation_coupe_circuit", "ok", name, principal=principal)
     return JSONResponse({"circuit_breaker": services.engine.breaker.state(name)})
 
@@ -333,6 +336,7 @@ async def cache_delete(request: Request) -> Response:
     wanted = await _body(request, CacheDelete)
     _confirmed(wanted)
     removed = services.engine.cache.delete(wanted.key)
+    services.engine.forget_previews()
     security.audit("cache_suppression", "ok", wanted.key[:12], principal=principal)
     return JSONResponse({"removed": removed})
 
@@ -350,6 +354,7 @@ async def cache_invalidate(request: Request) -> Response:
         target = f"{wanted.provider} {wanted.media}".strip()
     else:
         raise HTTPException(400, "critere_attendu")
+    services.engine.forget_previews()
     security.audit("cache_invalidation", "ok", target, principal=principal)
     return JSONResponse({"removed": removed})
 
@@ -360,6 +365,7 @@ async def cache_purge(request: Request) -> Response:
     services, security, principal = _guard(request)
     _confirmed(await _body(request, Confirm))
     removed = services.engine.cache.purge_expired()
+    services.engine.forget_previews()
     security.audit("cache_purge_expires", "ok", str(removed), principal=principal)
     return JSONResponse({"removed": removed})
 

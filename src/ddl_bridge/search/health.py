@@ -10,9 +10,10 @@ Un résultat vide légitime n'est pas un échec.
 
 from __future__ import annotations
 
+import itertools
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ddl_bridge.net.http import Exchange, FetchError, RateLimited
 from ddl_bridge.net.safety import BlockedDestination
@@ -67,6 +68,11 @@ def classify(exc: BaseException | None, exchanges: Sequence[Exchange]) -> tuple[
     return last or "provider", retry_after
 
 
+# Numéros jamais réutilisés : un billet d'avant une réinitialisation ne peut pas
+# redevenir valable sur le circuit qui la suit.
+_GENERATIONS = itertools.count(1)
+
+
 @dataclass(frozen=True)
 class Ticket:
     """Autorisation d'un appel : son verdict ne compte que si l'état du circuit
@@ -83,9 +89,16 @@ class Circuit:
     retry_at: float = 0.0
     backoff: float = 0.0  # suspension exponentielle, hors Retry-After
     probing: bool = False
-    generation: int = 0
+    generation: int = field(default_factory=_GENERATIONS.__next__)
+    born: int = 0  # génération à la création : repère des réinitialisations
     last_kind: str = ""
     trips: int = 0
+
+    def __post_init__(self) -> None:
+        self.born = self.generation
+
+    def renew(self) -> None:
+        self.generation = next(_GENERATIONS)
 
 
 class CircuitBreaker:
@@ -122,7 +135,7 @@ class CircuitBreaker:
             return Ticket(circuit.generation)
         if circuit.state == OPEN and self.clock() >= circuit.retry_at:
             circuit.state, circuit.probing = HALF_OPEN, True
-            circuit.generation += 1
+            circuit.renew()
             return Ticket(circuit.generation, probe=True)
         if circuit.state == HALF_OPEN and not circuit.probing:
             circuit.probing = True
@@ -147,7 +160,7 @@ class CircuitBreaker:
         if circuit is None:
             return
         if circuit.state != CLOSED:
-            circuit.generation += 1
+            circuit.renew()
         circuit.state, circuit.failures, circuit.probing = CLOSED, 0, False
         circuit.backoff = circuit.retry_at = 0.0
 
@@ -179,14 +192,30 @@ class CircuitBreaker:
 
     def _open(self, circuit: Circuit, seconds: float) -> None:
         circuit.state = OPEN
-        circuit.generation += 1
+        circuit.renew()
         circuit.retry_at = max(circuit.retry_at, self.clock() + seconds)
         circuit.trips += 1
 
-    def reset(self, name: str) -> None:
-        """Repartir de zéro, pour la recherche comme pour le flux des nouveautés."""
-        self._circuits.pop(name, None)
-        self._circuits.pop(feed(name), None)
+    def outdated(self, name: str, ticket: Ticket) -> bool:
+        """Vrai si le circuit a été réinitialisé depuis ce billet."""
+        circuit = self._circuits.get(name)
+        return circuit is None or ticket.generation < circuit.born
+
+    def reset(self, name: str, *, keep_rate_limit: bool = False) -> None:
+        """Repartir de zéro, pour la recherche comme pour le flux des nouveautés.
+        Les verdicts des appels en cours sont ignorés.
+
+        ``keep_rate_limit`` (réinitialisation automatique) : l'attente demandée
+        par la source (``Retry-After``) reste respectée.
+        """
+        for circuit_name in (name, feed(name)):
+            old = self._circuits.pop(circuit_name, None)
+            if old is None or not keep_rate_limit or old.last_kind != "rate_limited":
+                continue
+            if old.state == OPEN and self.clock() < old.retry_at:
+                self._circuits[circuit_name] = Circuit(
+                    state=OPEN, retry_at=old.retry_at, last_kind=old.last_kind, trips=old.trips
+                )
 
     def state(self, name: str) -> dict:
         circuit = self._circuits.get(name) or Circuit()

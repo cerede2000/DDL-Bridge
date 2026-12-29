@@ -1,6 +1,7 @@
 """Recherche de diagnostic : le même moteur, ses raisons en plus.
 
-Rien n'est téléchargé, aucun NZB n'est émis, aucune remise n'est créée et aucun
+Rien n'est publié (ni index, ni flux des nouveautés, ni cache persistant),
+rien n'est téléchargé, aucun NZB n'est émis, aucune remise n'est créée et aucun
 lien n'est renvoyé.
 """
 
@@ -105,7 +106,7 @@ async def _qualify(services: Services, group: Group, deadline: float) -> dict:
     """``deadline`` : commune à tous les groupes, pour que la requête reste bornée."""
     try:
         async with asyncio.timeout_at(deadline):
-            result = await services.resolver.qualify(group.members, _USABLE)
+            result = await services.resolver.observer().qualify(group.members, _USABLE)
     except TimeoutError:
         return {"status": "delai_depasse"}
     return {
@@ -132,13 +133,16 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
             raise ValueError("fournisseur inconnu")
         instances = [i for i in services.registry.enabled() if i.id in wanted.providers]
     results = await asyncio.gather(
-        *(engine.provider_results(i, query, refresh=wanted.refresh) for i in instances)
+        *(
+            engine.provider_results(i, query, refresh=wanted.refresh, publish=False)
+            for i in instances
+        )
     )
     kept: list[Stored] = []
     rejected: list[dict] = []
     rejected_total = 0
     for result in results:
-        allowed = engine.apply_profile(base, result)
+        allowed = engine.apply_profile(base, result, record=False)
         kept += allowed
         accepted = {item.id for item in allowed}
         for item in result.items:
@@ -171,6 +175,7 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
         primary = group.primary
         entry = {
             **_describe(primary),
+            "published": engine.load(primary.id) is not None,
             "position": position + 1,
             "title": arr_title(primary),
             "mirrors": [m.release.provider for m in group.alternates],
