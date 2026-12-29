@@ -352,7 +352,6 @@ async def usable_groups(
                 "returned": returned,
                 "taken": quota.taken,
                 "chosen": list(quota.chosen),
-                "chosen": list(quota.chosen),
                 "idle": idle,
                 "at": time.time(),
             }
