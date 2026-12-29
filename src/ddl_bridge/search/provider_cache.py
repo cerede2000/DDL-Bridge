@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 
 from ddl_bridge.db.database import Database
@@ -146,10 +147,10 @@ class ProviderCache:
             params.append(provider)
         if media:
             text = media.strip()
-            if text.lower().startswith("tt") and text[2:].isdigit():
+            if re.fullmatch(r"(?i)tt[0-9]{1,10}", text):
                 clauses.append("imdb_id = ?")
                 params.append(text.lower())
-            elif text.lower().startswith("tmdb:") and text[5:].isdigit():
+            elif re.fullmatch(r"(?i)tmdb:[0-9]{1,9}", text):
                 clauses.append("tmdb_id = ?")
                 params.append(int(text[5:]))
             else:

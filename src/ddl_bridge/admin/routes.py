@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ddl_bridge import __version__
 from ddl_bridge.admin import profiles_admin, views
 from ddl_bridge.admin.diagnose import DiagnosticRequest, diagnose
+from ddl_bridge.admin.redact import scrub
 from ddl_bridge.admin.security import (
     COOKIE,
     AdminSecurity,
@@ -28,13 +29,12 @@ from ddl_bridge.admin.security import (
 from ddl_bridge.integrations.rdt import RdtError
 from ddl_bridge.net.http import FetchError
 from ddl_bridge.net.safety import BlockedDestination
-from ddl_bridge.sdk import Media, MediaType, SearchQuery
+from ddl_bridge.sdk import Media, MediaType, Provider, SearchQuery
 from ddl_bridge.services import Services
 
 router = APIRouter(prefix="/admin")
 STATIC = Path(__file__).parent / "static"
 _FILES = {"app.js": "text/javascript", "app.css": "text/css"}
-MAX_BODY = 1_200_000  # un profiles.yaml de 1 Mio, une fois en JSON
 
 
 class _Strict(BaseModel):
@@ -94,20 +94,16 @@ def _guard(request: Request) -> tuple[Services, AdminSecurity, Principal]:
 
 
 async def _body[Body: BaseModel](request: Request, model: type[Body]) -> Body:
-    """JSON borné ; une erreur ne recopie jamais la valeur reçue."""
+    """JSON seulement ; une erreur ne recopie jamais la valeur reçue."""
     if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
         raise HTTPException(415, "json_attendu")
-    raw = bytearray()
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > MAX_BODY:
-            raise HTTPException(413, "trop_volumineux")
+    raw = await request.body()  # déjà reçu et borné par l'application
     try:
         return model.model_validate(json.loads(raw or b"{}"))
     except ValidationError as exc:
         fields = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()})
         raise HTTPException(400, f"entree_invalide: {', '.join(fields)}") from None
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(400, "json_invalide") from None
 
 
@@ -155,7 +151,8 @@ async def login(request: Request) -> Response:
         path=None,
         httponly=True,
         samesite="strict",
-        secure=is_https(request),
+        # Un proxy TLS qui n'annonce pas le protocole se voit à l'origine.
+        secure=is_https(request) or request.headers.get("origin", "").startswith("https://"),
     )
     return response
 
@@ -274,23 +271,31 @@ async def test_provider(name: str, request: Request) -> Response:
     if instance is None:
         raise HTTPException(404, "fournisseur_inconnu")
     started = time.monotonic()
-    try:
-        health = await asyncio.wait_for(instance.provider.healthcheck(), instance.timeout)
-        check = {"ok": health.ok, "detail": health.detail[:200]}
-    except TimeoutError:
-        check = {"ok": False, "detail": "delai_depasse"}
-    except Exception as exc:
-        check = {"ok": False, "detail": type(exc).__name__}
-    check["duration_ms"] = int((time.monotonic() - started) * 1000)
-    check["at"] = views.when(time.time())
-    instance.stats["check"] = check
+    check: dict = {"ok": None, "detail": "sans_controle_propre"}
+    # Le contrôle par défaut réussit toujours : il ne prouve rien.
+    if type(instance.provider).healthcheck is not Provider.healthcheck:
+        try:
+            health = await asyncio.wait_for(instance.provider.healthcheck(), instance.timeout)
+            check = {"ok": health.ok, "detail": scrub(health.detail)[:200]}
+        except TimeoutError:
+            check = {"ok": False, "detail": "delai_depasse"}
+        except Exception as exc:
+            check = {"ok": False, "detail": type(exc).__name__}
     result: dict = {"check": check}
     if title := wanted.title.strip():
         kind = MediaType(wanted.kind)
         query = SearchQuery(media=Media(type=kind, title=title), media_type=kind)
         found = await services.engine.provider_results(instance, query, refresh=True)
+        found.report.kept = len(found.items)  # aucun profil appliqué ici
         result["search"] = {**found.report.public(), "releases": len(found.items)}
-    security.audit("test_fournisseur", "ok" if check["ok"] else "echec", name, principal=principal)
+        if check["ok"] is not False:
+            check["ok"] = found.report.ok
+            check["detail"] = "" if found.report.ok else found.report.error
+    check["duration_ms"] = int((time.monotonic() - started) * 1000)
+    check["at"] = views.when(time.time())
+    instance.stats["check"] = check
+    outcome = {True: "ok", False: "echec", None: "non_verifie"}[check["ok"]]
+    security.audit("test_fournisseur", outcome, name, principal=principal)
     return JSONResponse(result)
 
 
@@ -310,10 +315,15 @@ async def search(request: Request) -> Response:
     services, security, principal = _guard(request)
     security.costly.check(principal.ident)
     wanted = await _body(request, DiagnosticRequest)
-    try:
-        report = await diagnose(services, wanted)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)[:200]) from None
+    if security.diagnostics.locked():
+        raise HTTPException(429, "diagnostic_en_cours", {"Retry-After": "10"})
+    async with security.diagnostics:
+        try:
+            report = await diagnose(services, wanted)
+        except ValueError as exc:
+            security.audit("recherche_diagnostic", "refuse", principal=principal)
+            raise HTTPException(400, str(exc)[:200]) from None
+    security.audit("recherche_diagnostic", "ok", wanted.profile, principal=principal)
     return JSONResponse(report)
 
 
@@ -356,7 +366,8 @@ async def cache_purge(request: Request) -> Response:
 
 @router.post("/api/profiles/validate")
 async def validate_profiles(request: Request) -> Response:
-    services, _, _ = _guard(request)
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
     wanted = await _body(request, ProfilesContent)
     return JSONResponse(profiles_admin.validate(services, wanted.content))
 
@@ -364,6 +375,7 @@ async def validate_profiles(request: Request) -> Response:
 @router.post("/api/profiles/apply")
 async def apply_profiles(request: Request) -> Response:
     services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
     wanted = await _body(request, ProfilesApply)
     _confirmed(wanted)
     report = profiles_admin.validate(services, wanted.content)
@@ -373,6 +385,7 @@ async def apply_profiles(request: Request) -> Response:
     try:
         written = profiles_admin.apply(services, wanted.content, wanted.base_hash)
     except profiles_admin.Conflict:
+        security.audit("profils", "conflit", principal=principal)
         raise HTTPException(409, "fichier_modifie_entre_temps") from None
     except profiles_admin.ReadOnly:
         security.audit("profils", "lecture_seule", principal=principal)
@@ -400,6 +413,7 @@ async def rdt_test(request: Request) -> Response:
         ok, detail = False, str(exc)[:200]
     except (FetchError, BlockedDestination, ValueError) as exc:
         ok, detail = False, type(exc).__name__
+    security.audit("rdt_test", "ok" if ok else "echec", principal=principal)
     return JSONResponse(
         {"ok": ok, "detail": detail, "duration_ms": int((time.monotonic() - started) * 1000)}
     )
@@ -418,6 +432,7 @@ async def rdt_progress(request: Request) -> Response:
     client = services.delivery.client
     if row is None or client is None:
         raise HTTPException(404, "remise_inconnue")
+    security.audit("rdt_relecture", "ok", wanted.release[:8], principal=principal)
     try:
         item = await client.get_ddl(row["post_url"])
     except (RdtError, FetchError, BlockedDestination, ValueError) as exc:
@@ -428,7 +443,7 @@ async def rdt_progress(request: Request) -> Response:
         {
             "found": True,
             "task_id": item.torrent_id,
-            "status": item.status[:200],
+            "status": scrub(item.status)[:200],
             "completed": item.completed,
             "downloads": item.downloads,
             "bytes_done": item.bytes_done,

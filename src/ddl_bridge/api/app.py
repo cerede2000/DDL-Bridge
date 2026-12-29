@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ddl_bridge import __version__
 from ddl_bridge.admin.routes import router as admin_router
@@ -52,11 +54,56 @@ class PublicCORS(CORSMiddleware):
             await super().__call__(scope, receive, send)
 
 
+MAX_BODY = 1_000_000
+BODY_TIMEOUT = 10.0
+
+
+class BoundedBody:
+    """Reçoit le corps en entier, borné en taille et en durée, avant de laisser
+    passer la requête : un envoi lent ne doit pas retenir le verrou de
+    configuration, qui bloquerait tout le service au rechargement suivant.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+        try:
+            async with asyncio.timeout(BODY_TIMEOUT):
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        return
+                    body += message.get("body", b"")
+                    if len(body) > MAX_BODY:
+                        await Response(status_code=413, headers=_ADMIN_HEADERS)(
+                            scope, receive, send
+                        )
+                        return
+                    if not message.get("more_body", False):
+                        break
+        except TimeoutError:
+            await Response(status_code=408, headers=_ADMIN_HEADERS)(scope, receive, send)
+            return
+        pending: list[Message] = [{"type": "http.request", "body": bytes(body), "more_body": False}]
+
+        async def replay() -> Message:
+            return pending.pop() if pending else await receive()
+
+        await self.app(scope, replay, send)
+
+
 def loggable_path(path: str) -> str:
     parts = path.split("/")
     if len(parts) > 1 and parts[1] not in _PUBLIC_ROOTS:
         parts[1] = "<jeton>"
-    return redact("/".join(parts))
+    # Un chemin décodé ne doit pas pouvoir écrire une ligne de journal.
+    safe = re.sub(r"[\x00-\x1f\x7f]", "?", "/".join(parts))
+    return redact(safe)
 
 
 def create_app(services: Services) -> FastAPI:
@@ -77,10 +124,11 @@ def create_app(services: Services) -> FastAPI:
         openapi_url=None,
     )
     app.state.services = services
+    # La limite d'essais de la clé vaut aussi pour les pages de diagnostic.
+    app.state.admin = AdminSecurity(services)
     app.include_router(ops.router)
     if services.settings.admin_ui_enabled:
         # Avant Stremio, dont le premier segment d'URL est un jeton quelconque.
-        app.state.admin = AdminSecurity(services)
         app.include_router(admin_router)
     app.include_router(newznab.router)
     app.include_router(stremio.router)
@@ -112,4 +160,5 @@ def create_app(services: Services) -> FastAPI:
             )
         return response
 
+    app.add_middleware(BoundedBody)  # ajouté en dernier : le plus extérieur
     return app

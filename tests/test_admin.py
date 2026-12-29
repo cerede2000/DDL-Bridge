@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -202,7 +203,7 @@ async def test_dashboard_providers_and_masked_configuration(bridge_factory, tmp_
         assert "admin-key" not in response.text and "nzb-key" not in response.text
         assert "1fichier.com/?" not in response.text, path
     (provider,) = (await bridge.client.get("/admin/api/providers", headers=KEY)).json()["providers"]
-    assert provider["configuration"]["config"]["mirror"] == "https://example.org/x?•••"
+    assert provider["configuration"]["config"]["mirror"] == "https://example.org/…?•••"
     assert provider["http"]["requested"] == "HTTP/1.1"
 
 
@@ -455,3 +456,119 @@ async def test_oversized_bodies_and_audit_bound(bridge_factory, tmp_path):
         security.audit("essai", "ok", str(number))
     row = bridge.services.db.fetchone("SELECT COUNT(*) AS n FROM admin_audit")
     assert row["n"] == 500
+
+
+# Défauts relevés par la relecture de sécurité.
+
+
+async def test_a_stalled_body_does_not_hold_the_configuration_lock(
+    bridge_factory, tmp_path, monkeypatch
+):
+    from ddl_bridge.api import app as application
+
+    monkeypatch.setattr(application, "BODY_TIMEOUT", 0.3)
+    bridge = await build(bridge_factory, tmp_path)
+    service = bridge.client._transport.app
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/admin/api/login",
+        "raw_path": b"/admin/api/login",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json"), (b"content-length", b"100")],
+        "client": ("127.0.0.1", 1),
+        "server": ("bridge.test", 80),
+        "scheme": "http",
+        "http_version": "1.1",
+    }
+    chunks = [{"type": "http.request", "body": b"{", "more_body": True}]
+    sent: list[dict] = []
+
+    async def receive():
+        if chunks:
+            return chunks.pop()
+        await asyncio.sleep(30)
+
+    async def send(message):
+        sent.append(message)
+
+    stalled = asyncio.create_task(service(scope, receive, send))
+    await asyncio.sleep(0.05)
+    async with asyncio.timeout(1):
+        async with bridge.services.configuration.write():
+            pass
+    await stalled
+    assert sent[0]["status"] == 408
+
+
+async def test_diagnostics_pages_share_the_key_limit(bridge_factory, tmp_path):
+    bridge = await build(bridge_factory, tmp_path)
+    good = await bridge.client.get("/diagnostics.json", headers=KEY)
+    assert good.status_code == 200 and good.headers["cache-control"] == "no-store"
+    for _ in range(8):
+        await bridge.client.get("/diagnostics.json", headers={"X-Api-Key": "faux"})
+    for path, headers in (("/diagnostics.json", KEY), ("/admin/api/dashboard", KEY)):
+        assert (await bridge.client.get(path, headers=headers)).status_code == 429
+
+
+async def test_repeated_refusals_do_not_erase_the_audit(bridge_factory, tmp_path):
+    bridge = await build(bridge_factory, tmp_path)
+    security = bridge.client._transport.app.state.admin
+    security.audit("profils", "ok", "sauvegarde")
+    for _ in range(700):
+        security.audit("connexion", "refusee")
+    rows = bridge.services.db.fetchall("SELECT outcome FROM admin_audit")
+    assert sorted(r["outcome"] for r in rows) == ["ok", *["refusee"] * 50]
+
+
+async def test_hostile_inputs_are_refused_cleanly(bridge_factory, tmp_path):
+    bridge = await build(bridge_factory, tmp_path)
+    deep = await bridge.client.post(
+        "/admin/api/login",
+        content=b"[" * 100_000,
+        headers={"Content-Type": "application/json"},
+    )
+    assert deep.status_code == 400
+    for media in ("tmdb:99999999999999999999", "tmdb:²", "tt²"):
+        response = await bridge.client.get("/admin/api/cache", params={"media": media}, headers=KEY)
+        assert response.status_code == 200, media
+    bomb = "a: &a [x, x, x]\nprofiles:\n  p: {languages: *a}\n"
+    huge = "profiles: {}\n" + "#" * 200_000
+    many = "profiles:\n" + "".join(f"  p{i}: {{}}\n" for i in range(150))
+    for content in (bomb, huge, many):
+        report = await bridge.client.post(
+            "/admin/api/profiles/validate", json={"content": content}, headers=KEY
+        )
+        assert not report.json()["valid"]
+
+
+async def test_a_test_without_real_check_is_not_a_success(bridge_factory, tmp_path):
+    bridge = await build(bridge_factory, tmp_path)
+    url = "/admin/api/providers/source/test"
+    empty = (await bridge.client.post(url, json={}, headers=KEY)).json()
+    assert empty["check"]["ok"] is None
+    found = (await bridge.client.post(url, json={"title": "Film"}, headers=KEY)).json()
+    assert found["check"]["ok"] is True and found["search"]["status"] == "ok"
+
+
+async def test_a_linked_profiles_file_stays_a_link(bridge_factory, tmp_path):
+    bridge = await build(bridge_factory, tmp_path)
+    directory = bridge.services.settings.config_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "ailleurs.yaml"
+    target.write_text("profiles: {}\n", encoding="utf-8")
+    (directory / "profiles.yaml").symlink_to(target)
+    seen = (await bridge.client.get("/admin/api/profiles", headers=KEY)).json()
+    body = {"content": "# nouveau\nprofiles: {}\n", "base_hash": seen["hash"], "confirm": True}
+    saved = await bridge.client.post("/admin/api/profiles/apply", json=body, headers=KEY)
+    assert saved.status_code == 200, saved.text
+    assert (directory / "profiles.yaml").is_symlink()
+    assert target.read_text(encoding="utf-8").startswith("# nouveau")
+
+
+def test_addresses_are_removed_from_free_text():
+    from ddl_bridge.admin.redact import scrub
+    from ddl_bridge.api.app import loggable_path
+
+    assert scrub("échec https://1fichier.com/?abc ici") == "échec … ici"
+    assert "\n" not in loggable_path("/admin/x\nFAUX")

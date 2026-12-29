@@ -65,6 +65,8 @@ class Services:
         self.db = Database(data / "ddl-bridge.sqlite")
         self.newznab_key = ensure_secret(data, "newznab_api_key", settings.newznab_api_key)
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
+        if len(self.admin_key) < 16:
+            log.warning("ADMIN_API_KEY est courte : la laisser vide pour une clé générée")
         self.signer = Signer(ensure_secret(data, "signing_key", settings.signing_key))
         self.tokens = TokenStore(self.db)
         self.tokens.set_initial(

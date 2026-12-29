@@ -164,7 +164,7 @@ function providerCard(p) {
     h("h3", null, `${p.id} `, h("span", { class: "dim" }, `${p.type} · plugin ${p.plugin_version}`)),
     h("p", null, p.healthy ? badge("chargé", "good") : badge(`indisponible : ${p.detail}`, "bad"), breakerBadge(p.circuit_breaker)),
     pairs([
-      ["Dernier contrôle", p.last_check ? `${p.last_check.ok ? "réussi" : "échec"} ${p.last_check.detail} · ${stamp(p.last_check.at)}` : "aucun"],
+      ["Dernier contrôle", p.last_check ? `${p.last_check.ok === null ? "non vérifié (donner un titre pour une vraie recherche)" : p.last_check.ok ? "réussi" : `échec : ${p.last_check.detail}`} · ${stamp(p.last_check.at)}` : "aucun"],
       ["Dernière erreur", m.last_error ? `${m.last_error} · ${stamp(m.last_error_at)}` : "aucune"],
       ["Dernier succès", stamp(m.last_success_at)],
       ["HTTP demandé", p.http.requested],

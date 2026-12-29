@@ -13,14 +13,21 @@ _SENSITIVE = re.compile(
 )
 # Ces clés désignent où lire un secret, sans le contenir.
 _POINTERS = ("_file", "_env")
+_ADDRESS = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
 
 
 def safe_url(value: str) -> str:
-    """URL sans identifiants ni paramètres."""
+    """Schéma et hôte seulement : un jeton peut se cacher dans le chemin."""
     parts = urlsplit(value)
     netloc = parts.netloc.rpartition("@")[2]
+    path = "/…" if parts.path not in ("", "/") else parts.path
     query = HIDDEN if parts.query or parts.fragment else ""
-    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+    return urlunsplit((parts.scheme, netloc, path, query, ""))
+
+
+def scrub(text: str) -> str:
+    """Retirer les adresses d'un texte écrit par une source ou par RDT."""
+    return _ADDRESS.sub("…", text)
 
 
 def safe_value(value: Any, key: str = "") -> Any:

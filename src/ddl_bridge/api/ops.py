@@ -11,7 +11,6 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from ddl_bridge import __revision__, __version__
 from ddl_bridge.sdk import ResolutionState
-from ddl_bridge.security import same_secret
 from ddl_bridge.services import Services, one_package_per_hoster
 
 router = APIRouter()
@@ -38,17 +37,16 @@ async def version() -> dict:
     return {"version": __version__, "revision": __revision__}
 
 
-def _authorized(request: Request, services: Services) -> bool:
-    if same_secret(services.admin_key, request.headers.get("x-api-key")):
-        return True
+def _authorized(request: Request) -> bool:
+    """``X-Api-Key`` ou Basic ; mêmes limites d'essais que la console."""
+    key = request.headers.get("x-api-key")
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() == "basic":
+    if key is None and scheme.lower() == "basic":
         try:
-            _, _, password = base64.b64decode(value).decode().partition(":")
+            _, _, key = base64.b64decode(value).decode().partition(":")
         except ValueError:
             return False
-        return same_secret(services.admin_key, password)
-    return False
+    return key is not None and request.app.state.admin.verify(request, key)
 
 
 def _unauthorized() -> Response:
@@ -105,9 +103,9 @@ async def _report(services: Services) -> dict:
 @router.get("/diagnostics.json")
 async def diagnostics_json(request: Request) -> Response:
     services: Services = request.app.state.services
-    if not _authorized(request, services):
+    if not _authorized(request):
         return _unauthorized()
-    return JSONResponse(await _report(services))
+    return JSONResponse(await _report(services), headers={"Cache-Control": "no-store"})
 
 
 def _table(rows: list[list[object]], header: list[str]) -> str:
@@ -121,7 +119,7 @@ def _table(rows: list[list[object]], header: list[str]) -> str:
 @router.get("/diagnostics")
 async def diagnostics(request: Request) -> Response:
     services: Services = request.app.state.services
-    if not _authorized(request, services):
+    if not _authorized(request):
         return _unauthorized()
     report = await _report(services)
     providers = [
@@ -156,7 +154,7 @@ async def diagnostics(request: Request) -> Response:
 async def links(release_id: str, request: Request) -> Response:
     """Saisie manuelle dans la page « Waiting for links » de RDT."""
     services: Services = request.app.state.services
-    if not _authorized(request, services):
+    if not _authorized(request):
         return _unauthorized()
     item = services.engine.load(release_id) or _by_prefix(services, release_id)
     if item is None:

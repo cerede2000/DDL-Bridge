@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import UTC, datetime
 
 from ddl_bridge import __revision__, __version__
-from ddl_bridge.admin.redact import safe_url, safe_value
+from ddl_bridge.admin.redact import safe_url, safe_value, scrub
 from ddl_bridge.config import SECRET_NAMES
 from ddl_bridge.search.metrics import latency_summary
 from ddl_bridge.services import Services
@@ -100,7 +100,7 @@ def provider(services: Services, instance) -> dict:
         "plugin_version": instance.manifest.version,
         "capabilities": sorted(instance.manifest.capabilities),
         "healthy": instance.healthy,
-        "detail": instance.detail,
+        "detail": scrub(instance.detail),
         "last_check": instance.stats.get("check"),
         "last_error": metrics["last_error"],
         "http": {
@@ -121,7 +121,7 @@ def provider(services: Services, instance) -> dict:
 def providers(services: Services) -> dict:
     return {
         "providers": [provider(services, i) for i in services.registry.instances.values()],
-        "load_errors": dict(services.registry.errors),
+        "load_errors": {k: scrub(v) for k, v in services.registry.errors.items()},
     }
 
 
@@ -168,7 +168,10 @@ def settings_summary(services: Services) -> dict:
     values = services.settings.model_dump(mode="json")
     secret = {name.lower() for name in SECRET_NAMES}
     return {
-        key: ("défini" if value else "non défini") if key in secret else safe_value(value)
+        key: ("défini" if value else "non défini")
+        if key in secret
+        # Le nom ne fait masquer qu'un texte, pas une durée ni un interrupteur.
+        else safe_value(value, key if isinstance(value, str) else "")
         for key, value in values.items()
     }
 

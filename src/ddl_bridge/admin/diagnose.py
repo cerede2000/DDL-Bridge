@@ -101,10 +101,11 @@ def _criteria(profile: Profile) -> dict:
     return {"profile": profile.id, "declared": declared, "ranking": list(criteria(profile))}
 
 
-async def _qualify(services: Services, group: Group) -> dict:
-    budget = services.settings.qualify_budget_seconds
+async def _qualify(services: Services, group: Group, deadline: float) -> dict:
+    """``deadline`` : commune à tous les groupes, pour que la requête reste bornée."""
     try:
-        result = await asyncio.wait_for(services.resolver.qualify(group.members, _USABLE), budget)
+        async with asyncio.timeout_at(deadline):
+            result = await services.resolver.qualify(group.members, _USABLE)
     except TimeoutError:
         return {"status": "delai_depasse"}
     return {
@@ -155,6 +156,7 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
     ranked = engine._finalize(kept, profile)
     limited = limit_groups(profile, ranked)
     groups = []
+    deadline = asyncio.get_running_loop().time() + services.settings.qualify_budget_seconds
     for position, group in enumerate(limited[:MAX_GROUPS]):
         primary = group.primary
         entry = {
@@ -165,7 +167,7 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
             "ranking": explain(profile, primary.release),
         }
         if position < wanted.qualify:
-            entry["qualification"] = await _qualify(services, group)
+            entry["qualification"] = await _qualify(services, group, deadline)
         groups.append(entry)
     return {
         "query": query.model_dump(mode="json", exclude_none=True),

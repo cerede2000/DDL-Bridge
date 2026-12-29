@@ -15,11 +15,12 @@ from pathlib import Path
 
 import yaml
 
-from ddl_bridge.config_reload import MAX_CONFIG_BYTES
 from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.services import Services
 
 KEPT_BACKUPS = 20
+MAX_CONTENT = 128 * 1024  # bien au-delà d'un fichier de profils écrit à la main
+MAX_PROFILES = 100
 
 
 class ReadOnly(Exception):
@@ -31,7 +32,8 @@ class Conflict(Exception):
 
 
 def path_of(services: Services) -> Path:
-    return services.settings.config_dir / "profiles.yaml"
+    # Un lien symbolique reste un lien : c'est sa cible qui est remplacée.
+    return (services.settings.config_dir / "profiles.yaml").resolve()
 
 
 def read(services: Services) -> str:
@@ -47,7 +49,7 @@ def digest(content: str) -> str:
 
 def writable(services: Services) -> bool:
     path = path_of(services)
-    if not os.access(services.settings.config_dir, os.W_OK):
+    if not os.access(path.parent, os.W_OK):
         return False
     return not path.exists() or os.access(path, os.W_OK)
 
@@ -121,11 +123,21 @@ def _in_use(services: Services, removed: set[str]) -> list[str]:
     return warnings
 
 
+def _parse(content: str) -> dict[str, Profile]:
+    if len(content.encode()) > MAX_CONTENT:
+        raise ValueError("fichier trop volumineux pour la console")
+    # Quelques alias suffisent à faire exploser la mémoire à la lecture.
+    if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(content, Loader=yaml.SafeLoader)):
+        raise ValueError("les alias YAML (*nom) ne sont pas acceptés par la console")
+    profiles = parse_profiles(content, strict=True)
+    if len(profiles) > MAX_PROFILES:
+        raise ValueError(f"plus de {MAX_PROFILES} profils")
+    return profiles
+
+
 def validate(services: Services, content: str) -> dict:
-    if len(content.encode()) > MAX_CONFIG_BYTES:
-        return {"valid": False, "errors": ["fichier trop volumineux"], "warnings": []}
     try:
-        profiles = parse_profiles(content, strict=True)
+        profiles = _parse(content)
     except Exception as exc:
         return {"valid": False, "errors": _errors(exc), "warnings": []}
     current = services.profiles
