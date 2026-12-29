@@ -8,7 +8,9 @@ services:
       MANUAL_BROWSER_KEY_FILE: /run/secrets/manual_browser_key
       MANUAL_EGRESS_KEY_FILE: /run/secrets/manual_egress_key
     secrets: [manual_browser_key, manual_egress_key]
-    networks: [manual-control]
+    # « default » redit : sans lui, un service qui ne nommait aucun réseau
+    # perdrait son accès au reste de la pile.
+    networks: [default, manual-control]
 
   manual-browser:
     image: ${DDL_MANUAL_BROWSER_IMAGE:-ddl-bridge-manual-browser:local}
@@ -44,7 +46,6 @@ services:
 
   manual-egress:
     image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
-    pull_policy: never
     entrypoint: [python, -m, ddl_bridge.manual_browser.egress]
     command: []
     restart: unless-stopped
