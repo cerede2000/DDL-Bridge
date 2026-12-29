@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -23,6 +22,8 @@ from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
+from ddl_bridge.resolve import schedule
+from ddl_bridge.resolve.pipeline import Qualification
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.search.ranking import Quota
@@ -234,76 +235,79 @@ async def usable_groups(
 ) -> tuple[list[Group], int, dict]:
     """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
-    Seules les vérifications nouvelles (appel à la source ou sonde) entament le
-    budget : les verdicts en cache sont gratuits. Une page arrêtée par le budget
-    ou le délai est plus courte ; la suivante reprend à la version où elle s'est
-    arrêtée, pour n'en sauter aucune.
+    Les sources sont vérifiées en parallèle (``resolve/schedule.py``). La reprise
+    retient les versions déjà rendues et celles constatées mortes, pas une
+    position : une version restée sans verdict revient à la page suivante.
 
     Les limites du profil (``quota``) ne comptent que les versions remettables :
     une version morte laisse sa place, et une version dont la place est prise
     n'est pas vérifiée.
     """
-    cursor = _resume_at(services, groups, pages, offset, quota)
-    start, previous, unverified = cursor if cursor is not None else (0, 0, False)
+    cursor = _resume_at(services, pages, offset, quota)
+    emitted, dead, previous = cursor if cursor is not None else (set(), set(), 0)
     skip = offset if cursor is None else 0
     needed = skip + limit
-    budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
+    todo = [
+        g
+        for g in groups
+        if not any(m.id in emitted or m.id in dead for m in g.members) and not quota.full(g)
+    ]
+
+    def room(above: list[tuple[Group, Qualification]], group: Group) -> bool:
+        trial, count = quota.copy(), 0
+        for other, _ in above:
+            if not trial.full(other):
+                trial.take(other)
+                count += 1
+        return count < needed and not trial.full(group)
+
     started = time.monotonic()
+    walk = await schedule.walk(
+        services.resolver,
+        todo,
+        frozenset({ResolutionState.HOSTER_LINK}),
+        budget=services.settings.qualify_budget_seconds,
+        gate=room,
+        cap=services.settings.max_qualify + min(needed, 2 * MAX_LIMIT),
+        first_success=True,
+    )
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
-    stop_reason = "complete"
     usable: list[Group] = []
-    position = start
-    spent = 0
-    budget_seconds = services.settings.qualify_budget_seconds
-    members = [m for group in groups[start:] for m in group.members]
-    with services.resolver.turn(budget_seconds, members) as turn:
-        while position < len(groups) and len(usable) < needed:
-            group = groups[position]
-            if quota.full(group):
-                position += 1
-                continue
-            if spent >= budget:
-                break
-            remaining_time = turn.deadline - time.monotonic()
-            if remaining_time <= 0:
-                stop_reason = "timeout"
-                break
-            try:
-                result = await asyncio.wait_for(
-                    services.resolver.qualify(
-                        group.members, frozenset({ResolutionState.HOSTER_LINK})
-                    ),
-                    remaining_time,
-                )
-            except TimeoutError:
-                services.resolver.expired(turn)
-                stop_reason = "timeout"
-                break
-            position += 1
-            spent += result.fresh
-            excluded.update(result.excluded)
-            for provider, counts in result.verdicts.items():
-                verdicts.setdefault(provider, Counter()).update(counts)
-            if result.usable:
+    open_groups: list[Group] = []
+    newly_dead: set[str] = set()
+    decided = 0
+    for index, group in enumerate(todo):
+        result = walk.result(index)
+        excluded.update(result.excluded)
+        for provider, counts in result.verdicts.items():
+            verdicts.setdefault(provider, Counter()).update(counts)
+        outcome = walk.outcome(index, result)
+        decided += outcome != "open"
+        if outcome != "usable":
+            services.excluded.update(result.excluded)
+        if outcome == "dead":
+            newly_dead |= {m.id for m in group.members}
+        # Version principale retirée entre-temps : son lien ne serait pas honoré.
+        elif outcome == "usable" and not services.resolver.retired(group.primary):
+            if len(usable) < needed and not quota.full(group):
                 usable.append(group)
                 quota.take(group)
             else:
-                services.excluded.update(result.excluded)
-    page = usable[skip : skip + limit]
-    remaining = len(quota.within(groups[position:]))
-    # Des versions d'une source hors délai ou en échec, sur cette page ou une
-    # précédente, n'ont pas été vérifiées.
-    unverified = unverified or bool(excluded["source_lente"] or excluded["source_en_echec"])
+                open_groups.append(group)
+        else:
+            open_groups.append(group)
+    page = usable[skip:]
+    remaining = quota.within(open_groups)
     # Le total est un majorant réel des groupes qualifiables, jamais un
     # nombre de places de pagination. Un curseur conserve le nombre réellement
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
-    total = previous + len(usable) + remaining
+    total = previous + len(usable) + len(remaining)
+    idle = not usable and not newly_dead  # aucune progression sur cette page
     next_offset = None
     if remaining and len(usable) >= skip:
         returned = previous + len(usable)
         following = {offset + limit}
-        idle = position == start  # aucune progression sur cette page
         if not idle:
             # La suite avance toujours : après des pages vides, le nombre retourné
             # reste inférieur à l'offset demandé et ferait reculer le client.
@@ -311,14 +315,13 @@ async def usable_groups(
             following.add(next_offset)
         # Sans aucune progression, la suite est tout de même notée : sinon
         # « offset » ferait sauter autant de versions jamais rendues.
-        identity = groups[position - 1].primary.id if position else None
         value = json.dumps(
             {
-                "id": identity,
+                "emitted": sorted(emitted | {m.id for g in usable for m in g.members}),
+                "dead": sorted(dead | newly_dead),
                 "returned": returned,
                 "taken": quota.taken,
                 "idle": idle,
-                "partial": unverified,
             }
         )
         for target in following - {offset}:
@@ -342,22 +345,29 @@ async def usable_groups(
                     time.time() + services.settings.cache_ttl_positive,
                 ),
             )
-    if remaining and stop_reason == "complete":
-        stop_reason = "page_limit" if len(usable) >= needed else "budget_exhausted"
+    status = "complete"
+    if remaining:
+        if walk.timed_out:
+            status = "timeout"
+        elif walk.capped:
+            status = "budget_exhausted"
+        elif len(usable) >= needed:
+            status = "page_limit"
     report = {
-        "status": stop_reason,
-        "groups_examined": position - start,
+        "status": status,
+        "groups_examined": decided,
         "groups_total": len(groups),
         "offset": previous if cursor is not None else offset,
         "total_upper_bound": total,
         "next_offset": next_offset,
-        "total_exact": remaining == 0 and not unverified,
-        "sources_stalled": sorted(turn.stalled | turn.skipped),
-        "groups_remaining": remaining,
+        "total_exact": not remaining and not walk.unverified(),
+        "sources_stalled": walk.left_behind(),
+        "groups_remaining": len(remaining),
         "groups_returned": len(page),
-        "fresh_groups": spent,
+        "fresh_groups": len(walk.charged),
         "excluded_candidates": dict(excluded),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
+        "qualification": walk.report(),
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
     return page, total, report
@@ -378,10 +388,10 @@ def _idle(cursor: str) -> bool:
 
 
 def _resume_at(
-    services: Services, groups: list[Group], pages: str, offset: int, quota: Quota
-) -> tuple[int, int, bool] | None:
-    """Position suivant la dernière version examinée pour la page précédente,
-    nombre déjà rendu, et si des versions ont été laissées sans vérification."""
+    services: Services, pages: str, offset: int, quota: Quota
+) -> tuple[set[str], set[str], int] | None:
+    """Versions déjà rendues ou constatées mortes avant cette page, et nombre
+    de résultats rendus."""
     if not offset:
         return None
     row = services.db.fetchone(
@@ -392,35 +402,21 @@ def _resume_at(
         return None
     try:
         cursor = json.loads(row["value"])
-        identity, returned = cursor["id"], cursor["returned"]
-        taken = cursor["taken"]
-        unverified = bool(cursor.get("partial"))
-        if not isinstance(returned, int) or returned < 0:
-            return None
+        emitted, dead = set(cursor["emitted"]), set(cursor["dead"])
+        returned, taken = cursor["returned"], cursor["taken"]
     except (ValueError, KeyError, TypeError):
         return None
-    if identity is None:
-        return (0, 0, unverified) if returned == 0 and quota.restore(taken) else None
-    for i, group in enumerate(groups):
-        if group.primary.id == identity and returned <= i + 1:
-            return (i + 1, returned, unverified) if quota.restore(taken) else None
-    return None
+    if not isinstance(returned, int) or returned < 0 or not quota.restore(taken):
+        return None
+    return emitted, dead, returned
 
 
-def _pages_key(services: Services, mode: str, params, limit: int, groups: list[Group]) -> str:
-    """Une même recherche, sous les mêmes filtres, partage ses reprises de page."""
+def _pages_key(services: Services, mode: str, params) -> str:
+    """Une même recherche, sous les mêmes filtres, partage ses reprises de page,
+    quelle que soit la taille demandée. La liste des versions n'en fait pas
+    partie : la reprise les désigne par leur identifiant."""
     criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
-    # Ne pas reprendre un curseur si l'index ou l'ordre des éditions a changé.
-    raw = json.dumps(
-        [
-            3,
-            services.engine.fingerprint(services.arr_profile),
-            mode,
-            limit,
-            *criteria,
-            [[m.id for m in g.members] for g in groups],
-        ]
-    )
+    raw = json.dumps([4, services.engine.fingerprint(services.arr_profile), mode, *criteria])
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -513,7 +509,7 @@ async def search(services: Services, mode: str, params) -> Response:
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
     quota = quota_for(profile, query)
-    pages = _pages_key(services, mode, params, limit, groups)
+    pages = _pages_key(services, mode, params)
     page, total, qualification = await usable_groups(services, groups, offset, limit, pages, quota)
     request_id = uuid4().hex
     qualification.update(

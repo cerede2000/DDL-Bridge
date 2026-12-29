@@ -9,8 +9,8 @@ import json
 import logging
 import re
 import time
-from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -42,9 +42,6 @@ MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
 FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
 PAUSE_SECONDS = 30
-MAX_SHARES = 3  # quand d'autres attendent, une source a au plus 1/3 du délai
-CACHE_RESERVE = 0.1  # part du délai toujours gardée aux sources qui attendent
-MARGIN = 0.25  # secondes avant la fin, pour rendre ce qui est déjà acquis
 RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
@@ -136,6 +133,8 @@ class Qualification:
     excluded: Counter = field(default_factory=Counter)  # état → nombre de candidats
     work: set[str] = field(default_factory=set)  # ce qui a dû être vérifié à nouveau
     verdicts: dict[str, Counter[str]] = field(default_factory=dict)  # par groupe, cache compris
+    failed: bool = False  # la source n'a pas répondu correctement
+    unknown: bool = False  # sans appel, rien ne permet de conclure
 
     @property
     def fresh(self) -> bool:
@@ -171,32 +170,19 @@ def is_complete(candidates: list[Candidate]) -> bool:
     return set(numbers) >= set(range(1, total + 1))
 
 
-# Le délai de la demande en cours (voir ``Resolver.turn``) et, pour une source
-# en panne, l'interdiction de l'appeler : seuls les verdicts connus servent.
-_TURN: ContextVar[Turn | None] = ContextVar("turn", default=None)
+# Vrai pendant une recherche (et non une remise ou une lecture) : la pause d'une
+# source s'applique. Et, pour les verdicts déjà connus, l'interdiction d'appeler.
+_SEARCH: ContextVar[bool] = ContextVar("search", default=False)
 _OFFLINE: ContextVar[bool] = ContextVar("offline", default=False)
 
 
-@dataclass
-class Turn:
-    """Le délai de vérification d'une demande, partagé entre les sources.
-
-    Une source attendue par d'autres n'a qu'une part du délai pour les versions
-    qui ne donnent rien. Qui dépasse cette part est laissée : les autres sources
-    gardent le temps qui reste.
-    """
-
-    budget: float
-    deadline: float
-    pending: dict[str, set[str]]  # versions restant à vérifier, par source
-    # secondes passées, par source, sans donner de version utilisable
-    wasted: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
-    produced: set[str] = field(default_factory=set)  # ont donné une version utilisable
-    stalled: set[str] = field(default_factory=set)  # hors délai dans cette demande
-    skipped: set[str] = field(default_factory=set)  # non appelées dans cette demande
-    current: str | None = None
-    since: float = 0.0
-    share: float = 0.0
+@contextmanager
+def searching() -> Iterator[None]:
+    token = _SEARCH.set(True)
+    try:
+        yield
+    finally:
+        _SEARCH.reset(token)
 
 
 class ReadOnly:
@@ -235,6 +221,9 @@ class Resolver:
         self._links: dict[str, tuple[float, list[Candidate]]] = {}
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
+        self._stall_marks: dict[str, float] = {}  # dernier dépassement compté
+        # Un seul appel à la source par version, quel que soit le nombre d'attentes.
+        self._flights: dict[tuple[str, bool], list] = {}
         self.stats: dict[str, Counter] = {}
 
     def observer(self) -> Resolver:
@@ -246,6 +235,8 @@ class Resolver:
         view._links = {}
         view._failures = dict(self._failures)
         view._stalls = dict(self._stalls)
+        view._stall_marks = dict(self._stall_marks)
+        view._flights = {}
         view.stats = {}
         return view
 
@@ -256,6 +247,7 @@ class Resolver:
     async def reset_provider_state(self, changed: set[str]) -> None:
         """Vider les candidats et les clients liés à l'ancienne politique réseau."""
         self._links.clear()
+        self._flights.clear()  # les attentes en cours finissent sur l'ancien appel
         for name in changed:
             self.forget_failures(name)
             self.stats.pop(name, None)
@@ -292,12 +284,41 @@ class Resolver:
         if cached and not fresh and cached[0] > time.monotonic():
             return list(cached[1])
         _, resume_at = self._failures.get(instance.id, (0, 0.0))
-        # La pause protège les recherches ; une remise (hors délai partagé) essaie.
-        paused = not fresh and _TURN.get() is not None and resume_at > time.monotonic()
+        # La pause protège les recherches ; une remise essaie quand même.
+        paused = not fresh and _SEARCH.get() and resume_at > time.monotonic()
         if _OFFLINE.get() or paused:
             return []  # source en panne : ne rien dépenser pour elle
         if work is not None:
             work.add(item.id)
+        links, ok = await self._shared(instance, item, fresh)
+        if not ok and failed is not None:
+            failed.add(item.id)  # un échec n'est pas une liste vide
+        return list(links)
+
+    async def _shared(
+        self, instance: Instance, item: Stored, fresh: bool
+    ) -> tuple[list[Candidate], bool]:
+        """Les demandes simultanées d'une même version attendent le même appel ;
+        il n'est interrompu que lorsque plus personne ne l'attend."""
+        key = (item.id, fresh)
+        flight = self._flights.get(key)
+        if flight is None:
+            task = asyncio.create_task(self._ask(instance, item))
+            flight = self._flights[key] = [task, 0]
+        task = flight[0]
+        flight[1] += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            flight[1] -= 1
+            if not flight[1] or task.done():
+                if self._flights.get(key) is flight:
+                    del self._flights[key]
+                if not flight[1] and not task.done():
+                    task.cancel()
+                    await asyncio.wait([task])
+
+    async def _ask(self, instance: Instance, item: Stored) -> tuple[list[Candidate], bool]:
         try:
             current = await asyncio.wait_for(
                 instance.provider.details(item.release), instance.timeout
@@ -308,16 +329,14 @@ class Resolver:
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
             self._failed(instance.id)
-            if failed is not None:
-                failed.add(item.id)  # un échec n'est pas une liste vide
-            return []
+            return [], False
         self._failures.pop(instance.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
         if not item.superseded:  # une liste vide aussi remplace l'ancienne
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links))
-        return links
+        return links, True
 
     def _failed(self, name: str, table: dict[str, tuple[int, float]] | None = None) -> None:
         table = self._failures if table is None else table
@@ -329,35 +348,40 @@ class Resolver:
         now = time.monotonic()
         return any(t.get(name, (0, 0.0))[1] > now for t in (self._failures, self._stalls))
 
+    def circuit(self, name: str) -> str:
+        now = time.monotonic()
+        if self._failures.get(name, (0, 0.0))[1] > now:
+            return "pause_echecs"
+        if self._stalls.get(name, (0, 0.0))[1] > now:
+            return "pause_delai"
+        return "ferme"
+
     def forget_failures(self, name: str) -> None:
         self._failures.pop(name, None)
         self._stalls.pop(name, None)
+        self._stall_marks.pop(name, None)
 
-    def stalled(self, name: str) -> None:
-        """Une source qui dépasse sa part de délai est en panne : après plusieurs
-        fois, elle n'est plus appelée le temps d'une pause."""
+    def answered(self, name: str) -> None:
+        """Une vérification nouvelle a abouti : la source n'est plus « lente »."""
+        self._stalls.pop(name, None)
+
+    def stalled(self, name: str, since: float | None = None) -> None:
+        """Une source qui ne répond pas dans le délai est en panne : après plusieurs
+        fois, elle n'est plus appelée le temps d'une pause. Des demandes
+        simultanées qui constatent le même incident (commencées avant le dernier
+        compté, ``since``) n'en font qu'un."""
+        if since is not None and since < self._stall_marks.get(name, 0.0):
+            return
+        self._stall_marks[name] = time.monotonic()
         log.warning("%s trop lent pour le délai de vérification", name)
         self._failed(name, self._stalls)
 
-    @contextmanager
-    def turn(self, budget: float, members: Iterable[Stored]) -> Iterator[Turn]:
-        """Une demande bornée par ``budget`` secondes, sur ces versions."""
-        pending: dict[str, set[str]] = {}
-        for member in members:
-            pending.setdefault(member.release.provider, set()).add(member.id)
-        turn = Turn(budget, time.monotonic() + budget, pending)
-        token = _TURN.set(turn)
-        try:
-            yield turn
-        finally:
-            _TURN.reset(token)
+    def known(self, ident: str) -> bool:
+        cached = self._links.get(ident)
+        return bool(cached and cached[0] > time.monotonic())
 
-    def expired(self, turn: Turn) -> None:
-        """Le délai de la demande est tombé pendant une vérification : la source
-        n'est en cause que si elle avait eu sa part entière."""
-        if turn.current and time.monotonic() - turn.since >= 0.9 * turn.share:
-            turn.stalled.add(turn.current)
-            self.stalled(turn.current)
+    def retired(self, item: Stored) -> bool:
+        return item.superseded or self._superseded(item.id)
 
     def _retire(self, item: Stored) -> None:
         item.superseded = True
@@ -678,104 +702,35 @@ class Resolver:
         """
         result = Qualification()
         for member in members:
-            try:
-                await self._within_turn(member, states, fresh, result)
-            except Exception as exc:  # une source défaillante n'emporte pas les autres
-                log.warning("release %s écartée (%s)", member.id[:8], type(exc).__name__)
-                result.excluded["erreur"] += 1
+            await self.verify(member, states, result, fresh=fresh)
         # Retirée pendant la vérification : plus rien d'elle n'est utilisable.
-        result.packages = [
-            p
-            for p in result.packages
-            if not p.member.superseded and not self._superseded(p.member.id)
-        ]
+        result.packages = [p for p in result.packages if not self.retired(p.member)]
         return result
+
+    async def verify(
+        self,
+        member: Stored,
+        states: frozenset[State],
+        result: Qualification,
+        *,
+        fresh: bool = False,
+        offline: bool = False,
+    ) -> None:
+        """Vérifie une version ; ``offline`` : avec les seuls verdicts connus."""
+        token = _OFFLINE.set(offline)
+        try:
+            await self._qualify_member(member, states, fresh, result)
+        except Exception as exc:  # une source défaillante n'emporte pas les autres
+            log.warning("release %s écartée (%s)", member.id[:8], type(exc).__name__)
+            result.excluded["erreur"] += 1
+            result.failed = True
+        finally:
+            _OFFLINE.reset(token)
 
     def _superseded(self, ident: str) -> bool:
         """Retirée par une autre demande, qui travaille sur sa propre copie."""
         row = self.db.fetchone("SELECT superseded FROM releases WHERE id = ?", (ident,))
         return bool(row and row["superseded"])
-
-    def _known(self, ident: str) -> bool:
-        cached = self._links.get(ident)
-        return bool(cached and cached[0] > time.monotonic())
-
-    def _share(self, turn: Turn, waiting: dict[str, set[str]]) -> float:
-        """La part d'une source selon ce que les autres ont encore à faire."""
-        working = sum(
-            1
-            for name, ids in waiting.items()
-            if name not in turn.stalled
-            and not self.paused(name)
-            and not all(self._known(i) for i in ids)
-        )
-        if working:
-            return turn.budget / min(working + 1, MAX_SHARES)
-        # Ce qui est déjà connu se vérifie vite, encore faut-il y arriver.
-        return turn.budget * (1 - CACHE_RESERVE) if waiting else turn.budget
-
-    async def _within_turn(
-        self, member: Stored, states: frozenset[State], fresh: bool, result: Qualification
-    ) -> None:
-        turn = _TURN.get()
-        if turn is None:  # remise ou diagnostic isolé : les délais de la source
-            await self._qualify_member(member, states, fresh, result)
-            return
-        source = member.release.provider
-        turn.pending.get(source, set()).discard(member.id)
-        waiting = {name: ids for name, ids in turn.pending.items() if ids and name != source}
-        share = self._share(turn, waiting)
-        spent = turn.wasted[source]
-        before = len(result.packages)
-        if source in turn.stalled or self.paused(source) or (waiting and spent >= share):
-            turn.skipped.add(source)
-            token = _OFFLINE.set(True)
-            try:
-                await self._qualify_member(member, states, fresh, result)
-            finally:
-                _OFFLINE.reset(token)
-            if len(result.packages) == before:
-                result.excluded["source_lente"] += 1
-            return
-        turn.current, turn.since, turn.share = source, time.monotonic(), share
-        done = len(result.work)
-        remaining = turn.deadline - turn.since
-        limit = None
-        if waiting:  # la part, sans jamais prendre ce qu'il faut pour atteindre les autres
-            reserve = CACHE_RESERVE * turn.budget
-            limit = min(share - spent, max(remaining - reserve, 0.0))
-        if before:  # un miroir est déjà utilisable : ne pas le perdre avec la demande
-            last = max(remaining - min(MARGIN, 0.05 * turn.budget), 0.0)
-            limit = last if limit is None else min(limit, last)
-        if limit is None or limit >= remaining:  # le délai de la demande suffit
-            await self._qualify_member(member, states, fresh, result)
-        else:
-            bound = asyncio.timeout(limit)
-            try:
-                async with bound:
-                    await self._qualify_member(member, states, fresh, result)
-            except TimeoutError:
-                if not bound.expired():
-                    raise
-                elapsed = time.monotonic() - turn.since
-                turn.wasted[source] += elapsed
-                turn.stalled.add(source)
-                # En cause seulement si elle a vraiment eu du temps : d'un coup, ou
-                # en tout sans jamais rien donner. Pas pour un reste de délai.
-                due = 0.9 * min(share, turn.budget / 2)
-                if elapsed >= due or (source not in turn.produced and turn.wasted[source] >= due):
-                    self.stalled(source)
-                result.excluded["source_lente"] += 1
-                turn.current = None
-                return
-        elapsed = time.monotonic() - turn.since
-        if len(result.packages) > before:
-            turn.produced.add(source)
-            if len(result.work) > done and elapsed < share:
-                self._stalls.pop(source, None)  # elle répond de nouveau
-        else:
-            turn.wasted[source] += elapsed
-        turn.current = None
 
     async def _qualify_member(
         self, member: Stored, states: frozenset[State], fresh: bool, result: Qualification
@@ -809,6 +764,8 @@ class Resolver:
                 result.verdicts.setdefault(member.release.provider, Counter())[
                     resolution.state.value
                 ] += 1
+                if resolution.detail == "source_en_pause":
+                    result.unknown = True
                 if resolution.state not in states:
                     result.excluded[resolution.state.value] += 1
                     complete = False
@@ -818,3 +775,4 @@ class Resolver:
                 result.packages.append(Package(member, name, candidates, resolutions))
         if failed:
             result.excluded["source_en_echec"] += 1
+            result.failed = True

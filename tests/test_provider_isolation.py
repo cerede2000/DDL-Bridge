@@ -369,12 +369,16 @@ async def test_the_share_is_for_the_source_not_for_each_version(
     setattr(provider, stage, fails_slowly)
     titles, headers, elapsed = await search(bridge, FILM)
     assert sources(titles) == ["saine1"] and elapsed < BUDGET
-    assert headers["x-ddl-total-exact"] == "false"
+    # En parallèle, les cinq verdicts « indisponible » tiennent dans le délai : la
+    # liste est alors exacte. Des pannes, elles, ne concluent rien.
+    assert headers["x-ddl-total-exact"] == ("false" if stage == "details" else "true")
 
 
-async def test_a_slow_source_gets_more_once_the_others_are_known(
+async def test_a_source_slower_than_half_the_delay_is_not_penalised_for_its_neighbours(
     bridge_factory, tmp_path, monkeypatch
 ):
+    """0.2.2 la coupait à la première recherche (part d'un délai partagé) et ne la
+    rendait qu'à la suivante. Elle a maintenant tout le délai dès la première."""
     bridge = await build(bridge_factory, tmp_path, monkeypatch)
     provider = bridge.services.registry.instances["lente"].provider
     original = provider.details
@@ -384,8 +388,6 @@ async def test_a_slow_source_gets_more_once_the_others_are_known(
         return await original(release)
 
     provider.details = slow
-    titles, _, _ = await search(bridge, FILM)
-    assert sources(titles) == ["saine"]
     titles, headers, _ = await search(bridge, FILM)
     assert sources(titles) == ["lente", "saine"]
     assert headers["x-ddl-total-exact"] == "true"
@@ -459,13 +461,13 @@ async def test_a_source_blocking_after_a_version_keeps_room_for_the_others(
         k: v for k, v in bridge.services.resolver._links.items() if "saine" in v[1][0].url
     }
     bridge.services.db.execute("DELETE FROM resolutions")
-    answered: list = []
+    called: list = []
 
     async def once(release):
-        if answered:  # la première version répond après un quart du délai
+        called.append(release)
+        if len(called) > 1:  # la seconde version ne répond jamais
             await asyncio.sleep(30)
         await asyncio.sleep(BUDGET / 4)
-        answered.append(release)
         return await original(release)
 
     provider.get_links = once

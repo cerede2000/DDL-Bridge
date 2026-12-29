@@ -1,7 +1,8 @@
 """0.2.2 : pages coupées par le délai, rendues déterministes.
 
 Le délai tombe sur des vérifications choisies, et non selon la vitesse de la
-machine : ``qualify`` lève alors « délai dépassé », comme ``wait_for``.
+machine : ``verify`` lève alors « délai dépassé », et avec elle toutes les
+suivantes de la même demande, comme à l'échéance réelle.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from conftest import NS, catalog_provider
+from ddl_bridge.resolve import schedule
 
 TOTAL = 60
 
@@ -28,19 +30,34 @@ def films(count: int = TOTAL) -> list[dict]:
 
 
 async def build(bridge_factory, tmp_path, monkeypatch, cuts=()):
-    """``cuts`` : numéros des appels à ``qualify`` où le délai tombe."""
+    """``cuts`` : numéros des vérifications nouvelles où le délai tombe."""
     bridge = await bridge_factory([catalog_provider(tmp_path, films())])
     monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", 3600)
-    real, calls, planned = bridge.services.resolver.qualify, [], set(cuts)
-
-    async def qualify(members, states):
-        calls.append(members[0].id)
-        if len(calls) in planned:
-            raise TimeoutError
-        return await real(members, states)
-
-    monkeypatch.setattr(bridge.services.resolver, "qualify", qualify)
+    interrupt(bridge, monkeypatch, cuts)
     return bridge
+
+
+def interrupt(bridge, monkeypatch, cuts) -> list:
+    resolver = bridge.services.resolver
+    real_walk, real_verify = schedule.walk, resolver.verify
+    calls, planned, expired = [], set(cuts), [False]
+
+    async def walk(*args, **kwargs):
+        expired[0] = False  # chaque demande a son délai
+        return await real_walk(*args, **kwargs)
+
+    async def verify(member, states, result, *, fresh=False, offline=False):
+        if not offline:
+            if not expired[0]:
+                calls.append(member.id)
+                expired[0] = len(calls) in planned
+            if expired[0]:
+                raise TimeoutError
+        await real_verify(member, states, result, fresh=fresh, offline=offline)
+
+    monkeypatch.setattr(schedule, "walk", walk)
+    monkeypatch.setattr(resolver, "verify", verify)
+    return calls
 
 
 async def page(bridge, offset: int = 0, limit: int = 20) -> tuple[list[str], int, dict]:
@@ -106,9 +123,13 @@ async def test_a_page_without_progress_does_not_move_a_known_cursor(
     bridge_factory, tmp_path, monkeypatch
 ):
     every = await reference(bridge_factory, tmp_path, monkeypatch)
-    bridge = await build(bridge_factory, tmp_path, monkeypatch, cuts=(21,))
+    bridge = await build(bridge_factory, tmp_path, monkeypatch)
     first, _, _ = await page(bridge)
     assert first == every[:20]
+    # Les verdicts connus ne coûtent rien et ne peuvent pas être coupés.
+    bridge.services.resolver._links.clear()
+    bridge.services.db.execute("DELETE FROM resolutions")
+    interrupt(bridge, monkeypatch, cuts=(1,))
     empty, _, _ = await page(bridge)  # la même demande, coupée d'emblée
     assert empty == []
     second, _, _ = await page(bridge, 20)

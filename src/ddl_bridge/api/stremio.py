@@ -19,8 +19,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from ddl_bridge import __version__
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
-from ddl_bridge.resolve.pipeline import part_number
-from ddl_bridge.sdk import Candidate, MediaType, Release, ResolutionState, SearchQuery
+from ddl_bridge.resolve import schedule
+from ddl_bridge.resolve.pipeline import Package, Qualification, part_number
+from ddl_bridge.sdk import Candidate, MediaType, Release, Resolution, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.services import Services
@@ -201,20 +202,14 @@ def _matches_episode(candidate: Candidate, season: int | None, episode: int | No
     return parsed.season == season and episode in parsed.episodes
 
 
-async def group_streams(
-    services: Services,
-    group: Group,
-    query: SearchQuery,
-    access: tuple[str, str],
-    excluded: Counter[str],
-    verdicts: dict[str, Counter[str]],
-) -> list[dict]:
+def _playable(
+    services: Services, result: Qualification, query: SearchQuery
+) -> list[tuple[Package, Candidate, Resolution]]:
+    """Ce qu'un groupe vérifié peut proposer à un lecteur, sans appel réseau."""
     episode = None
     if query.season is not None and query.episode is not None:
         episode = (query.season, query.episode)
-    result = await services.resolver.qualify(group.members, PLAYABLE_STATES)
-    services.excluded.update(result.excluded)
-    streams: list[dict] = []
+    found = []
     for package in result.packages:
         if len(package.candidates) != 1:  # une archive multipartie n'est pas lisible
             continue
@@ -225,16 +220,34 @@ async def group_streams(
             continue
         if _names_another_episode(resolution.url or "", episode):
             continue
+        if resolution.needs_headers:
+            if services.mediaflow is None:
+                continue
+        elif not _reachable_by_player(services, resolution.url or ""):
+            continue
+        found.append((package, candidate, resolution))
+    return found
+
+
+async def group_streams(
+    services: Services,
+    result: Qualification,
+    query: SearchQuery,
+    access: tuple[str, str],
+    wanted: int = MAX_PER_GROUP,
+) -> list[dict]:
+    episode = None
+    if query.season is not None and query.episode is not None:
+        episode = (query.season, query.episode)
+    streams: list[dict] = []
+    for package, candidate, resolution in _playable(services, result, query):
+        if len(streams) >= min(wanted, MAX_PER_GROUP):
+            break
         stream = await _stream(
             services, package.member, candidate, resolution, len(streams), access, episode
         )
         if stream:
             streams.append(stream)
-        if len(streams) >= MAX_PER_GROUP:
-            break
-    excluded.update(result.excluded)
-    for provider, counts in result.verdicts.items():
-        verdicts.setdefault(provider, Counter()).update(counts)
     return streams
 
 
@@ -259,42 +272,65 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     streams: list[dict] = []
     access = (services.tokens.reference(token), profile.id)
     started = time.monotonic()
-    examined = 0
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
     request_id = uuid4().hex
-    status = "complete"
     rules = profile.for_type(media_type)
-    per_resolution: Counter[str | None] = Counter()
-    seen = 0  # groupes traités, vérifiés ou écartés faute de place
-    members = [m for group in result.groups for m in group.members]
-    with services.resolver.turn(services.settings.qualify_budget_seconds, members) as turn:
-        for group in result.groups:
-            if rules.max_results and len(streams) >= rules.max_results:
-                break
-            resolution = group.primary.release.resolution
-            if rules.max_per_resolution and per_resolution[resolution] >= rules.max_per_resolution:
-                seen += 1
-                continue
-            if examined >= MAX_GROUPS:
-                status = "group_limit"
-                break
-            remaining_time = turn.deadline - time.monotonic()
-            try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
-                found = await asyncio.wait_for(
-                    group_streams(services, group, query, access, excluded, verdicts),
-                    remaining_time,
-                )
-            except TimeoutError:
-                services.resolver.expired(turn)
-                status = "timeout"
-                break
+
+    def room(above: list[tuple[Group, Qualification]], group: Group) -> bool:
+        """Les limites du profil comptent les flux que donneront les groupes
+        utilisables classés devant."""
+        total, per_resolution = 0, Counter[str | None]()
+        for other, found in above:
+            count = min(len(_playable(services, found, query)), MAX_PER_GROUP)
+            resolution = other.primary.release.resolution
             if rules.max_per_resolution:
-                found = found[: rules.max_per_resolution - per_resolution[resolution]]
-            per_resolution[resolution] += len(found)
-            streams += found
-            examined += 1
-            seen += 1
+                count = min(count, rules.max_per_resolution - per_resolution[resolution])
+            per_resolution[resolution] += count
+            total += count
+        if rules.max_results and total >= rules.max_results:
+            return False
+        limit = rules.max_per_resolution
+        return not limit or per_resolution[group.primary.release.resolution] < limit
+
+    walk = await schedule.walk(
+        services.resolver,
+        result.groups,
+        PLAYABLE_STATES,
+        budget=services.settings.qualify_budget_seconds,
+        gate=room,
+        cap=MAX_GROUPS,
+    )
+    status = "group_limit" if walk.capped else "timeout" if walk.timed_out else "complete"
+    shown: Counter[str | None] = Counter()
+    examined = 0
+    seen = 0  # groupes traités, vérifiés ou écartés faute de place
+    # MediaFlow est le seul appel restant : borné, sans entamer la vérification.
+    try:
+        async with asyncio.timeout(services.settings.qualify_budget_seconds):
+            for index, group in enumerate(result.groups):
+                found = walk.result(index)
+                services.excluded.update(found.excluded)
+                excluded.update(found.excluded)
+                for provider, counts in found.verdicts.items():
+                    verdicts.setdefault(provider, Counter()).update(counts)
+                decided = walk.outcome(index, found) != "open"
+                examined += decided
+                resolution = group.primary.release.resolution
+                full = rules.max_results and len(streams) >= rules.max_results
+                if rules.max_per_resolution:
+                    full = full or shown[resolution] >= rules.max_per_resolution
+                seen += bool(decided or full)
+                if full:
+                    continue
+                wanted = MAX_PER_GROUP
+                if rules.max_per_resolution:
+                    wanted = rules.max_per_resolution - shown[resolution]
+                added = await group_streams(services, found, query, access, wanted)
+                shown[resolution] += len(added)
+                streams += added
+    except TimeoutError:
+        status = "timeout"
     if rules.max_results:
         streams = streams[: rules.max_results]
     services.last_qualification["stremio"] = {
@@ -307,7 +343,8 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         "search_partial": result.partial,
         "provider_reports": [r.public() for r in result.reports],
         "excluded_candidates": dict(excluded),
-        "sources_stalled": sorted(turn.stalled | turn.skipped),
+        "sources_stalled": walk.left_behind(),
+        "qualification": walk.report(),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
         "groups_examined": examined,
         "groups_remaining": len(result.groups) - seen,
@@ -318,10 +355,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         {"streams": streams},
         headers={
             "Cache-Control": "no-store"
-            if result.partial
-            or status == "timeout"
-            or excluded["source_lente"]
-            or excluded["source_en_echec"]
+            if result.partial or status == "timeout" or walk.unverified()
             else "max-age=60",
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),

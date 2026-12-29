@@ -89,6 +89,8 @@ class Exchange:
 
 _observed: ContextVar[list[Exchange] | None] = ContextVar("ddl_http_exchanges", default=None)
 MAX_OBSERVED = 32
+# Temps passé à attendre le quota d'un domaine : il n'est pas imputé à la source.
+queued_time: ContextVar[list[float] | None] = ContextVar("ddl_http_queued", default=None)
 
 
 @contextmanager
@@ -244,7 +246,10 @@ class SafeHttp:
         for attempt in range(1, attempts + 1):
             self.limiter.check(host)
             try:
+                waiting = time.monotonic()
                 async with self.limiter.semaphore(host):
+                    if (queued := queued_time.get()) is not None:
+                        queued[0] += time.monotonic() - waiting
                     result = await self._once(
                         method, url, headers, json_body, data, content, max_bytes, truncate
                     )

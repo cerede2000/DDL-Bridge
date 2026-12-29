@@ -16,9 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from ddl_bridge.api.newznab import arr_title, build_query, quota_for
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
-from ddl_bridge.resolve.pipeline import Resolver
+from ddl_bridge.resolve import schedule
+from ddl_bridge.resolve.pipeline import Qualification
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
-from ddl_bridge.search.engine import Group, Stored
+from ddl_bridge.search.engine import Stored
 from ddl_bridge.search.ranking import criteria, explain
 from ddl_bridge.services import Services
 
@@ -103,12 +104,8 @@ def _criteria(profile: Profile) -> dict:
     return {"profile": profile.id, "declared": declared, "ranking": list(criteria(profile))}
 
 
-async def _qualify(observer: Resolver, group: Group, deadline: float) -> dict:
-    """``deadline`` : commune à tous les groupes, pour que la requête reste bornée."""
-    try:
-        async with asyncio.timeout_at(deadline):
-            result = await observer.qualify(group.members, _USABLE)
-    except TimeoutError:
+def _verdict(result: Qualification, outcome: str) -> dict:
+    if outcome == "open" and not result.failed and not result.excluded["source_en_echec"]:
         return {"status": "delai_depasse"}
     return {
         "status": "utilisable" if result.usable else "inutilisable",
@@ -164,39 +161,47 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
     quota = quota_for(base, query)
     groups: list[dict] = []
     over_limit = 0
-    budget = services.settings.qualify_budget_seconds
-    deadline = asyncio.get_running_loop().time() + budget
-    observer = services.resolver.observer()
-    checked = [m for g in ranked[: wanted.qualify] for m in g.members]
-    with observer.turn(budget, checked):
-        for group in ranked:
-            if quota.full(group):
-                over_limit += 1
-                continue
-            if len(groups) >= MAX_GROUPS:
-                quota.take(group)
-                continue
-            position = len(groups)
-            primary = group.primary
-            entry = {
-                **_describe(primary),
-                "published": engine.load(primary.id) is not None,
-                "position": position + 1,
-                "title": arr_title(primary),
-                "mirrors": [m.release.provider for m in group.alternates],
-                "ranking": explain(profile, primary.release),
-            }
-            if position < wanted.qualify:
-                entry["qualification"] = await _qualify(observer, group, deadline)
-            if entry.get("qualification", {}).get("status") != "inutilisable":
-                quota.take(group)
-            groups.append(entry)
+    # Les premières versions sont vérifiées comme pour une recherche réelle,
+    # sans que rien n'en reste : ni verdict, ni pause, ni page.
+    checked = ranked[: wanted.qualify]
+    walk = await schedule.walk(
+        services.resolver.observer(),
+        checked,
+        _USABLE,
+        budget=services.settings.qualify_budget_seconds,
+    )
+    verdicts = {}
+    for index, group in enumerate(checked):
+        found = walk.result(index)
+        verdicts[group.primary.id] = _verdict(found, walk.outcome(index, found))
+    for group in ranked:
+        if quota.full(group):
+            over_limit += 1
+            continue
+        if len(groups) >= MAX_GROUPS:
+            quota.take(group)
+            continue
+        primary = group.primary
+        entry = {
+            **_describe(primary),
+            "published": engine.load(primary.id) is not None,
+            "position": len(groups) + 1,
+            "title": arr_title(primary),
+            "mirrors": [m.release.provider for m in group.alternates],
+            "ranking": explain(profile, primary.release),
+        }
+        if primary.id in verdicts:
+            entry["qualification"] = verdicts[primary.id]
+        if entry.get("qualification", {}).get("status") != "inutilisable":
+            quota.take(group)
+        groups.append(entry)
     return {
         "query": query.model_dump(mode="json", exclude_none=True),
         "criteria": _criteria(profile),
         "providers": [r.report.public() for r in results],
         "groups": groups,
         "groups_total": len(ranked),
+        "qualification": walk.report(),
         "groups_over_limit": over_limit,
         "rejected": rejected,
         "rejected_total": rejected_total,
