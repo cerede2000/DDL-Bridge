@@ -34,6 +34,10 @@ services:
       RDT_PASSWORD: ${RDT_PASSWORD:?}
     volumes: ["./rdt_double.py:/lab/rdt_double.py:ro"]
     networks: [recette]
+    healthcheck:  # celui de l'image vise le bridge
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6500/_state', timeout=2)"]
+      interval: 2s
+      retries: 15
 
   ddl-bridge:
     image: ${DDL_BRIDGE_IMAGE:?}
