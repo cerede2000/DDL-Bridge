@@ -45,3 +45,18 @@ repart de zéro et teste l'image construite depuis les sources présentes
 Vérifié à la main le 2026-12-27 avec FlareSolverr 3.5.2 et le proxy de sortie :
 une page locale qui n'affiche son lien qu'après exécution de JavaScript a donné
 un flux lisible, et les requêtes du navigateur hors liste ont été refusées.
+
+## Pagination avec Prowlarr, Sonarr et Radarr
+
+`lab/pagination/` monte le bridge devant une source synthétique (publications
+inventées, latence, source bloquée, versions mortes), un relais qui note chaque
+page demandée, et les vrais Prowlarr, Sonarr et Radarr. Aucun média, aucun
+compte, aucun service existant.
+
+```sh
+docker network create ddl-lab   # une fois
+python3 lab/pagination/run.py <image> sain|bloquees|mortes resultat.json
+```
+
+`LAB_HTTP_PROXY` sert aux Arr pour leurs métadonnées. Le banc est détruit après
+chaque passage, car Prowlarr garde les capacités sept jours.

@@ -27,8 +27,11 @@ de développement). Il remplace toute spécification antérieure.
 - Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
   métriques, classement). Un échec n'est jamais un résultat vide. Ce qui est
   gardé ou partagé est copié (`_detached`) : `superseded` se marque en place.
-- Vérification : `Resolver.turn()` partage le délai entre sources ; tout appel à
-  une source passe par `candidates()` ou `resolve()`, qui respectent la pause.
+- Vérification : `resolve/schedule.py` (une file par source, délai commun) ;
+  tout appel à une source passe par `candidates()` ou `resolve()`, qui respectent
+  la pause.
+- Pagination : la reprise désigne des identifiants, pas une position ; contraintes
+  de Prowlarr/Sonarr/Radarr dans `docs/upstream.md`, banc `lab/pagination/`.
 - Identité des releases : ne jamais y faire entrer un détail ajouté au parseur ;
   l'empreinte d'instance est figée par un test (`tests/test_providers.py`).
 - Console : `admin/` sous `/admin` ; `textContent` seulement, aucun lien ni

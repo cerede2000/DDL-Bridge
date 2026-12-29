@@ -3,7 +3,7 @@
 Sur l'installation réelle, après la procédure d'[INSTALLATION.md](INSTALLATION.md).
 Cocher au fur et à mesure.
 
-1. **Version** : `/version` annonce `0.2.2` et le commit de l'image.
+1. **Version** : `/version` annonce `0.2.3` et le commit de l'image.
 2. **Démarrage** : `docker compose logs ddl-bridge` sans `ERROR` ni `Traceback` ;
    `docker compose exec ddl-bridge ddl-bridge check` : chaque fournisseur chargé.
 3. **Prowlarr** : test de l'indexeur réussi ; une recherche manuelle depuis

@@ -23,12 +23,16 @@ ca8ce07 puis 00f212e : corrections et rapports `AUDIT-*.md`.
 Cache par fournisseur, coupe-circuit, métriques ; parseur, profils et
 classement ; console d'administration.
 
+Version 0.2.3 : vérification parallèle par fournisseur et pagination compatible
+avec Prowlarr, Sonarr et Radarr (D48 à D50).
+
 Version 0.2.2 : stabilisation après l'audit de la 0.2.1 ([CHANGELOG.md](../CHANGELOG.md)).
 
 Version 0.2.1 : correctifs de l'audit ([AUDIT-POST-0.2.0.md](AUDIT-POST-0.2.0.md)).
 
 ## Reporté
-- Refonte de la qualification parallèle.
+- Poursuivre la vérification après la réponse (pré-remplir les caches).
+- Isolation entre versions d'un même fournisseur.
 - Numérotation absolue des anime.
 - Refonte des sorties Stremio / AIOStreams.
 - Nouveaux systèmes de téléchargement.

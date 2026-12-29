@@ -1,5 +1,42 @@
 # Journal des versions
 
+## 0.2.3 — 2026-12-29
+
+### Corrigé
+- **Partage du délai de vérification** : chaque fournisseur a sa propre file.
+  Des fournisseurs bloqués ne consomment plus le temps des autres, quel que soit
+  leur nombre (l'audit : trois bloqués devant un sain, 0 résultat en 3 s).
+- **Pagination** : la page annoncée passe à 50 pour que Sonarr et Radarr, qui
+  s'arrêtent à la première page courte, en demandent davantage. Une version
+  restée sans verdict revient à la page suivante. Une recherche relancée ne
+  renvoie plus deux fois les mêmes versions à un client qui avance de `limit`.
+- **Miroir** : une version dont le fournisseur principal l'a retirée pendant la
+  vérification n'est plus émise (son NZB aurait répondu 404).
+- **Appels** : des demandes simultanées pour la même version ne font qu'un appel
+  à sa source.
+- **Pause injustifiée** : attendre le quota réseau d'un domaine ne compte plus
+  comme une panne de la source.
+- **Refus passager** (débit limité, réseau, délai) : la version n'est plus tenue
+  pour morte sur les pages suivantes.
+- **Stremio** : la réponse reste bornée à 30 groupes d'un appel au suivant.
+
+### Changé
+- Vérification en parallèle : deux à la fois par fournisseur au plus, seize par
+  demande ; les quotas réseau par domaine sont inchangés.
+- `MAX_QUALIFY` (et les 30 groupes de Stremio) plafonne désormais **chaque
+  fournisseur** et non la demande entière : au pire plus de vérifications avec
+  plusieurs fournisseurs, jamais un fournisseur privé par un autre.
+- Diagnostics : un bilan par fournisseur (versions, durées, attente du quota,
+  état de la pause, causes) dans la dernière qualification et la console.
+
+### À savoir
+- Quand le délai coupe la première page, elle reste courte : elle ne contient que
+  des versions vérifiées. Voir D49.
+- Prowlarr garde les capacités d'un indexeur sept jours : après la mise à jour,
+  modifier puis enregistrer l'indexeur, ou redémarrer Prowlarr, pour qu'il lise
+  la nouvelle taille de page.
+- Aucune migration de base ni de configuration.
+
 ## 0.2.2 — 2026-12-29
 
 ### Corrigé

@@ -49,3 +49,85 @@
 | D45 | 2026-12-29 | Page Newznab sans progression : suite notée à titre provisoire ; total toujours non gonflé. | Ne rien faire sauter sans annoncer de total artificiel. |
 | D46 | 2026-12-29 | Une remise (`/nzb`, `/play`) ignore la pause pour échecs. | Un appel borné, demandé par l'utilisateur ; un refus 410 ferait écarter la release. |
 | D47 | 2026-12-29 | `update.sh` : tout arrêt avant le constat « sain » lance le retour ; HUP ignoré. | Onglet Cockpit fermé ou Ctrl-C ne doivent pas laisser une version non vérifiée. |
+| D48 | 2026-12-29 | Vérification : une file par fournisseur, 2 à la fois au plus, 16 par demande, délai commun. Remplace D40 et D41. Détail ci-dessous. | Aucune part fixe du délai ne tient pour un nombre quelconque de sources. |
+| D49 | 2026-12-29 | Pagination : page annoncée de 50 (100 accepté) ; la reprise retient les versions rendues et mortes, plus une position ; une page coupée reste courte, faite de versions vérifiées. Détail ci-dessous. | Sonarr et Radarr s'arrêtent à la première page courte. |
+| D50 | 2026-12-29 | Une recherche relancée remplace la suite notée ; entre demandes qui se chevauchent, la moins avancée reste. | Un client à pas fixe recevait deux fois les mêmes versions et perdait la fin. |
+
+## D48 — partage du délai de vérification
+
+Approches étudiées.
+
+| | Principe | Ce qu'elle garantit pour une source saine derrière k bloquées | Verdict |
+|---|---|---|---|
+| A | Découper le temps restant entre les sources en attente | Une part d'environ délai/N, qui fond quand N grandit et coupe aussi des sources lentes mais valides | Déplace le seuil |
+| B | Ordonnancement séquentiel équitable, avec préemption | Même part ; chaque préemption perd l'appel en cours | Plus de code, même limite |
+| C | Une file par fournisseur, en parallèle | Tout le délai, quel que soit k | Cœur retenu |
+| D | C, verdicts connus d'abord, appels identiques mis en commun | Comme C, et le connu ne coûte rien | **Retenue** |
+
+Le parallélisme reste borné : par demande, 16 vérifications à la fois, dont une
+place propre à chaque fournisseur et, s'il en reste, une seconde ; les quotas
+réseau par domaine sont inchangés. L'ordre rendu suit le classement, jamais
+l'ordre des réponses.
+
+Garanties, avec N sources ayant du travail et B le délai moins sa marge :
+
+1. N ≤ 16 : chaque source garde sa place du début à la fin. Sa première
+   vérification plus courte que B aboutit, quel que soit le nombre de sources
+   bloquées.
+2. Les k versions suivantes d'une source aboutissent tant que la somme de leurs
+   durées tient dans B (la moitié avec sa seconde place), hors plafond.
+3. N > 16 : les places tournent, un tour valant B divisé par le nombre de vagues ;
+   chaque source reçoit un tour entier, et une vérification plus courte que ce
+   tour aboutit.
+4. La vérification finit en B, plus 0,25 s au plus pour un appel qui tarde à
+   s'interrompre ; il finit alors à part.
+5. Le plafond (`MAX_QUALIFY` plus la page, 30 groupes pour Stremio) vaut **par
+   fournisseur** : aucun ne consomme celui d'un autre, et la rapidité de l'un ne
+   décide pas des versions examinées chez l'autre. La réponse, elle, reste bornée.
+
+Le plafond par fournisseur peut coûter, au pire, N fois plus de vérifications
+qu'un plafond commun quand presque tout est mort chez plusieurs sources ; dès que
+la page est pleine, plus rien n'est lancé.
+
+Une réponse partielle reste inévitable : quand une source a besoin de plus que B,
+ou de plus de versions qu'elle ne peut en vérifier en B ; quand toutes les places
+d'un même fournisseur restent bloquées (l'isolation est entre fournisseurs, pas
+à l'intérieur) ; quand des sources partagent un domaine ou le moteur de rendu
+saturés ; quand un plugin bloque la boucle d'événements.
+
+Pause : au plus un dépassement compté par source et par demande, seulement si
+elle n'a donné aucun verdict nouveau et qu'une de ses vérifications a tourné au
+moins la moitié du délai, attente du quota réseau déduite, y compris celle d'un
+appel rejoint ou interrompu dans la file. Un délai de fournisseur dépassé surtout
+à attendre le quota n'est pas un échec. Au-delà de 16 sources, un tour est plus
+court que cette moitié : une source muette n'y est pas mise en pause.
+
+Une vérification interrompue parce qu'elle ne servait plus n'est pas un
+dépassement. Un refus peut-être passager (débit limité, réseau, délai) écarte la
+version de la page sans la noter morte : la page suivante la réexamine.
+
+La charge totale vaut demandes simultanées × 16 au pire, bornée en pratique par
+les quotas par domaine.
+
+## D49 — pagination
+
+Contraintes réelles lues dans le code amont (`docs/upstream.md`). Approches :
+
+| | Principe | Décision |
+|---|---|---|
+| A | Vue figée paginable | Partielle : la reprise retient des identifiants, sans figer la liste, qui peut recevoir de nouvelles publications |
+| B | Découpler recherche et vérification | Déjà le cas pour la recherche ; les verdicts en cache servent les pages suivantes |
+| C | Remplir la page avant de répondre | **Oui**, dans le délai, avec la vérification parallèle |
+| D | Caches de vérification | Oui : un verdict connu ne coûte ni appel ni délai |
+| E | Réponse partielle explicite | Oui pour les clients qui lisent les en-têtes ; Sonarr et Radarr les ignorent |
+| F | Poursuivre après la réponse | Non : aucune page suivante n'est demandée après une page courte, et cela ajoute des tâches sans demandeur |
+
+Page annoncée à 50 : chaque page doit réunir deux fois moins de versions dans son
+délai, et le plafond des 1000 résultats reste atteignable (20 pages). Contrepartie :
+deux fois plus de demandes, espacées de 2 s par Sonarr et Radarr.
+
+Compléter une page coupée avec des versions non vérifiées a été proposé puis
+**refusé** (carte de décision du 2026-12-29). Limite qui en découle : quand le
+délai coupe la première page, Sonarr et Radarr n'en demandent pas d'autre, et un
+client à pas fixe arrêté au total peut manquer la fin. La recherche suivante
+repart des verdicts acquis.

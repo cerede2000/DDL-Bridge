@@ -92,6 +92,15 @@ Validation locale :
 - [x] P2 : pagination (`test_pagination_stable.py`).
 - [x] Relecture Opus : dix constats corrigés.
 - [x] Bancs et essais de l'image ([AUDIT-POST-0.2.1.md](AUDIT-POST-0.2.1.md#validation-commit-f79b626-code-identique-à-la-livraison)).
-- [ ] Image publiée `sha-<commit>` et PR 2.
+- [x] Image publiée `sha-c31dc19` et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
+## Stabilisation 0.2.3 (2026-12-29)
+
+- [x] Lot 1 : une file de vérification par fournisseur (`test_scheduling.py`).
+- [x] Lot 2 : pagination, trois clients d'essai (`test_pagination_clients.py`),
+      vrai Prowlarr/Sonarr/Radarr (`lab/pagination/`).
+- [x] Revue Opus : dix défauts corrigés (`test_scheduling_review.py`).
+- [ ] Suite complète trois fois avec couverture, image, publication, PR 2
+      ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
+- [ ] Recette par l'utilisateur (`RECETTE.md`).

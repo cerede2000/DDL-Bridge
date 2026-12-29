@@ -1,0 +1,81 @@
+# Stabilisation après l'audit de la version 0.2.2
+
+Audit indépendant de `c31dc1956f1ea0486c3f41f1ff94e98e16ce06f0`. Correctifs :
+version 0.2.3. Sources synthétiques uniquement ; rien n'a été essayé sur le
+serveur réel ni avec des comptes personnels.
+
+## Lot 1 — le délai dépendait du nombre de fournisseurs
+
+- **Constat** : A, B, C bloqués classés devant, D sain répondant en 500 ms,
+  délai de 3 s : aucun résultat.
+- **Cause** : la 0.2.2 découpait le délai en parts, au plus trois (`MAX_SHARES`),
+  et vérifiait l'une après l'autre. Au-delà de trois sources bloquées, il ne
+  restait rien ; augmenter le nombre de parts ne fait que déplacer le seuil.
+- **Correctif** : `resolve/schedule.py`, une file par fournisseur, en parallèle,
+  sous un délai commun. Approches comparées et garanties : D48.
+- **Tests** : `test_scheduling.py` (matrice 1/0/1 à 10/5/5 à chacune des trois
+  étapes, ordre stable, mise en commun des appels, pause, rétablissement,
+  annulation, aucune tâche restante).
+
+## Lot 2 — des pages perdues pour les clients
+
+- **Constat** : 60 publications, pages de 20, interrompues après 8 : un client à
+  pas fixe n'en voyait que 48.
+- **Amont** : Prowlarr ne pagine pas lui-même ; Sonarr et Radarr s'arrêtent à la
+  première page plus courte que la taille annoncée, ne lisent ni `total` ni
+  `offset` ni les en-têtes `X-DDL-*` (`upstream.md`).
+- **Correctif** : page annoncée de 50, reprise par identifiants, recherche
+  relancée qui remplace la suite (D49, D50).
+- **Choix de l'utilisateur** : une page coupée reste courte et ne contient que
+  des versions vérifiées (carte de décision du 2026-12-29).
+- **Tests** : `test_pagination_clients.py`, trois clients (pas fixe, imitation de
+  Prowlarr et des Arr, client lisant les en-têtes).
+
+## Revue contradictoire
+
+Un second modèle a relu les deux lots en cherchant à les casser. Dix défauts
+reproduits, tous corrigés, un test chacun (`test_scheduling_review.py`).
+
+| # | Gravité | Défaut | Correctif |
+|---|---|---|---|
+| 1 | Haute | 8 sources bloquées ou plus prenaient toutes les places | une place propre par source ; tours au-delà de 16 |
+| 2 | Haute | Reprogrammer une échéance déjà atteinte : erreur 500 | échéance expirée ignorée |
+| 3 | Haute | Attendre le quota d'un domaine mettait la source en pause | attente comptée même interrompue ou partagée |
+| 4 | Moyenne | Le plafond revenait à la source la plus rapide | plafond par fournisseur |
+| 5 | Moyenne | La réponse Stremio grossissait à chaque appel | 30 groupes au plus |
+| 6 | Moyenne | Un miroir revenu était ignoré si son pair était mort | filtre par « tous morts » |
+| 7 | Moyenne | L'annulation d'une tâche d'un plugin arrêtait la file | traitée comme un échec de la source |
+| 8 | Basse | Un plugin lent à s'interrompre retenait la réponse | attente bornée à 0,25 s |
+| 9 | Basse | Un refus passager notait la version morte | réexaminée à la page suivante |
+| 10 | Basse | Coût quadratique de l'ordonnanceur | fusion mémorisée par groupe |
+
+## Vrai Prowlarr, Sonarr et Radarr
+
+Banc jetable `lab/pagination/` : Prowlarr 3.2.1.5871, Sonarr 4.0.20.3014,
+Radarr 7.1.2.11103, publications inventées. Nombre de publications obtenues sur
+le nombre attendu.
+
+<!-- tableau-prowlarr -->
+
+## Mesures
+
+<!-- mesures -->
+
+## Limites restantes
+
+- Quand le délai coupe la première page, Sonarr et Radarr n'en demandent pas
+  d'autre ; la recherche suivante repart des verdicts acquis.
+- L'isolation est entre fournisseurs : deux versions bloquées d'un même
+  fournisseur occupent ses deux places.
+- Au-delà de 16 fournisseurs ayant du travail, les places tournent et une source
+  muette n'est pas mise en pause.
+- Des sources qui partagent un domaine partagent son quota réseau.
+- Le plafond par fournisseur peut coûter plus de vérifications quand presque
+  tout est mort chez plusieurs sources.
+- La recherche elle-même attend toujours la source la plus lente, jusqu'à son
+  `timeout_seconds`.
+- Un plugin qui bloque la boucle asyncio n'est pas interruptible.
+
+## Validation
+
+<!-- validation -->

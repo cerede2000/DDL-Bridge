@@ -1,0 +1,8 @@
+sdk_version: "1.0"
+id: synthetique
+name: Source synthétique du banc de pagination
+version: 1.0.0
+entrypoint: provider:Synthetique
+capabilities: [search, recent, links]
+timeout_seconds: 10
+description: Publications inventées, à latence et disponibilité réglables. Essais seulement.

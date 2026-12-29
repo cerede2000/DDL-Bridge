@@ -24,6 +24,33 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Image officielle essayée sur le banc, épinglée dans `lab/compose.yaml`, non redistribuée. |
 | FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
 
+## Pagination Newznab (lu le 2026-12-29, pour la 0.2.3)
+
+Code lu aux versions du banc, sans exécution. Chemins sous
+`src/NzbDrone.Core/Indexers/`.
+
+| Projet | Version et commit | Fichiers |
+|---|---|---|
+| Prowlarr | 3.2.1.5871, `51c6aab6474b4c24578b015a620e46743ea5d78b` (identique sur `develop` `0317c7b` pour la pagination) | `HttpIndexerBase.cs`, `IndexerBase.cs`, `Definitions/Newznab/{Newznab,NewznabRequestGenerator,NewznabRssParser,NewznabCapabilitiesProvider}.cs`, `IndexerSearch/ReleaseSearchService.cs`, `IndexerCapabilities.cs` |
+| Sonarr | 4.0.20.3014, `cab419ade8ac7fcab5bf80394ee492abd35d5f5a` | `HttpIndexerBase.cs`, `IndexerBase.cs`, `Newznab/*` |
+| Radarr | 7.1.2.11103, `20851c9cdf742c91a2d2d44a025ff0bf5d86273b` | idem |
+
+Constats :
+
+- Prowlarr ne pagine jamais de lui-même : une demande reçue donne une demande à
+  l'indexeur, avec l'`offset` et le `limit` reçus. Son interface demande 100 puis
+  avance de 100.
+- La taille de page de Sonarr et Radarr vient de `<limits>` : min(100, max) et
+  défaut bornés. Prowlarr la leur retransmet. Les capacités sont gardées 7 jours.
+- Sonarr et Radarr demandent la page suivante seulement si la page est pleine,
+  jusqu'à 1000 résultats et 30 pages. `newznab:response` (offset, total) n'est lu
+  nulle part, aucun en-tête `X-*` non plus.
+- Hors recherche interactive, Prowlarr écarte les éléments sans titre, taille ou
+  catégorie **avant** que Sonarr ou Radarr ne comptent la page.
+- Une erreur sur la page N fait perdre les pages précédentes et désactive
+  l'indexeur quelque temps. Délai HTTP par défaut : 100 s.
+- Les doublons sont retirés par GUID ; aucune troncature à `limit`.
+
 ## Ranger
 
 | Ranger | Ici | Pourquoi pas une copie |
