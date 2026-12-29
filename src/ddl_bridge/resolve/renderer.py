@@ -25,11 +25,19 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from ddl_bridge.net.http import DomainLimiter, Fetched, FetchError, RateLimited, SafeHttp
+from ddl_bridge.net.http import (
+    DomainLimiter,
+    Fetched,
+    FetchError,
+    RateLimited,
+    ResponseTooLarge,
+    SafeHttp,
+    queued_time,
+)
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches, resolve_host
-from ddl_bridge.resolve.pages import challenge_page
+from ddl_bridge.resolve.pages import challenge_page, has_password_field
 from ddl_bridge.sdk.render import RenderResult, RenderStatus
 from ddl_bridge.search.health import CircuitBreaker, Ticket
 
@@ -38,7 +46,10 @@ log = logging.getLogger("ddl_bridge.renderer")
 PAGE_BYTES = 512 * 1024
 RENDERED_BYTES = 4 * 1024 * 1024
 MIN_RENDER_SECONDS = 1.0  # en dessous, ne pas lancer un navigateur pour rien
-MARGIN_SECONDS = 0.3  # le temps de recevoir la réponse avant l'échéance
+# Entre le délai donné au navigateur et l'échéance de l'appelant : FlareSolverr
+# doit pouvoir dire qu'il a dépassé, et le bridge conclure avant d'être annulé.
+MARGIN_SECONDS = 1.0
+GRACE_SECONDS = 0.7  # attente de la réponse au-delà du délai du navigateur
 CIRCUIT = "flaresolverr"
 SOLVED = "challenge solved"  # message de FlareSolverr quand il a passé un défi
 
@@ -52,23 +63,39 @@ class RenderTrace:
     """Les rendus demandés pendant un appel à une source, pour que son bilan ne
     prenne pas un rendu impossible pour une absence de résultat."""
 
-    def __init__(self, deadline: float | None) -> None:
+    def __init__(self, deadline: float | None = None) -> None:
         self.deadline = deadline
         self.outcomes: dict[str, RenderStatus] = {}  # adresse → dernier verdict
-        self.active = 0
-        self.interrupted = False  # coupé par le délai pendant un rendu
+        self.service: set[str] = set()  # échecs du service ou de la configuration
+        self.retry_after: float | None = None
+        self.interrupted = False  # coupé par le délai pendant que le navigateur travaillait
+
+    def record(self, url: str, status: RenderStatus, *, service: bool) -> None:
+        self.outcomes[url] = status
+        if service and status is not RenderStatus.OK:
+            self.service.add(url)
+        else:
+            self.service.discard(url)
 
     def statuses(self) -> set[RenderStatus]:
         return set(self.outcomes.values()) - {RenderStatus.OK}
+
+    def source_statuses(self) -> set[RenderStatus]:
+        """Ce que la source elle-même a opposé, directement ou au navigateur."""
+        return {v for k, v in self.outcomes.items() if k not in self.service} - {RenderStatus.OK}
+
+    def service_statuses(self) -> set[RenderStatus]:
+        return {self.outcomes[k] for k in self.service}
 
 
 _TRACE: ContextVar[RenderTrace | None] = ContextVar("ddl_render_trace", default=None)
 
 
 @contextmanager
-def rendering(deadline: float | None) -> Iterator[RenderTrace]:
+def rendering(deadline: float | None, trace: RenderTrace | None = None) -> Iterator[RenderTrace]:
     """Borne et relève les rendus d'un appel. ``deadline`` : ``time.monotonic``."""
-    trace = RenderTrace(deadline)
+    trace = trace or RenderTrace()
+    trace.deadline = deadline
     token = _TRACE.set(trace)
     try:
         yield trace
@@ -117,7 +144,7 @@ class FlareSolverr:
             raise ValueError("réponse inattendue")
         return response.status, data
 
-    async def request(self, url: str, max_timeout_ms: int) -> Reply:
+    async def request(self, url: str, max_timeout_ms: int, grace: float = 5.0) -> Reply:
         try:
             status, data = await asyncio.wait_for(
                 self.command(
@@ -129,10 +156,12 @@ class FlareSolverr:
                     },
                     RENDERED_BYTES,
                 ),
-                max_timeout_ms / 1000 + 5,
+                max_timeout_ms / 1000 + grace,
             )
         except TimeoutError:
             return Reply(RenderStatus.TIMEOUT, detail="service_sans_reponse")
+        except ResponseTooLarge:  # la page, pas le service
+            return Reply(RenderStatus.ERROR, detail="page_trop_volumineuse")
         except FetchError as exc:
             late = "Timeout" in str(exc)
             return Reply(
@@ -333,8 +362,15 @@ class RenderService:
             f".textContent='{left}'+'-'+'{right}'</script>"
         )
         url = "data:text/html," + quote(page)
-        async with self._semaphore:
+        try:
+            await asyncio.wait_for(self._semaphore.acquire(), backend.timeout_ms / 1000)
+        except TimeoutError:
+            step("rendu", False, "file_d_attente")
+            return
+        try:
             reply = await backend.request(url, backend.timeout_ms)
+        finally:
+            self._semaphore.release()
         if not step("rendu", reply.status is RenderStatus.OK, reply.detail):
             return
         step(
@@ -381,25 +417,22 @@ class ScopedRenderer:
         usage = self.service.usage.setdefault(self.provider, _Usage())
         usage.requests += 1
         trace = _TRACE.get()
-        key = url
         started = time.monotonic()
-        if trace is not None:
-            trace.active += 1
+        call = _Call()
         try:
-            result = await self._render(url, probe, trace.deadline if trace else None)
+            result = await self._render(url, probe, trace, call)
         except asyncio.CancelledError:
-            if trace is not None:
-                trace.interrupted = True
-                trace.outcomes[key] = RenderStatus.TIMEOUT
-            usage.timeouts += 1
-            usage.outcomes[RenderStatus.TIMEOUT.value] += 1
+            # Annulé pendant la demande directe : la source est lente, pas le rendu.
+            if call.browsing:
+                usage.timeouts += 1
+                usage.outcomes[RenderStatus.TIMEOUT.value] += 1
+                if trace is not None:
+                    trace.interrupted = True
+                    trace.record(url, RenderStatus.TIMEOUT, service=True)
             raise
-        finally:
-            if trace is not None:
-                trace.active -= 1
         elapsed = int((time.monotonic() - started) * 1000)
         if trace is not None:
-            trace.outcomes[key] = result.status
+            trace.record(url, result.status, service=call.service_fault)
         usage.outcomes[result.status.value] += 1
         if result.status is RenderStatus.OK:
             usage.rendered += 1
@@ -422,34 +455,37 @@ class ScopedRenderer:
         return result
 
     async def _render(
-        self, url: str, probe: Fetched | None, deadline: float | None
+        self, url: str, probe: Fetched | None, trace: RenderTrace | None, call: _Call
     ) -> RenderResult:
         if refused := self._refusal(url):
+            call.service_fault = True
             return refused
-        host = _host(url)
+        if refused := await self._address_refusal(url):
+            call.service_fault = refused.status is RenderStatus.NOT_ALLOWED
+            return refused
         try:
-            # Au moins les destinations internes non déclarées par l'instance.
-            HostPolicy(None, self.policy.private_hosts).check_ips(
-                host, await resolve_host(host, urlsplit(url).port or 443)
-            )
-        except BlockedDestination:
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="adresse_interdite")
-        except OSError:
-            return RenderResult(RenderStatus.ERROR, detail="nom_introuvable")
-        try:
-            self.service.limiter.check(host)
-            if probe is None:
+            self.service.limiter.check(_host(url))
+            # Une réponse obtenue pour une autre adresse ne dit rien de celle-ci.
+            if probe is None or probe.url != url:
                 probe = await self.http.get(url, max_bytes=PAGE_BYTES, truncate=True)
-                url = probe.url
-        except RateLimited:
+                # Une redirection qui ajoute des paramètres peut y avoir mis un
+                # jeton de session : le navigateur reçoit l'adresse demandée.
+                if not _adds_parameters(url, probe.url):
+                    url = probe.url
+        except RateLimited as exc:
+            if trace is not None:
+                trace.retry_after = exc.retry_after
             return RenderResult(RenderStatus.RATE_LIMITED, detail="limite_de_debit")
         except BlockedDestination:
             return RenderResult(RenderStatus.NOT_ALLOWED, detail="redirection_interdite")
         except FetchError:
             return RenderResult(RenderStatus.ERROR, detail="page_injoignable")
-        if refused := _direct_refusal(probe) or self._refusal(url):
+        if refused := _direct_refusal(probe):
             return refused
-        return await self._browse(url, deadline)
+        if refused := self._refusal(url):
+            call.service_fault = True
+            return refused
+        return await self._browse(url, probe, trace, call)
 
     def _refusal(self, url: str) -> RenderResult | None:
         if self.revoked:
@@ -469,54 +505,112 @@ class ScopedRenderer:
             return RenderResult(RenderStatus.NOT_ALLOWED, detail="restriction_globale")
         return None
 
-    async def _browse(self, url: str, deadline: float | None) -> RenderResult:
+    async def _address_refusal(self, url: str) -> RenderResult | None:
+        """Aucune destination interne non déclarée par l'instance."""
+        host, port = _address(url)
+        try:
+            HostPolicy(None, self.policy.private_hosts).check_ips(
+                host, await resolve_host(host, port)
+            )
+        except BlockedDestination:
+            return RenderResult(RenderStatus.NOT_ALLOWED, detail="adresse_interdite")
+        except OSError:
+            return RenderResult(RenderStatus.ERROR, detail="nom_introuvable")
+        return None
+
+    async def _browse(
+        self, url: str, probe: Fetched, trace: RenderTrace | None, call: _Call
+    ) -> RenderResult:
         service = self.service
         backend = service.backend
         if backend is None:  # pragma: no cover - déjà refusé
+            call.service_fault = True
             return RenderResult(RenderStatus.DISABLED, detail="rendu_desactive")
+        deadline = trace.deadline if trace else None
         ticket = service.breaker.acquire(CIRCUIT)
         if ticket is None:
+            call.service_fault = True
             return RenderResult(RenderStatus.UNAVAILABLE, detail="service_suspendu")
         judged = False
+        call.browsing = True
+        # Le temps passé chez le service de rendu n'est pas imputé à la source.
+        clock = queued_time.get()
+        token = queued_time.set(None)
+        if clock is not None:
+            clock.enter()
         try:
             left = _remaining(deadline)
             service.waiting += 1
             try:
                 await asyncio.wait_for(service._semaphore.acquire(), left)
             except TimeoutError:
+                call.service_fault = True
                 return RenderResult(RenderStatus.TIMEOUT, detail="file_d_attente")
             finally:
                 service.waiting -= 1
             service.in_flight += 1
             try:
+                if refused := self._refusal(url):  # rechargé pendant l'attente
+                    call.service_fault = True
+                    return refused
                 left = _remaining(deadline)
-                budget = backend.timeout_ms
+                budget, grace = backend.timeout_ms, 5.0
                 if left is not None:
                     budget = min(budget, int((left - MARGIN_SECONDS) * 1000))
+                    grace = GRACE_SECONDS
                 if budget < MIN_RENDER_SECONDS * 1000:
+                    call.service_fault = True
                     return RenderResult(RenderStatus.TIMEOUT, detail="delai_restant_insuffisant")
-                reply = await backend.request(url, budget)
+                reply = await backend.request(url, budget, grace)
             finally:
                 service.in_flight -= 1
                 service._semaphore.release()
             judged = True
-            _judge(service.breaker, ticket, reply, shortened=budget < backend.timeout_ms)
+            _judge(service.breaker, ticket, reply)
         finally:
+            if clock is not None:
+                clock.leave()
+            queued_time.reset(token)
             if not judged:
                 service.breaker.release(CIRCUIT, ticket)
-        return self._accept(reply)
+        return await self._accept(url, probe, reply, call)
 
-    def _accept(self, reply: Reply) -> RenderResult:
+    async def _accept(self, url: str, probe: Fetched, reply: Reply, call: _Call) -> RenderResult:
         """Ce qui revient du navigateur repasse les contrôles."""
         if reply.status is not RenderStatus.OK:
+            call.service_fault = reply.status is not RenderStatus.FORBIDDEN
             return RenderResult(reply.status, detail=reply.detail)
         if reply.solved:
             return RenderResult(RenderStatus.INTERACTION_REQUIRED, detail="defi_automatique_ecarte")
-        if refused := self._refusal(reply.url):
+        refused = self._refusal(reply.url) or await self._address_refusal(reply.url)
+        if refused:
+            call.service_fault = True
             return RenderResult(refused.status, detail=f"apres_redirection_{refused.detail}")
         if challenge_page(200, {}, reply.html):
             return RenderResult(RenderStatus.INTERACTION_REQUIRED, detail="verification_humaine")
+        direct = probe.body[:PAGE_BYTES].decode("utf-8", errors="replace")
+        moved = urlsplit(reply.url).path != urlsplit(url).path
+        if moved and has_password_field(reply.html) and not has_password_field(direct):
+            # Le navigateur n'a pas la session : la page de connexion n'est pas
+            # une réponse, et ce n'est pas un refus opposé au fournisseur.
+            call.service_fault = True
+            return RenderResult(RenderStatus.AUTH_REQUIRED, detail="session_non_transmise")
         return RenderResult(RenderStatus.OK, reply.url, reply.html)
+
+
+@dataclass
+class _Call:
+    """Où en est un rendu, et à qui revient son échec."""
+
+    browsing: bool = False
+    service_fault: bool = False
+
+
+def _adds_parameters(asked: str, final: str) -> bool:
+    def names(url: str) -> set[str]:
+        return set(parse_qs(urlsplit(url).query, keep_blank_values=True))
+
+    return bool(names(final) - names(asked))
 
 
 def _host(url: str) -> str:
@@ -549,13 +643,16 @@ def _direct_refusal(probe: Fetched) -> RenderResult | None:
     return None
 
 
-def _judge(breaker: CircuitBreaker, ticket: Ticket, reply: Reply, *, shortened: bool) -> None:
-    if reply.status not in _SERVICE_FAILURES:
-        breaker.success(CIRCUIT, ticket)
-    elif reply.status is RenderStatus.TIMEOUT and shortened:
-        breaker.release(CIRCUIT, ticket)  # notre échéance, pas une panne du service
-    else:
+def _judge(breaker: CircuitBreaker, ticket: Ticket, reply: Reply) -> None:
+    """Le service répond-il ? Une page qu'il n'a pas su charger ne dit ni oui ni
+    non ; son silence, lui, est une panne.
+    """
+    if reply.status is RenderStatus.ERROR or reply.detail == "delai_du_navigateur":
+        breaker.release(CIRCUIT, ticket)
+    elif reply.status in _SERVICE_FAILURES:
         breaker.failure(CIRCUIT, reply.status.value, ticket=ticket)
+    else:
+        breaker.success(CIRCUIT, ticket)
 
 
 def renderer_from(settings, limiter: DomainLimiter) -> RenderService:

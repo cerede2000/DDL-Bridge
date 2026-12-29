@@ -221,6 +221,10 @@ _SOURCE_REFUSALS = (
 )
 
 
+# Échecs que les échanges de la source expliquent déjà : un rendu ne les efface pas.
+_SOURCE_KINDS = frozenset({"auth", "forbidden", "rate_limited", "network", "server", "blocked"})
+
+
 def _account_rendering(
     report: ProviderReport, renders: RenderTrace, failed: bool, found: bool
 ) -> None:
@@ -232,7 +236,8 @@ def _account_rendering(
         statuses.add(RenderStatus.TIMEOUT)
     if not statuses or report.error == "verification_required":
         return
-    human = RenderStatus.INTERACTION_REQUIRED in statuses
+    source = renders.source_statuses()
+    human = RenderStatus.INTERACTION_REQUIRED in source
     signal = InteractionSignal(stage="search", reason="human_verification").model_dump()
     if found and not failed:
         if statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}:
@@ -241,12 +246,21 @@ def _account_rendering(
         if human:
             report.interaction = signal
         return
+    if report.error_kind in _SOURCE_KINDS:
+        return
     for status, error, kind in _SOURCE_REFUSALS:
-        if status in statuses:
+        if status in source:
             report.ok, report.error, report.error_kind = False, error, kind
             if status is RenderStatus.INTERACTION_REQUIRED:
                 report.interaction = signal
+            if status is RenderStatus.RATE_LIMITED:
+                report.retry_after = renders.retry_after or report.retry_after
             return
+    if RenderStatus.ERROR in source and not renders.service_statuses():
+        # La demande directe de la page a échoué : c'est la source.
+        if report.ok:
+            report.ok, report.error, report.error_kind = False, "reponse_en_erreur", "network"
+        return
     refused = statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
     report.ok, report.error_kind = False, "renderer"
     report.error = "rendu_refuse" if refused else "rendu_indisponible"

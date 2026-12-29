@@ -144,11 +144,13 @@ def create_app(services: Services) -> FastAPI:
             request.scope["path"] = path[len(prefix) :] or "/"
         started = time.monotonic()
         # L'ouverture du navigateur prend la barrière elle-même, sans la garder
-        # pendant le lancement de Chromium.
+        # pendant le lancement de Chromium ; l'essai du rendu ne lit aucune
+        # configuration rechargeable et peut durer.
         if request.scope["path"] in (
             "/healthz",
             "/readyz",
             "/admin/api/interactions/browser/open",
+            "/admin/api/renderer/test",
         ):
             response = await call_next(request)
         else:

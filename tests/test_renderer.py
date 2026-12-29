@@ -23,7 +23,7 @@ from ddl_bridge.net.http import DomainLimiter
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve.renderer import FlareSolverr, RenderService, rendering
-from ddl_bridge.sdk import MediaType, RenderStatus, SearchQuery
+from ddl_bridge.sdk import MediaType, Release, RenderStatus, SearchQuery
 from ddl_bridge.services import Services
 
 QUERY = SearchQuery(text="Film Test", media_type=MediaType.MOVIE)
@@ -111,6 +111,8 @@ class Site(BaseHTTPRequestHandler):
             status = int(self.path.rsplit("/", 1)[1])
         elif self.path == "/captcha":
             body = b'<div class="cf-turnstile" data-sitekey="x"></div>'
+        elif self.path == "/login":
+            body = b'<form><input type="password" name="p"></form>'
         elif self.path == "/cookie":
             headers = {"Set-Cookie": "session=secret-de-session; path=/"}
         self.send_response(status)
@@ -145,13 +147,15 @@ import re
 
 from pydantic import BaseModel, ConfigDict
 
-from ddl_bridge.sdk import MediaType, Provider, Release
+from ddl_bridge.sdk import MediaType, Provider, ProviderError, Release
 
 
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str
     cookie_first: bool = False
+    fallback: str = ""  # page lue en HTTP direct quand le rendu n'aboutit pas
+    strict: bool = False  # lève au lieu de rendre une liste vide
 
 
 class JsProvider(Provider):
@@ -166,12 +170,22 @@ class JsProvider(Provider):
             await self.http.get(self.config.url.rsplit("/", 1)[0] + "/cookie")
         result = await self.renderer.render(self.config.url)
         self.seen.append(result)
+        if not result.ok and self.config.fallback:
+            response = await self.http.get(self.config.fallback)
+            if response.status >= 400:
+                raise ProviderError("repli refusé")
+        if not result.ok and self.config.strict:
+            raise ProviderError("rendu impossible")
         return [
             Release(ref=name, name=name, title="Film Test", type=MediaType.MOVIE, year=2026)
             for name in re.findall(r'data-name="([^"]+)"', result.html)
         ]
 
     async def get_links(self, release):
+        result = await self.renderer.render(self.config.url)
+        self.seen.append(result)
+        if not result.ok and self.config.strict:
+            raise ProviderError("rendu impossible")
         return []
 '''
 
@@ -198,7 +212,10 @@ def js_provider(tmp_path, url: str, name: str = "js", host: str = "127.0.0.1", *
         "trusted": True,
         "private_hosts": [host],
         "allow_render": True,
-        "config": {"url": url, "cookie_first": extra.pop("cookie_first", False)},
+        "config": {
+            "url": url,
+            **{k: extra.pop(k) for k in ("cookie_first", "fallback", "strict") if k in extra},
+        },
         **extra,
     }
 
@@ -609,3 +626,124 @@ async def test_command_line_probe(tmp_path, flare, site, capsys):
     out = capsys.readouterr().out
     assert "javascript" in out and "rendu autorisé   js : 127.0.0.1" in out
     assert "not_allowed" in out
+
+
+# -- constats de la revue de sécurité ---------------------------------------
+
+
+def stored(services, name: str = "js"):
+    return services.engine.store(
+        Release(provider=name, ref="a", name="Film.Test.2026", title="Film Test", type="movie")
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True])
+async def test_links_lost_to_the_renderer_are_neither_kept_nor_blamed(
+    bridge_factory, tmp_path, site, strict
+):
+    entry = js_provider(tmp_path, f"{site}/search", strict=strict)
+    bridge = await bridge_factory([entry], **solver_settings("http://127.0.0.1:1/v1"))
+    services = bridge.services
+    item = stored(services)
+    for _ in range(4):
+        links, settled, signal = await services.resolver._ask(services.registry.get("js"), item)
+        assert (links, settled, signal) == ([], False, None)
+    assert services.resolver._links == {} and services.resolver._failures == {}
+
+
+async def test_human_verification_while_listing_links(bridge_factory, tmp_path, flare, site):
+    bridge = await bridge_factory(
+        [js_provider(tmp_path, f"{site}/captcha")], **solver_settings(flare)
+    )
+    services = bridge.services
+    links, _, signal = await services.resolver._ask(services.registry.get("js"), stored(services))
+    assert links == [] and signal.stage == "links"
+    assert signal.reason == "human_verification"
+
+
+async def test_a_refusal_seen_by_the_provider_is_not_hidden(bridge_factory, tmp_path, site):
+    entry = js_provider(tmp_path, f"{site}/search", fallback=f"{site}/status/401")
+    bridge = await bridge_factory([entry])
+    _, report = await search(bridge.services)
+    assert report.error_kind == "auth"
+    assert bridge.services.engine.breaker.state("js")["state"] == "open"
+
+
+async def test_a_dead_site_is_not_blamed_on_the_renderer(bridge_factory, tmp_path, flare):
+    entry = js_provider(tmp_path, "http://127.0.0.1:1/page", strict=True)
+    bridge = await bridge_factory([entry], **solver_settings(flare))
+    _, report = await search(bridge.services)
+    assert report.error_kind != "renderer"
+    assert bridge.services.engine.breaker.state("js")["consecutive_failures"] == 1
+    assert bridge.services.renderer.status()["circuit"]["consecutive_failures"] == 0
+
+
+async def test_a_frozen_service_opens_its_circuit(bridge_factory, tmp_path, flare, site):
+    Flare.delay = 4.0
+    entry = js_provider(tmp_path, f"{site}/search", timeout_seconds=2.5)
+    bridge = await bridge_factory([entry], **solver_settings(flare, flaresolverr_timeout_ms=20000))
+    for _ in range(3):
+        await search(bridge.services)
+    assert bridge.services.renderer.status()["circuit"]["state"] == "open"
+    started = time.monotonic()
+    await search(bridge.services)
+    assert time.monotonic() - started < 1.0
+    assert bridge.services.engine.breaker.state("js")["state"] == "closed"
+
+
+@pytest.mark.parametrize("mode", ["huge", "error"])
+async def test_one_bad_page_does_not_suspend_rendering(bridge_factory, tmp_path, flare, site, mode):
+    if mode == "huge":
+        Flare.html = "x" * (5 * 1024 * 1024)
+    else:
+        Flare.mode = "error"
+    bridge = await bridge_factory(
+        [js_provider(tmp_path, f"{site}/search")], **solver_settings(flare)
+    )
+    for _ in range(5):
+        await search(bridge.services)
+    assert seen(bridge.services).status is RenderStatus.ERROR
+    assert bridge.services.renderer.status()["circuit"]["state"] == "closed"
+
+
+async def test_a_login_page_from_the_browser_is_not_an_answer(
+    bridge_factory, tmp_path, flare, site
+):
+    Flare.final_url = f"{site}/login"
+    Flare.html = '<form><input type="password" name="p"></form>'
+    bridge = await bridge_factory(
+        [js_provider(tmp_path, f"{site}/search")], **solver_settings(flare)
+    )
+    _, report = await search(bridge.services)
+    assert seen(bridge.services).detail == "session_non_transmise"
+    assert (report.error, report.error_kind) == ("rendu_indisponible", "renderer")
+    assert bridge.services.engine.breaker.state("js")["state"] == "closed"
+
+
+async def test_the_final_address_is_resolved_again(bridge_factory, tmp_path, flare, site):
+    # « localhost » est un domaine autorisé, mais pas une destination privée
+    # déclarée : le navigateur ne doit rien en rapporter.
+    Flare.final_url = site.replace("127.0.0.1", "localhost") + "/interne"
+    entry = js_provider(tmp_path, f"{site}/search", domains=["localhost"])
+    bridge = await bridge_factory([entry], **solver_settings(flare))
+    await search(bridge.services)
+    assert seen(bridge.services).status is RenderStatus.NOT_ALLOWED
+    assert seen(bridge.services).detail == "apres_redirection_adresse_interdite"
+
+
+async def test_a_probe_only_vouches_for_its_own_address(bridge_factory, tmp_path, flare, site):
+    bridge = await bridge_factory(
+        [js_provider(tmp_path, f"{site}/search")], **solver_settings(flare)
+    )
+    instance = bridge.services.registry.get("js")
+    home = await instance.http.get(f"{site}/search")
+    refused = await instance.renderer.render(f"{site}/status/403", probe=home)
+    assert refused.status is RenderStatus.FORBIDDEN
+    assert Flare.requests == []
+
+
+def test_added_parameters_are_not_forwarded():
+    from ddl_bridge.resolve.renderer import _adds_parameters
+
+    assert _adds_parameters("https://a.example/s?q=x", "https://a.example/s?q=x&sid=123")
+    assert not _adds_parameters("https://a.example/s?q=x", "https://a.example/fr/s?q=x")

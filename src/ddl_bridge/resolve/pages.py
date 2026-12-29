@@ -86,6 +86,12 @@ _CHALLENGE_TEXT = re.compile(
 INTERSTITIAL_TEXT = 1500
 
 
+def has_password_field(html: str) -> bool:
+    page = _Page()
+    page.feed(html)
+    return page.password
+
+
 def challenge_page(status: int, headers, html: str) -> bool:
     """La réponse demande-t-elle une vérification humaine ?"""
     if str(headers.get("cf-mitigated", "")).lower() == "challenge":

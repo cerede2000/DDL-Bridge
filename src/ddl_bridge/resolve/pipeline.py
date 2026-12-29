@@ -31,7 +31,7 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
-from ddl_bridge.resolve.renderer import rendering
+from ddl_bridge.resolve.renderer import RenderTrace, rendering
 from ddl_bridge.sdk import (
     Candidate,
     InteractionRequired,
@@ -69,7 +69,12 @@ RENDER_REFUSALS = {
     RenderStatus.RATE_LIMITED: (State.RATE_LIMITED, "limite_de_debit"),
 }
 RENDER_OUTAGES = frozenset(
-    {RenderStatus.UNAVAILABLE, RenderStatus.TIMEOUT, RenderStatus.INVALID_RESPONSE}
+    {
+        RenderStatus.UNAVAILABLE,
+        RenderStatus.TIMEOUT,
+        RenderStatus.INVALID_RESPONSE,
+        RenderStatus.ERROR,  # page non chargée : rien de définitif
+    }
 )
 CANCEL_GRACE = 0.25  # attente maximale d'un appel interrompu qui tarde à rendre la main
 AWAIT_SECONDS = 60.0  # après une demande d'action humaine
@@ -238,6 +243,12 @@ class ReadOnly:
         return 0
 
 
+def _render_fault(renders: RenderTrace) -> bool:
+    """L'appel a échoué à cause du service de rendu, pas de la source."""
+    outages = renders.service_statuses() & RENDER_OUTAGES
+    return bool(outages) or renders.interrupted
+
+
 class Resolver:
     def __init__(
         self,
@@ -395,13 +406,13 @@ class Resolver:
         if not task.cancelled() and (error := task.exception()) is not None:
             log.warning("appel interrompu : %s", type(error).__name__)
 
-    async def _bounded(self, call: Awaitable, timeout: float):
+    async def _bounded(self, call: Awaitable, timeout: float, renders: RenderTrace | None = None):
         """``wait_for`` qui distingue une source lente d'un quota occupé, et
         n'attend pas indéfiniment un appel interrompu qui tarde à rendre la main."""
         clock = queued_time.get() or QueueClock()
         token = queued_time.set(clock)
         try:
-            with rendering(time.monotonic() + timeout):
+            with rendering(time.monotonic() + timeout, renders):
                 task = asyncio.ensure_future(call)
         finally:
             queued_time.reset(token)
@@ -420,13 +431,17 @@ class Resolver:
     async def _ask(
         self, instance: Instance, item: Stored, resume: InteractionResume | None = None
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
+        renders = RenderTrace()
         try:
-            current = await self._bounded(instance.provider.details(item.release), instance.timeout)
+            current = await self._bounded(
+                instance.provider.details(item.release), instance.timeout, renders
+            )
             links = await self._bounded(
                 instance.provider.resume_interaction(item.release, resume)
                 if resume is not None
                 else instance.provider.get_links(item.release),
                 instance.timeout,
+                renders,
             )
         except Crowded:
             log.warning("quota réseau occupé pour %s", instance.id)
@@ -452,17 +467,33 @@ class Resolver:
             return [], False, None
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
-            self._failed(instance.id)
-            return [], False, None
+            if not _render_fault(renders):
+                self._failed(instance.id)
+            return self._unrendered(instance, item, renders)
+        if not links and (renders.statuses() or renders.interrupted):
+            # Un rendu impossible n'est pas « aucun lien » : rien n'est retenu.
+            return self._unrendered(instance, item, renders)
         self._failures.pop(instance.id, None)
         self._awaiting.pop(instance.id, None)
         self._awaiting.pop(item.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
-        if not item.superseded:  # une liste vide aussi remplace l'ancienne
+        partial = renders.statuses() - {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
+        if not item.superseded and not partial:  # une liste vide aussi remplace l'ancienne
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links))
         return links, True, None
+
+    def _unrendered(
+        self, instance: Instance, item: Stored, renders: RenderTrace
+    ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
+        """Pas de liens à cause d'un rendu : ni réponse vide, ni verdict."""
+        if RenderStatus.INTERACTION_REQUIRED not in renders.source_statuses():
+            return [], False, None
+        signal = InteractionSignal(stage="links", reason="human_verification")
+        self._awaiting[item.id] = (time.monotonic() + AWAIT_SECONDS, signal)
+        self.stats.setdefault(instance.id, Counter())[State.INTERACTION_REQUIRED.value] += 1
+        return [], True, signal
 
     def _failed(self, name: str, table: dict[str, tuple[int, float]] | None = None) -> None:
         table = self._failures if table is None else table
@@ -668,9 +699,10 @@ class Resolver:
             return Resolution(state=State.ERROR, detail="source_en_pause")
         if work is not None:
             work.add(key)
+        renders = RenderTrace()
         try:
             result = await self._bounded(
-                self._resolve(instance, item.release, candidate), instance.timeout * 2
+                self._resolve(instance, item.release, candidate), instance.timeout * 2, renders
             )
         except InteractionRequired as exc:
             result = Resolution(
@@ -695,6 +727,12 @@ class Resolver:
         except Exception as exc:
             log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
             result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        if _render_fault(renders) and result.state in (
+            State.ERROR,
+            State.UNAVAILABLE,
+            State.EXTERNAL,
+        ):
+            result = result.model_copy(update={"detail": RENDER_DOWN})  # à revoir sous peu
         if result.state in (State.HOSTER_LINK, State.PLAYABLE_HTTP, State.PLAYABLE_HLS):
             if not result.url or not await self._still_allowed(instance, result):
                 result = Resolution(state=State.ERROR, detail="destination_interdite")
