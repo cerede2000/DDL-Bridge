@@ -67,7 +67,10 @@ docker compose up -d ddl-bridge
 ```
 
 Avec le `compose.yaml` du dépôt : `docker compose -f compose.yaml -f
-compose.profiles.yaml up -d`.
+compose.profiles.yaml up -d`. Un `docker compose up -d` sans les deux `-f`
+retire le dossier dédié : définissez `COMPOSE_FILE` dans `.env` ou reportez ces
+lignes dans votre fichier. Les scripts de `scripts/stack/` reprennent seuls les
+fichiers du conteneur.
 
 - Tant que `/profiles/profiles.yaml` n'existe pas, `/config/profiles.yaml` reste
   en vigueur. Le premier enregistrement crée le fichier dédié, qui devient

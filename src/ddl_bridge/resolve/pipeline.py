@@ -257,7 +257,7 @@ class Resolver:
         cached = self._links.get(item.id)
         if cached and not fresh and cached[0] > time.monotonic():
             return cached[1]
-        failures, resume_at = self._failures.get(instance.id, (0, 0.0))
+        _, resume_at = self._failures.get(instance.id, (0, 0.0))
         if not fresh and resume_at > time.monotonic():
             return []  # source en panne : ne rien dépenser pour elle
         if work is not None:

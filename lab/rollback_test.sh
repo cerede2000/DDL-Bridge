@@ -207,6 +207,6 @@ bash "$repo/scripts/stack/rollback.sh" "$latest" >/dev/null
 wait_healthy
 profiles_env
 cmp profiles/profiles.yaml "$work/profiles.dedies"
-probe nzb "$second" >/dev/null
+probe nzb "$first" >/dev/null  # « second » a disparu avec la base restaurée
 echo "ok   retour vers une version à dossier de profils : fichier restauré au bon endroit"
 echo "essai de retour arrière : OK"
