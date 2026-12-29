@@ -43,6 +43,8 @@ from ddl_bridge.search.health import CircuitBreaker
 from ddl_bridge.search.provider_cache import provider_key
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
 from ddl_bridge.stream.alldebrid import AllDebridClient
+from ddl_bridge.stream.cache import BlockCache
+from ddl_bridge.stream.serve import Meter
 from ddl_bridge.stream.unlock import StreamUnlocker
 
 log = logging.getLogger("ddl_bridge")
@@ -202,6 +204,22 @@ class Services:
                 private_hosts=frozenset({host}) if replaced else frozenset(),
                 on_change=self._update_hosters,
             )
+        self.cache = None
+        self.player = Meter()
+        if settings.stream_cache_enabled:
+            gib = 1024**3
+            self.cache = BlockCache(
+                settings.stream_cache_dir,
+                max_bytes=int(settings.stream_cache_max_gib * gib),
+                session_bytes=int(settings.stream_cache_session_max_gib * gib),
+                block=settings.stream_cache_block_mib * 1024**2,
+                readahead_seconds=settings.stream_cache_readahead_seconds,
+                min_free=int(settings.stream_cache_min_free_gib * gib),
+                idle_ttl=settings.stream_cache_idle_ttl_seconds,
+            )
+            self.cache.start()
+            if self.cache.disabled:
+                self.cache = None
         self._webhook = None
         if settings.notify_webhook_url:
             host = urlsplit(settings.notify_webhook_url).hostname or ""
@@ -618,6 +636,8 @@ class Services:
             self._tasks.append(asyncio.create_task(self.capabilities.run_forever(self._stop)))
         if self.stream is not None:
             self._tasks.append(asyncio.create_task(self.stream.run_forever(self._stop)))
+        if self.cache is not None:
+            self._tasks.append(asyncio.create_task(self._sweep_cache()))
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
@@ -798,6 +818,17 @@ class Services:
             finally:
                 await staged.close()
 
+    async def _sweep_cache(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.cache.sweep()  # type: ignore[union-attr]
+            except Exception as exc:  # la boucle ne doit pas mourir
+                log.error("nettoyage du cache : %s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self._stop.wait(), 60)
+            except TimeoutError:
+                pass
+
     async def _housekeeping(self) -> None:
         while not self._stop.is_set():
             self.db.purge_expired()
@@ -818,6 +849,8 @@ class Services:
             await self.capabilities.close()
         if self.stream is not None:
             await self.stream.close()
+        if self.cache is not None:
+            await self.cache.close()
         for client in (self.renderer, self.mediaflow, self.rdt, self._webhook):
             if client is not None:
                 await client.close()

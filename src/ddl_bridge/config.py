@@ -128,6 +128,15 @@ class Settings(BaseModel):
     # au bridge. Jamais celle de RDT Client, et rien n'est envoyé à RDT.
     stream_alldebrid_enabled: bool = False
     stream_alldebrid_api_key: str = ""
+    # Cache disque des lectures progressives : sur un volume à part.
+    stream_cache_enabled: bool = False
+    stream_cache_dir: Path = Path("/stream-cache")
+    stream_cache_max_gib: float = Field(40, gt=0, le=100_000)
+    stream_cache_session_max_gib: float = Field(20, gt=0, le=100_000)
+    stream_cache_block_mib: int = Field(8, ge=1, le=64)
+    stream_cache_readahead_seconds: int = Field(90, ge=0, le=3600)
+    stream_cache_min_free_gib: float = Field(10, ge=0, le=100_000)
+    stream_cache_idle_ttl_seconds: int = Field(1800, ge=60, le=30 * 86400)
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""

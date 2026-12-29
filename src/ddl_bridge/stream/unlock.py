@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.integrations.debrid_hosts import DiscoveryError, HosterList, PublicHosterLists
-from ddl_bridge.net.http import DomainLimiter, Fetched, FetchError, RateLimited, SafeHttp
+from ddl_bridge.net.http import DomainLimiter, FetchError, RateLimited, SafeHttp
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.hosts import hostname
 from ddl_bridge.stream.alldebrid import ACCOUNT_ERRORS, AllDebridClient, AllDebridError
@@ -51,6 +51,7 @@ class Unlocked:
     content_type: str
     ranges: bool  # vérifié par une lecture partielle, pas sur l'en-tête annoncé
     expires_at: float  # fin de réutilisation (horloge monotone)
+    validator: str = ""
 
 
 @dataclass
@@ -59,6 +60,41 @@ class _Pending:
     filename: str
     size: int | None
     created: float
+
+
+@dataclass(frozen=True)
+class Probe:
+    status: int
+    content_type: str
+    ranges: bool
+    size: int | None
+    validator: str  # ETag fort, sinon Last-Modified
+
+
+async def probe_source(http: SafeHttp, url: str) -> Probe:
+    """Un seul octet demandé ; la réponse dit si la plage est honorée."""
+    try:
+        response = await http.get(
+            url, headers={"Range": "bytes=0-0"}, max_bytes=1024, truncate=True
+        )
+    except RateLimited as exc:
+        raise StreamError("limite_hebergeur", exc.retry_after) from None
+    except FetchError:
+        raise StreamError("erreur_reseau") from None
+    except BlockedDestination:
+        raise StreamError("destination_refusee") from None
+    ranges, size = False, None
+    if response.status == 206:
+        match = _CONTENT_RANGE.fullmatch(response.headers.get("content-range", "").strip())
+        if match and (match[1], match[2]) == ("0", "0"):
+            ranges, size = True, int(match[3])
+    else:
+        length = response.headers.get("content-length", "")
+        size = int(length) if length.isdigit() else None
+    etag = response.headers.get("etag", "")
+    validator = etag if etag.startswith('"') else response.headers.get("last-modified", "")
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    return Probe(response.status, content_type, ranges, size, validator[:200])
 
 
 def _link_key(link: str) -> str:
@@ -287,49 +323,33 @@ class StreamUnlocker:
                 raise StreamError("preparation_en_cours", float(max(left or 0, DELAY_POLL)))
             await self.sleep(DELAY_POLL)
 
-    async def probe(self, url: str) -> Fetched:
-        """Un seul octet demandé ; la réponse dit si la plage est honorée."""
-        try:
-            return await self.http.get(
-                url, headers={"Range": "bytes=0-0"}, max_bytes=1024, truncate=True
-            )
-        except RateLimited as exc:
-            raise StreamError("limite_hebergeur", exc.retry_after) from None
-        except FetchError:
-            raise StreamError("erreur_reseau") from None
-        except BlockedDestination:
-            raise StreamError("destination_refusee") from None
-
     async def _verify(self, url: str, name: str, announced: int | None) -> Unlocked:
         if not name:
             name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
         if ARCHIVE_NAME.search(name):
             raise StreamError("format_illisible")
-        response = await self.probe(url)
-        content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-        if response.status in (404, 410):
+        found = await probe_source(self.http, url)
+        if found.status in (404, 410):
             raise StreamError("fichier_introuvable")
-        if response.status == 429:
+        if found.status == 429:
             raise StreamError("limite_hebergeur")
-        if response.status not in (200, 206):
+        if found.status not in (200, 206):
             raise StreamError("lien_refuse")
-        if content_type == "text/html":
+        if found.content_type == "text/html":
             raise StreamError("reponse_html")
-        video = content_type.startswith("video/") or "mpegurl" in content_type
+        video = found.content_type.startswith("video/") or "mpegurl" in found.content_type
         if not MEDIA_NAME.search(name) and not video:
             raise StreamError("format_illisible")
-        ranges, size = False, None
-        if response.status == 206:
-            match = _CONTENT_RANGE.fullmatch(response.headers.get("content-range", "").strip())
-            if match and (match[1], match[2]) == ("0", "0"):
-                ranges, size = True, int(match[3])
-        else:
-            length = response.headers.get("content-length", "")
-            size = int(length) if length.isdigit() else None
-        if size is not None and announced is not None and size != announced:
+        if found.size is not None and announced is not None and found.size != announced:
             raise StreamError("taille_incoherente")
         return Unlocked(
-            url, name, size or announced, content_type, ranges, self.clock() + self.reuse_seconds
+            url,
+            name,
+            found.size or announced,
+            found.content_type,
+            found.ranges,
+            self.clock() + self.reuse_seconds,
+            found.validator,
         )
 
     def status(self) -> dict:

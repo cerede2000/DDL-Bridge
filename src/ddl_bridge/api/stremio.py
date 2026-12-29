@@ -10,6 +10,7 @@ import re
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import Counter
+from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
@@ -19,13 +20,22 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from ddl_bridge import __version__
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
+from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
 from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, part_number
 from ddl_bridge.sdk import Candidate, MediaType, Release, Resolution, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.services import Services
-from ddl_bridge.stream.unlock import ARCHIVE_NAME, MEDIA_NAME, StreamError
+from ddl_bridge.stream.cache import Renew, Source
+from ddl_bridge.stream.serve import serve as serve_cached
+from ddl_bridge.stream.unlock import (
+    ARCHIVE_NAME,
+    MEDIA_NAME,
+    StreamError,
+    Unlocked,
+    probe_source,
+)
 
 log = logging.getLogger("ddl_bridge.stremio")
 router = APIRouter()
@@ -117,6 +127,16 @@ def _play_url(
     return f"{services.settings.public_url}/play/{opaque}.{signature}/{quote(filename, safe='')}"
 
 
+def _through_cache(services: Services, resolution: Resolution) -> bool:
+    """Lecture servie par le bridge : un fichier progressif, sans en-têtes. HLS
+    garde son parcours, et MediaFlow n'est pas doublé d'un second cache."""
+    return (
+        services.cache is not None
+        and resolution.state == ResolutionState.PLAYABLE_HTTP
+        and not resolution.needs_headers
+    )
+
+
 def _reachable_by_player(services: Services, url: str) -> bool:
     """Un nom de service Docker n'est pas lisible depuis un téléviseur."""
     host = (urlsplit(url).hostname or "").lower()
@@ -166,7 +186,8 @@ async def _stream(
     else:
         filename = _label(candidate, resolution, release.name)
     url: str | None
-    if on_demand:  # rien n'est débloqué avant que le lecteur ouvre ce fichier
+    # Rien n'est débloqué avant que le lecteur ouvre ce fichier.
+    if on_demand or _through_cache(services, resolution):
         url = _play_url(services, item, candidate, filename, access, episode)
     elif resolution.needs_headers:
         if services.mediaflow is None:
@@ -258,7 +279,9 @@ def _playable(
         elif resolution.needs_headers:
             if services.mediaflow is None:
                 continue
-        elif not _reachable_by_player(services, resolution.url or ""):
+        elif not _through_cache(services, resolution) and not _reachable_by_player(
+            services, resolution.url or ""
+        ):
             continue
         found.append((package, candidate, resolution))
     # Ce qui se lit déjà passe devant ce qu'il faudra débloquer.
@@ -456,22 +479,60 @@ def _refused(code: str, retry_after: float | None = None) -> Response:
     return Response(status_code=_STREAM_STATUS.get(code, 503), headers=headers)
 
 
-async def _on_demand(
-    services: Services,
-    item: Stored,
-    link: str,
-    filename: str,
-    episode: tuple[int, int] | None,
-    head: bool,
-) -> Response:
+@dataclass
+class _Play:
+    """La demande de lecture, une fois l'accès vérifié."""
+
+    services: Services
+    request: Request
+    item: Stored
+    profile: Profile
+    token_ref: str
+    identity: str  # fichier choisi, pour le cache
+    episode: tuple[int, int] | None
+
+    @property
+    def head(self) -> bool:
+        return self.request.method == "HEAD"
+
+    def alive(self) -> bool:
+        return self.services.tokens.active(
+            self.token_ref, self.profile.id
+        ) and self.services.engine.admits(self.profile, self.item, output="stream")
+
+    async def serve(self, source: Source, renew: Renew, content_type: str) -> Response:
+        assert self.services.cache is not None
+        found = await self.services.cache.open(self.identity, source, renew)
+        return await serve_cached(
+            self.services.cache,
+            found,
+            self.services.player,
+            head=self.head,
+            range_header=self.request.headers.get("range"),
+            if_range=self.request.headers.get("if-range"),
+            content_type=content_type or "video/x-matroska",
+            alive=self.alive,
+        )
+
+
+def _bypass(url: str) -> Response:
+    """La source n'honore pas les plages : la lire à travers le cache obligerait
+    à tout télécharger. Le lecteur y va directement."""
+    return RedirectResponse(url, status_code=302, headers={"X-DDL-Stream-Cache": "bypass"})
+
+
+async def _on_demand(play: _Play, link: str, filename: str) -> Response:
     """Débloque le seul fichier demandé. Un HEAD ne débloque rien : le lecteur
     sonde souvent avant d'ouvrir, et chaque déblocage compte dans les quotas."""
+    services = play.services
     stream = services.stream
     assert stream is not None
     found = stream.known(link)
-    if found is None and head:
+    if found is None and play.head:
         media = "video/mp4" if _WEB_READY.search(filename) else "video/x-matroska"
-        return Response(media_type=media, headers={"Accept-Ranges": "bytes"})
+        answer = Response(media_type=media, headers={"Accept-Ranges": "bytes"})
+        del answer.headers["content-length"]  # taille inconnue, et non nulle
+        return answer
     if found is None:
         try:
             found = await stream.unlock(link)
@@ -479,18 +540,69 @@ async def _on_demand(
             return _refused(exc.code, exc.retry_after)
     # Jamais un autre fichier à la place de celui qui a été choisi.
     if (
-        await services.resolver.other_edition(item, found.filename)
-        or _names_another_episode(found.url, episode)
-        or _names_another_episode(found.filename, episode)
+        await services.resolver.other_edition(play.item, found.filename)
+        or _names_another_episode(found.url, play.episode)
+        or _names_another_episode(found.filename, play.episode)
     ):
         stream.invalidate(link)
         return _refused("fichier_different")
-    return RedirectResponse(found.url, status_code=302)
+    if services.cache is None or "mpegurl" in found.content_type:
+        return RedirectResponse(found.url, status_code=302)
+    if not found.ranges or not found.size:
+        return _bypass(found.url)
+
+    def source(unlocked: Unlocked) -> Source:
+        return Source(
+            unlocked.url,
+            unlocked.size or 0,
+            stream.http,
+            unlocked.validator,
+            unlocked.content_type,
+        )
+
+    async def renew() -> Source:
+        stream.invalidate(link)
+        return source(await stream.unlock(link))
+
+    return await play.serve(source(found), renew, found.content_type)
+
+
+async def _direct(play: _Play, candidate: Candidate, url: str) -> Response:
+    """Source HTTP progressive lue à travers le cache."""
+    services = play.services
+    instance = services.registry.get(play.item.release.provider)
+    assert instance is not None
+    http = services.resolver._probe_client(instance)
+
+    async def source(address: str) -> Source | None:
+        found = await probe_source(http, address)
+        if found.status != 206 or not found.ranges or not found.size:
+            return None
+        return Source(address, found.size, http, found.validator, found.content_type)
+
+    async def renew() -> Source:
+        for other in await services.resolver.candidates(play.item, fresh=True):
+            if _identity_name(other) != _identity_name(candidate):
+                continue
+            resolution = await services.resolver.resolve(play.item, other, fresh=True)
+            if resolution.url and resolution.state == ResolutionState.PLAYABLE_HTTP:
+                if found := await source(resolution.url):
+                    return found
+        raise StreamError("lien_expire")
+
+    try:
+        first = await source(url)
+    except StreamError as exc:
+        return _refused(exc.code, exc.retry_after)
+    if first is None:
+        return _bypass(url)
+    return await play.serve(first, renew, first.content_type)
 
 
 @router.api_route("/play/{opaque}/{filename}", methods=["GET", "HEAD"])
 async def play(opaque: str, filename: str, request: Request) -> Response:
-    """Vérifie l'accès puis redirige. Aucun octet de média ne transite ici."""
+    """Vérifie l'accès puis redirige, ou sert le fichier depuis le cache s'il est
+    activé."""
     services: Services = request.app.state.services
     try:
         encoded, signature = opaque.rsplit(".", 1)
@@ -517,6 +629,14 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
         return Response(status_code=404)
     release = item.release
     is_pack = release.type == MediaType.SERIES and not release.episodes
+
+    def play_request(candidate: Candidate, identity: str, link_key: str) -> _Play:
+        # Un fichier sans nom ne se distingue que par son adresse d'origine.
+        cached_as = f"{item.id}:{identity}"
+        if not _identity_name(candidate):
+            cached_as += f":{link_key}"
+        return _Play(services, request, item, profile, token_ref, cached_as, episode)
+
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):
             # Même adresse d'abord ; renouvelée, le fichier signé doit s'y retrouver.
@@ -537,12 +657,9 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
             ):
                 await services.stream.ensure()
                 return await _on_demand(
-                    services,
-                    item,
+                    play_request(candidate, identity, link_key),
                     resolution.url,
                     _hoster_name(candidate, resolution.url, release.name),
-                    episode,
-                    request.method == "HEAD",
                 )
             if (
                 resolution.url
@@ -550,5 +667,8 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
                 and not resolution.needs_headers
                 and not _names_another_episode(resolution.url, episode)
             ):
+                if _through_cache(services, resolution):
+                    current = play_request(candidate, identity, link_key)
+                    return await _direct(current, candidate, resolution.url)
                 return RedirectResponse(resolution.url, status_code=302)
     return Response(status_code=404)
