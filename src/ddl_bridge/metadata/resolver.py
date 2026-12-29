@@ -15,7 +15,6 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy
 from ddl_bridge.sdk.contracts import Media, MediaType
 
 log = logging.getLogger("ddl_bridge.metadata")
-_TTL = 7 * 86400
 
 
 def normalize_imdb(value: str | None) -> str | None:
@@ -34,8 +33,10 @@ class MetadataResolver:
         tmdb_url: str = "",
         tmdb_api_key: str = "",
         cinemeta_url: str = "",
+        ttl: int = 7 * 86400,
     ) -> None:
         self.db = db
+        self.ttl = ttl
         self.tmdb_url = tmdb_url.rstrip("/")
         self.tmdb_api_key = tmdb_api_key
         self.cinemeta_url = cinemeta_url.rstrip("/")
@@ -69,7 +70,7 @@ class MetadataResolver:
             return media
         self.db.execute(
             "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
-            (key, found.model_dump_json(), time.time() + _TTL),
+            (key, found.model_dump_json(), time.time() + self.ttl),
         )
         return found
 

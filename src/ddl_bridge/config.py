@@ -57,6 +57,13 @@ class Settings(BaseModel):
     cache_ttl_positive: int = 900
     cache_ttl_negative: int = 120
     cache_ttl_partial: int = 60
+    cache_ttl_error: int | None = None  # erreur temporaire ; vide : cache_ttl_partial
+    cache_ttl_resolution: int = 900  # verdict sur un lien
+    cache_ttl_metadata: int = 7 * 86400
+    cache_max_entries: int = Field(5000, ge=10, le=200_000)
+    circuit_failure_threshold: int = Field(2, ge=1, le=100)
+    circuit_cooldown_seconds: float = Field(300.0, ge=0, le=86400)  # 0 : désactivé
+    circuit_max_cooldown_seconds: float = Field(3600.0, ge=0, le=86400)
     rss_refresh_seconds: int = 900
     config_reload_seconds: float = Field(2.0, ge=0.1, le=60)
     nzb_link_ttl_seconds: int = 14 * 86400

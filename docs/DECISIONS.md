@@ -21,3 +21,8 @@
 | D17 | 2026-12-28 | Un lien `/play` porte la référence de son jeton et cesse avec lui. | Une révocation doit fermer les accès déjà émis par le bridge. |
 | D18 | 2026-12-28 | Après un envoi sans réponse, la tâche est seulement relue pendant au moins 30 s. | Un renvoi immédiat pouvait doubler les liens. |
 | D19 | 2026-12-29 | HTTP/2 strictement en opt-in par instance du SDK ; sondes et services annexes inchangés. | ALPN, garde réseau et limite par domaine conservés ; aucun repli sur refus HTTP. |
+| D20 | 2026-12-29 | Le cache de recherche est tenu par fournisseur et contient les releases conformes à la question, avant tout profil. | Une question, un appel ; une source en échec est seule rappelée ; changer un profil n'invalide rien. |
+| D21 | 2026-12-29 | La table `search_cache` est conservée ; `provider_cache` s'ajoute (migration 0006). | Retour arrière vers l'image précédente sans restaurer la base. |
+| D22 | 2026-12-29 | Coupe-circuit en mémoire, trois états. Refus d'accès : suspension au premier constat ; vide : jamais un échec. | Ne pas marteler une source ni faire bloquer un compte. |
+| D23 | 2026-12-29 | Une liste vide alors qu'aucun échange HTTP n'a abouti est une erreur, pas un résultat vide. | Un plugin peut avaler une erreur. |
+| D24 | 2026-12-29 | Les réglages du coupe-circuit sont globaux (environnement), pas par instance. | Un champ d'instance changerait l'empreinte et retirerait toutes les références à la mise à jour. |

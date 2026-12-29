@@ -10,7 +10,9 @@ import logging
 import random
 import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
@@ -75,6 +77,31 @@ class Fetched:
 
     def json(self) -> Any:
         return json.loads(self.body)
+
+
+@dataclass(frozen=True)
+class Exchange:
+    """Ce qu'un appel a obtenu, sans URL ni contenu."""
+
+    status: int
+    retry_after: float | None = None
+
+
+_observed: ContextVar[list[Exchange] | None] = ContextVar("ddl_http_exchanges", default=None)
+MAX_OBSERVED = 32
+
+
+@contextmanager
+def observe() -> Iterator[list[Exchange]]:
+    """Relève les statuts reçus pendant un appel à une source, pour distinguer
+    une panne d'une réponse vide. Propre à la tâche asyncio en cours.
+    """
+    seen: list[Exchange] = []
+    token = _observed.set(seen)
+    try:
+        yield seen
+    finally:
+        _observed.reset(token)
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -247,6 +274,9 @@ class SafeHttp:
         )
         started = time.monotonic()
         response = await self._client.send(request, stream=True)
+        if (seen := _observed.get()) is not None and len(seen) < MAX_OBSERVED:
+            retry_after = parse_retry_after(response.headers.get("retry-after"))
+            seen.append(Exchange(response.status_code, retry_after))
         try:
             body, truncated = bytearray(), False
             if method != "HEAD":

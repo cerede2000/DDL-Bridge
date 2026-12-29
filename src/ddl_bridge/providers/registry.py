@@ -59,6 +59,7 @@ class Instance:
     timeout: float
     allow_render: bool = False
     fingerprint: str = ""  # configuration et version, pour le cache de recherche
+    code_digest: str = ""  # code d'un plugin externe, pour le seul cache
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
@@ -92,6 +93,14 @@ def _forget_module(prefix: str) -> None:
     for name in list(sys.modules):
         if name == prefix or name.startswith(prefix + "."):
             sys.modules.pop(name, None)
+
+
+def _code_digest(directory: Path) -> str:
+    """Un plugin corrigé ne doit pas resservir ses anciens résultats en cache."""
+    digest = hashlib.sha256()
+    for path in sorted(directory.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
 
 
 def _secrets_digest(conf: InstanceConfig) -> str:
@@ -221,6 +230,7 @@ class ProviderRegistry:
             timeout,
             conf.allow_render,
             fingerprint,
+            code_digest="" if conf.type in BUILTIN_TYPES else _code_digest(directory),
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
         )
 

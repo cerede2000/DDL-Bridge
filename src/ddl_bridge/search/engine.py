@@ -9,18 +9,22 @@ import logging
 import time
 import weakref
 from collections import Counter
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field, fields
 
 from ddl_bridge.db.database import Database
+from ddl_bridge.net.http import observe
 from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.sdk import Release, SearchOutcome, SearchQuery, release_identity, substituted
+from ddl_bridge.search.health import CircuitBreaker, classify, failed_only
 from ddl_bridge.search.matching import reject_reason
+from ddl_bridge.search.metrics import Metrics
+from ddl_bridge.search.provider_cache import CACHE_FORMAT, ProviderCache, provider_key
 
 log = logging.getLogger("ddl_bridge.search")
-CACHE_FORMAT = 5  # à incrémenter quand l'identité ou le filtrage changent
 
 
 @dataclass
@@ -62,6 +66,8 @@ class ProviderReport:
     error: str = ""
     rejected: dict[str, int] = field(default_factory=dict)
     cached: bool = False
+    error_kind: str = ""  # timeout, network, server, auth, forbidden, rate_limited…
+    retry_after: float | None = None
 
     @property
     def status(self) -> str:
@@ -70,6 +76,7 @@ class ProviderReport:
                 "delai_depasse": "timeout",
                 "resultat_partiel": "partial",
                 "verification_required": "verification_required",
+                "circuit_ouvert": "circuit_open",
             }.get(self.error, "error")
         if not self.found:
             return "empty"
@@ -77,6 +84,18 @@ class ProviderReport:
 
     def public(self) -> dict:
         return {**asdict(self), "status": self.status}
+
+
+_REPORT_FIELDS = frozenset(f.name for f in fields(ProviderReport))
+
+
+@dataclass
+class ProviderResult:
+    """Réponse d'une source à une question, avant tout filtre de profil."""
+
+    items: list[Stored]
+    report: ProviderReport
+    key: str = ""
 
 
 @dataclass
@@ -169,7 +188,9 @@ def supersede(db: Database, release_id: str) -> None:
     """
     db.execute("UPDATE releases SET superseded = 1 WHERE id = ?", (release_id,))
     db.execute("DELETE FROM observed WHERE release_id = ?", (release_id,))
-    db.execute("DELETE FROM search_cache WHERE release_ids LIKE ?", (f'%"{release_id}"%',))
+    pattern = f'%"{release_id}"%'
+    db.execute("DELETE FROM search_cache WHERE release_ids LIKE ?", (pattern,))
+    db.execute("DELETE FROM provider_cache WHERE release_ids LIKE ?", (pattern,))
     log.warning("release %s : fichier substitué par la source", release_id[:8])
 
 
@@ -195,7 +216,11 @@ class SearchEngine:
         ttl_positive: int = 900,
         ttl_negative: int = 120,
         ttl_partial: int = 60,
+        ttl_error: int | None = None,
         rss_refresh: int = 900,
+        max_entries: int = 5000,
+        breaker: CircuitBreaker | None = None,
+        metrics: Metrics | None = None,
     ) -> None:
         self.db = db
         self.registry = registry
@@ -203,7 +228,11 @@ class SearchEngine:
         self.ttl_positive = ttl_positive
         self.ttl_negative = ttl_negative
         self.ttl_partial = ttl_partial
+        self.ttl_error = ttl_partial if ttl_error is None else ttl_error
         self.rss_refresh = rss_refresh
+        self.cache = ProviderCache(db, max_entries)
+        self.breaker = breaker or CircuitBreaker()
+        self.metrics = metrics or Metrics()
         self.last_reports: dict[str, ProviderReport] = {}
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
@@ -296,70 +325,162 @@ class SearchEngine:
 
     # -- interrogation ---------------------------------------------------
 
-    async def _ask(self, instance: Instance, call) -> tuple[list[Release], ProviderReport]:
+    async def _ask(
+        self, instance: Instance, call: Callable[[Instance], Awaitable]
+    ) -> tuple[list[Release], ProviderReport]:
+        """Un appel à la source, borné, et son bilan. Le coupe-circuit apprend
+        le résultat ; il doit avoir été consulté par l'appelant.
+        """
         started = time.monotonic()
         report = ProviderReport(instance.id, ok=True)
         releases: list[Release] = []
+        failure: BaseException | None = None
+        judged = False
         try:
-            raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
-            if isinstance(raw, SearchOutcome):
-                if raw.status == "verification_required":
-                    report.ok, report.error = False, "verification_required"
-                    raw = []
-                else:
-                    if raw.status == "partial":
-                        report.ok, report.error = False, "resultat_partiel"
-                    raw = raw.releases
-            releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
-            report.found = len(releases)
-            releases, ambiguous, duplicates = without_ambiguity(releases)
-            if duplicates:
-                report.rejected["doublon_exact"] = duplicates
-            if ambiguous:
-                report.rejected["ambigu"] = ambiguous
-                log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
-        except TimeoutError:
-            report.ok, report.error = False, "delai_depasse"
-        except Exception as exc:
-            report.ok, report.error = False, type(exc).__name__
-            log.warning("fournisseur %s : %s", instance.id, type(exc).__name__)
-        report.duration_ms = int((time.monotonic() - started) * 1000)
-        if report.error == "delai_depasse":
-            log.warning(
-                "fournisseur %s : délai de recherche dépassé (%dms)",
-                instance.id,
-                report.duration_ms,
-            )
+            with observe() as exchanges:
+                try:
+                    raw = await asyncio.wait_for(call(instance), min(instance.timeout, self.budget))
+                    if isinstance(raw, SearchOutcome):
+                        if raw.status == "verification_required":
+                            report.ok, report.error = False, "verification_required"
+                            report.error_kind = "verification_required"
+                            raw = []
+                        else:
+                            if raw.status == "partial":
+                                report.ok, report.error = False, "resultat_partiel"
+                                report.error_kind = "partial"
+                            raw = raw.releases
+                    releases = [r.model_copy(update={"provider": instance.id}) for r in raw]
+                    report.found = len(releases)
+                    releases, ambiguous, duplicates = without_ambiguity(releases)
+                    if duplicates:
+                        report.rejected["doublon_exact"] = duplicates
+                    if ambiguous:
+                        report.rejected["ambigu"] = ambiguous
+                        log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
+                except TimeoutError as exc:
+                    failure = exc
+                    report.ok, report.error = False, "delai_depasse"
+                except Exception as exc:
+                    failure = exc
+                    report.ok, report.error = False, type(exc).__name__
+                    log.warning("fournisseur %s : %s", instance.id, type(exc).__name__)
+            report.duration_ms = int((time.monotonic() - started) * 1000)
+            if failure is not None:
+                report.error_kind, report.retry_after = classify(failure, exchanges)
+            elif report.ok and not releases and (kind := failed_only(exchanges)):
+                # La source a rendu une liste vide sans qu'aucun échange aboutisse.
+                report.ok, report.error, report.error_kind = False, "reponse_en_erreur", kind
+                report.retry_after = exchanges[-1].retry_after
+            if report.error == "delai_depasse":
+                log.warning(
+                    "fournisseur %s : délai de recherche dépassé (%dms)",
+                    instance.id,
+                    report.duration_ms,
+                )
+            self._judge(instance.id, report, bool(releases))
+            judged = True
+        finally:
+            if not judged:  # requête abandonnée : aucun verdict sur la source
+                self.breaker.release(instance.id)
         return releases, report
 
-    def _cache_get(
-        self, profile: str, key: str
-    ) -> tuple[list[Stored], list[ProviderReport]] | None:
-        row = self.db.fetchone(
-            "SELECT release_ids, reports FROM search_cache "
-            "WHERE profile = ? AND key = ? AND expires_at > ?",
-            (profile, key, time.time()),
-        )
-        if not row:
-            return None
-        items = [self.load(i) for i in json.loads(row["release_ids"])]
-        reports = [replace(ProviderReport(**r), cached=True) for r in json.loads(row["reports"])]
-        return [item for item in items if item is not None], reports
+    def _judge(self, provider: str, report: ProviderReport, answered: bool) -> None:
+        kind = report.error_kind
+        if report.ok:
+            outcome = "ok" if report.found else "empty"
+            self.breaker.success(provider)
+        elif kind == "partial" and answered:
+            outcome = "partial"
+            self.breaker.success(provider)
+        else:
+            outcome = kind or "provider"
+            self.breaker.failure(provider, outcome, report.retry_after)
+        self.metrics.provider(provider).call(report.duration_ms, outcome, report.error)
 
-    def _cache_put(
-        self, profile: str, key: str, ids: list[str], ttl: int, reports: list[ProviderReport]
-    ) -> None:
-        self.db.execute(
-            "INSERT OR REPLACE INTO search_cache (profile, key, release_ids, expires_at, reports) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                profile,
-                key,
-                json.dumps(ids),
-                time.time() + ttl,
-                json.dumps([asdict(report) for report in reports]),
-            ),
-        )
+    async def provider_results(
+        self, instance: Instance, query: SearchQuery, *, refresh: bool = False
+    ) -> ProviderResult:
+        """Les releases de cette source conformes à la question, depuis son
+        cache ou par un appel. Une même question posée plusieurs fois en même
+        temps ne donne qu'un appel.
+        """
+        key = provider_key(instance, query)
+        lock = self._locks.get(key)
+        if lock is None:
+            self._locks[key] = lock = asyncio.Lock()
+        metrics = self.metrics.provider(instance.id)
+        async with lock:
+            if not refresh and (cached := self.cache.get(key)) is not None:
+                ids, saved = cached
+                metrics.cache_hits += 1
+                report = ProviderReport(**{k: v for k, v in saved.items() if k in _REPORT_FIELDS})
+                report.cached = True
+                items = [item for item in map(self.load, ids) if item is not None]
+                return ProviderResult(items, report, key)
+            metrics.cache_misses += 1
+            if not self.breaker.acquire(instance.id):
+                metrics.skipped_circuit_open += 1
+                circuit = self.breaker.state(instance.id)
+                report = ProviderReport(
+                    instance.id,
+                    ok=False,
+                    error="circuit_ouvert",
+                    error_kind=circuit["last_failure_kind"],
+                    retry_after=circuit["retry_in_seconds"],
+                )
+                return ProviderResult([], report, key)
+            releases, report = await self._ask(instance, lambda i: i.provider.search(query))
+            items = self._index(releases, query, report)
+            ids = list(dict.fromkeys(item.id for item in items))
+            state, ttl = self._lifetime(report, bool(ids))
+            self.cache.put(key, instance.id, query, state, ids, asdict(report), ttl)
+            return ProviderResult(items, report, key)
+
+    def _index(
+        self, releases: list[Release], query: SearchQuery, report: ProviderReport
+    ) -> list[Stored]:
+        """Enregistre les releases qui répondent à la question, quel que soit
+        le profil qui l'a posée.
+        """
+        canonical = query.media.title if query.media else None
+        rejected: Counter[str] = Counter(report.rejected)
+        items: list[Stored] = []
+        for release in releases:
+            if reason := reject_reason(release, query):
+                rejected[reason] += 1
+                continue
+            # La requête par identifiant confirme l'œuvre.
+            if query.media and query.media.imdb_id and not release.imdb_id:
+                release = release.model_copy(update={"imdb_id": query.media.imdb_id})
+            items.append(self.store(release, canonical))
+        report.rejected = dict(rejected)
+        return items
+
+    def _lifetime(self, report: ProviderReport, found: bool) -> tuple[str, int]:
+        """(état en cache, durée). Un échec n'est jamais gardé comme un vide."""
+        if report.ok:
+            return ("positive", self.ttl_positive) if found else ("empty", self.ttl_negative)
+        if report.error == "resultat_partiel":
+            return "partial", self.ttl_partial
+        return "error", self.ttl_error
+
+    def apply_profile(self, profile: Profile, result: ProviderResult) -> list[Stored]:
+        """Filtres du profil sur les résultats bruts ; complète le bilan."""
+        report = result.report
+        rejected: Counter[str] = Counter(report.rejected)
+        kept: list[Stored] = []
+        for item in result.items:
+            if item.superseded:
+                rejected["substitue"] += 1
+            elif reason := profile.reject_reason(item.release):
+                rejected[f"profil_{reason}"] += 1
+            else:
+                kept.append(item)
+        report.rejected, report.kept = dict(rejected), len(kept)
+        self.metrics.provider(report.provider).results(report.found, report.kept, report.rejected)
+        self.last_reports[report.provider] = report
+        return kept
 
     def admits(self, profile: Profile, item: Stored) -> bool:
         """Release toujours valable, au regard du profil et de ses fournisseurs."""
@@ -376,56 +497,25 @@ class SearchEngine:
         raw = json.dumps([CACHE_FORMAT, profile.model_dump(mode="json"), sources])
         return hashlib.sha256(raw.encode()).hexdigest()
 
-    async def search(self, profile: Profile, query: SearchQuery) -> SearchResult:
-        raw = self.fingerprint(profile) + query.model_dump_json()
-        key = hashlib.sha256(raw.encode()).hexdigest()
-        lock_key = f"{profile.id}:{key}"
-        lock = self._locks.get(lock_key)
-        if lock is None:
-            self._locks[lock_key] = lock = asyncio.Lock()
-        async with lock:
-            cached = self._cache_get(profile.id, key)
-            if cached is not None:
-                items, cached_reports = cached
-                for report in cached_reports:
-                    self.last_reports[report.provider] = report
-                return SearchResult(
-                    self._finalize([i for i in items if self.admits(profile, i)]),
-                    cached_reports,
-                    cached=True,
-                    partial=any(not r.ok for r in cached_reports),
-                )
-            instances = self.registry.enabled(profile.providers)
-            results = await asyncio.gather(
-                *(self._ask(i, lambda inst: inst.provider.search(query)) for i in instances)
-            )
-            kept: list[Stored] = []
-            reports = []
-            canonical = query.media.title if query.media else None
-            for releases, report in results:
-                rejected: Counter[str] = Counter()
-                for release in releases:
-                    reason = reject_reason(release, query)
-                    if reason is None:
-                        if profile_reason := profile.reject_reason(release):
-                            reason = f"profil_{profile_reason}"
-                    if reason:
-                        rejected[reason] += 1
-                        continue
-                    # La requête par identifiant confirme l'œuvre.
-                    if query.media and query.media.imdb_id and not release.imdb_id:
-                        release = release.model_copy(update={"imdb_id": query.media.imdb_id})
-                    kept.append(self.store(release, canonical))
-                    report.kept += 1
-                report.rejected.update(rejected)
-                reports.append(report)
-                self.last_reports[report.provider] = report
-            partial = any(not r.ok for r in reports)
-            ttl = self.ttl_positive if kept else self.ttl_negative
-            if partial:
-                ttl = min(ttl, self.ttl_partial)
-            self._cache_put(profile.id, key, list(dict.fromkeys(k.id for k in kept)), ttl, reports)
-            return SearchResult(self._finalize(kept), reports, partial=partial)
+    async def search(
+        self, profile: Profile, query: SearchQuery, *, refresh: bool = False
+    ) -> SearchResult:
+        self.metrics.requests += 1
+        instances = self.registry.enabled(profile.providers)
+        results = await asyncio.gather(
+            *(self.provider_results(i, query, refresh=refresh) for i in instances)
+        )
+        kept: list[Stored] = []
+        reports = []
+        for result in results:
+            kept += self.apply_profile(profile, result)
+            reports.append(result.report)
+        return SearchResult(
+            self._finalize(kept),
+            reports,
+            cached=bool(reports) and all(r.cached for r in reports),
+            partial=any(not r.ok for r in reports),
+        )
 
     @staticmethod
     def _finalize(items: list[Stored]) -> list[Group]:
@@ -447,7 +537,11 @@ class SearchEngine:
             "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES ('rss', '1', ?)",
             (time.time() + self.rss_refresh,),
         )
-        instances = [i for i in self.registry.enabled() if "recent" in i.manifest.capabilities]
+        instances = [
+            i
+            for i in self.registry.enabled()
+            if "recent" in i.manifest.capabilities and self.breaker.acquire(i.id)
+        ]
         results = await asyncio.gather(
             *(self._ask(i, lambda inst: inst.provider.recent(limit)) for i in instances)
         )

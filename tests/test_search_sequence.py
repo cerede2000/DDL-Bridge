@@ -173,7 +173,7 @@ async def test_series_timeout_and_negative_cache_do_not_affect_movie(bridge_fact
     assert response.headers["X-DDL-Search-Cached"] == "true"
     assert response.headers["X-DDL-Search-Partial"] == "true"
     # Simule uniquement l'expiration du cache dans la base de test.
-    bridge.services.db.execute("UPDATE search_cache SET expires_at = 0")
+    bridge.services.db.execute("UPDATE provider_cache SET expires_at = 0")
     slow = False
     assert len(await bridge.items(t="tvsearch", q="Lab")) == 1
 

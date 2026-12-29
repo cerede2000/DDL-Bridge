@@ -69,6 +69,8 @@ async def _report(services: Services) -> dict:
                 "last_http_response": instance.http.last_response,
                 "detail": instance.detail,
                 "last_search": last.public() if last else None,
+                "circuit_breaker": services.engine.breaker.state(instance.id),
+                "metrics": services.engine.metrics.provider(instance.id).snapshot(),
                 "resolutions": dict(services.resolver.stats.get(instance.id, {})),
                 "resolutions_scope": "cumulative_since_start_or_reload",
             }
@@ -78,6 +80,8 @@ async def _report(services: Services) -> dict:
         "uptime_seconds": int(time.time() - services.started_at),
         "providers": providers,
         "provider_errors": services.registry.errors,
+        "search": services.engine.metrics.totals(),
+        "cache": services.engine.cache.statistics(),
         "config_reload": services.config_reload,
         "excluded_candidates": dict(services.excluded),
         "last_qualification": services.last_qualification,

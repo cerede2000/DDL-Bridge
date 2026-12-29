@@ -91,6 +91,7 @@ class Database:
     def purge_expired(self) -> None:
         now = time.time()
         self.execute("DELETE FROM search_cache WHERE expires_at < ?", (now,))
+        self.execute("DELETE FROM provider_cache WHERE expires_at < ?", (now,))
         self.execute("DELETE FROM resolutions WHERE expires_at < ?", (now,))
         self.execute("DELETE FROM kv WHERE expires_at IS NOT NULL AND expires_at < ?", (now,))
 

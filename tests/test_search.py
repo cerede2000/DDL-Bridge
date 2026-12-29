@@ -113,7 +113,7 @@ async def test_slow_source_gives_partial_results(bridge_factory, tmp_path):
     assert {r.provider: r.error for r in result.reports}["source1"] == "delai_depasse"
 
 
-async def test_cache_is_per_profile_and_covers_empty_results(bridge_factory, tmp_path):
+async def test_cache_is_shared_between_profiles_and_covers_empty_results(bridge_factory, tmp_path):
     services = await build(
         bridge_factory,
         tmp_path,
@@ -132,11 +132,11 @@ async def test_cache_is_per_profile_and_covers_empty_results(bridge_factory, tmp
     assert len((await services.engine.search(Profile(), query)).groups) == 2
     assert names(await services.engine.search(french, query)) == ["Film.2020.FRENCH.720p.WEB"]
     assert (await services.engine.search(french, query)).cached
-    assert len(calls) == 2
+    assert len(calls) == 1  # une question, un appel, quel que soit le profil
     absent = movie("Absent", 1999)
     assert (await services.engine.search(Profile(), absent)).groups == []
     assert (await services.engine.search(Profile(), absent)).cached
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 async def test_concurrent_identical_searches_ask_once(bridge_factory, tmp_path):
@@ -181,7 +181,7 @@ async def test_cached_partial_search_keeps_report_and_short_ttl(bridge_factory, 
     assert cached.reports[1].status == "timeout"
     assert cached.reports[1].cached
     assert services.engine.last_reports["source1"].cached
-    row = services.db.fetchone("SELECT expires_at FROM search_cache")
+    row = services.db.fetchone("SELECT expires_at FROM provider_cache WHERE provider = 'source1'")
     import time
 
     assert row and 0 < row["expires_at"] - time.time() <= 3

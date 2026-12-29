@@ -24,6 +24,7 @@ from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
 from ddl_bridge.resolve.renderer import FlareSolverrRenderer
 from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.search.engine import SearchEngine, Stored, group_releases
+from ddl_bridge.search.health import CircuitBreaker
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
 
 log = logging.getLogger("ddl_bridge")
@@ -84,8 +85,6 @@ class Services:
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
-        with self.db.transaction():
-            self._record_sources(self.registry.instances)
         self.engine = SearchEngine(
             self.db,
             self.registry,
@@ -93,8 +92,17 @@ class Services:
             ttl_positive=settings.cache_ttl_positive,
             ttl_negative=settings.cache_ttl_negative,
             ttl_partial=settings.cache_ttl_partial,
+            ttl_error=settings.cache_ttl_error,
             rss_refresh=settings.rss_refresh_seconds,
+            max_entries=settings.cache_max_entries,
+            breaker=CircuitBreaker(
+                threshold=settings.circuit_failure_threshold,
+                cooldown=settings.circuit_cooldown_seconds,
+                max_cooldown=settings.circuit_max_cooldown_seconds,
+            ),
         )
+        with self.db.transaction():
+            self._record_sources(self.registry.instances)
         self.renderer = None
         if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
             self.renderer = FlareSolverrRenderer(
@@ -109,7 +117,7 @@ class Services:
             self.limiter,
             settings.rdt_supported_hosters,
             self.renderer,
-            ttl=settings.cache_ttl_positive,
+            ttl=settings.cache_ttl_resolution,
             settings_key=_resolution_settings(settings),
             titles=self.known_titles,
         )
@@ -119,6 +127,7 @@ class Services:
             tmdb_url=settings.tmdb_url,
             tmdb_api_key=settings.tmdb_api_key,
             cinemeta_url=settings.cinemeta_url if settings.cinemeta_enabled else "",
+            ttl=settings.cache_ttl_metadata,
         )
         self.mediaflow = None
         if settings.mediaflow_url and settings.mediaflow_api_password:
@@ -280,6 +289,8 @@ class Services:
                 (name,),
             )
             self.db.execute("UPDATE releases SET superseded = 1 WHERE provider = ?", (name,))
+            # Seul le cache des fournisseurs modifiés est invalidé.
+            self.db.execute("DELETE FROM provider_cache WHERE provider = ?", (name,))
         if changed:
             self.db.execute("DELETE FROM search_cache")
             self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
@@ -368,7 +379,8 @@ class Services:
                     if self._stop.is_set() or snapshot(self.settings.config_dir) != observed:
                         return False
                     with self.db.transaction():
-                        self.db.execute("DELETE FROM search_cache")
+                        # Les filtres s'appliquent à la lecture : un profil modifié
+                        # n'invalide aucun résultat de fournisseur.
                         self.db.execute("DELETE FROM kv WHERE key = 'rss' OR key LIKE 'page:%'")
                         self._record_sources(providers)
                     self.profiles = profiles
@@ -379,6 +391,9 @@ class Services:
                     staged.instances.clear()  # les nouveaux objets appartiennent au registre actif
                     for name in changed:
                         self.engine.last_reports.pop(name, None)
+                        self.engine.breaker.reset(name)
+                        if name not in providers:
+                            self.engine.metrics.forget(name)
                     if changed:
                         await self.resolver.reset_provider_state(changed)
                     self.config_reload = {
