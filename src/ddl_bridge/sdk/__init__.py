@@ -16,6 +16,14 @@ from ddl_bridge.sdk.contracts import (
     SearchQuery,
     valid_candidates,
 )
+from ddl_bridge.sdk.debrid import (
+    DebridInspector,
+    DebridSource,
+    Inspection,
+    InspectionFile,
+    InspectionIntent,
+    InspectionState,
+)
 from ddl_bridge.sdk.identity import (
     contradiction,
     edition_key,
@@ -36,8 +44,14 @@ from ddl_bridge.sdk.rendering import PageRenderer, RenderCapability, RenderFailu
 __all__ = [
     "SDK_VERSION",
     "Candidate",
+    "DebridInspector",
+    "DebridSource",
     "Fetched",
     "HealthStatus",
+    "Inspection",
+    "InspectionFile",
+    "InspectionIntent",
+    "InspectionState",
     "InteractionRequired",
     "InteractionResume",
     "InteractionSignal",

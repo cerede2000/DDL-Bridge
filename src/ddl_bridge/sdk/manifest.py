@@ -6,13 +6,15 @@ import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SDK_VERSION = "1.1"  # 1.1 : rendu, langue et titres de recherche
+SDK_VERSION = "1.2"  # draft: optional, metadata-only debrid inspection
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # ``search_titles`` : la source sait chercher ``SearchQuery.search_title``.
-CAPABILITIES = frozenset({"search", "recent", "details", "links", "resolve", "search_titles"})
+CAPABILITIES = frozenset(
+    {"search", "recent", "details", "links", "resolve", "search_titles", "debrid_inspection"}
+)
 
 
 class ProviderManifest(BaseModel):
@@ -54,10 +56,19 @@ class ProviderManifest(BaseModel):
     @field_validator("sdk_version")
     @classmethod
     def _check_sdk(cls, value: str) -> str:
-        major = str(value).split(".")[0]
-        if major != SDK_VERSION.split(".")[0]:
+        if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}", value):
+            raise ValueError("version SDK majeure.mineure attendue")
+        major, minor = map(int, value.split("."))
+        supported_major, supported_minor = map(int, SDK_VERSION.split("."))
+        if f"{major}.{minor}" != value or major != supported_major or minor > supported_minor:
             raise ValueError(f"SDK {value} incompatible avec {SDK_VERSION}")
         return str(value)
+
+    @model_validator(mode="after")
+    def _check_inspection_version(self) -> ProviderManifest:
+        if "debrid_inspection" in self.capabilities and self.sdk_version != "1.2":
+            raise ValueError("debrid_inspection requires SDK 1.2")
+        return self
 
     @classmethod
     def load(cls, path: Path) -> ProviderManifest:

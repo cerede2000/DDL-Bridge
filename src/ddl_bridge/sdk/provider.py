@@ -26,6 +26,7 @@ from ddl_bridge.sdk.contracts import (
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
+    from ddl_bridge.sdk.debrid import DebridInspector
     from ddl_bridge.sdk.rendering import PageRenderer
 
 
@@ -62,6 +63,7 @@ class ProviderContext:
     http: SafeHttp  # limité aux domaines autorisés, session isolée
     logger: logging.Logger
     renderer: PageRenderer | None = None  # SDK 1.1; four positional args remain valid
+    debrid: DebridInspector | None = None  # SDK 1.2 draft; disabled until bound by the core
 
 
 class NoConfig(BaseModel):
