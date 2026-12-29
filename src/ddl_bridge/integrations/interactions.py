@@ -9,6 +9,15 @@ import uuid
 from ddl_bridge.db.database import Database
 from ddl_bridge.sdk import InteractionResume, InteractionSignal
 
+_VISIBLE = (
+    "SELECT i.id,i.release_id,i.member_id,i.profile,i.provider,i.stage,i.reason,"
+    "i.http_status,i.created_at,i.expires_at,i.state,i.generation,i.kind, "
+    "COALESCE(d.title,i.title) AS title "
+    "FROM interactions i LEFT JOIN deliveries d ON i.kind='delivery' "
+    "AND d.release_id=i.release_id AND d.profile=i.profile "
+    "WHERE i.state IN ('waiting','opened','resume','checking','expired','skipped') "
+)
+
 
 class Interactions:
     def __init__(self, db: Database) -> None:
@@ -49,7 +58,7 @@ class Interactions:
             self.expire()
             row = self.db.fetchone(
                 "SELECT * FROM interactions WHERE release_id=? AND profile=? AND member_id=? "
-                "AND state IN ('waiting','opened','resume','checking','expired','skipped') "
+                "AND state IN ('waiting','opened','resume','checking','skipped') "
                 "ORDER BY created_at DESC LIMIT 1",
                 (release, profile, member),
             )
@@ -114,12 +123,13 @@ class Interactions:
                 return
             self.db.execute(
                 "UPDATE interactions SET state='closed',generation=generation+1 "
-                "WHERE release_id=? AND profile=? AND member_id=? AND state='checking'",
+                "WHERE release_id=? AND profile=? AND member_id=? "
+                "AND state IN ('checking','expired')",
                 (release, profile, member),
             )
             if self.db.fetchone(
                 "SELECT 1 FROM interactions WHERE release_id=? AND profile=? AND member_id=? "
-                "AND state IN ('waiting','opened','resume','checking','expired','skipped')",
+                "AND state IN ('waiting','opened','resume','checking','skipped')",
                 (release, profile, member),
             ):
                 return
@@ -151,21 +161,26 @@ class Interactions:
             (release, profile),
         )
 
-    def list(self) -> list[dict]:
+    def _visible(self, clause: str, *values) -> list[dict]:
         self.expire()
         return [
             dict(row)
             for row in self.db.fetchall(
-                "SELECT i.id,i.release_id,i.member_id,i.profile,i.provider,i.stage,i.reason,"
-                "i.http_status,i.created_at,i.expires_at,i.state,i.generation,i.kind, "
-                "COALESCE(d.title,i.title) AS title "
-                "FROM interactions i LEFT JOIN deliveries d ON i.kind='delivery' "
-                "AND d.release_id=i.release_id "
-                "AND d.profile=i.profile "
-                "WHERE i.state IN ('waiting','opened','resume','checking','expired','skipped') "
-                "ORDER BY (i.state='expired'),i.created_at LIMIT 100"
+                # Les clauses ajoutées sont des constantes du code.
+                _VISIBLE + clause,
+                values,
             )
         ]
+
+    def list(self) -> list[dict]:
+        # Les remises attendues d'abord : une recherche se refait toujours.
+        return self._visible(
+            "ORDER BY (i.state='expired'),(i.kind!='delivery'),i.created_at LIMIT 100"
+        )
+
+    def get(self, ident: str) -> dict | None:
+        rows = self._visible("AND i.id=?", ident)
+        return rows[0] if rows else None
 
     def _active_account(self, row) -> bool:
         return bool(

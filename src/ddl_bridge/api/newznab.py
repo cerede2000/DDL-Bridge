@@ -656,7 +656,9 @@ async def nzb(release_id: str, request: Request) -> Response:
     if services.refusal(release_id, profile):  # retirée pendant la vérification
         return error(300, "Release currently unavailable", 410)
     post = services.delivery.post_url(profile, release_id, services.settings.release_base)
-    services.delivery.expect(post, profile, release_id, arr_title(stored))
+    if not services.delivery.expect(post, profile, release_id, arr_title(stored)):
+        # Plutôt un échec visible dans Sonarr ou Radarr qu'une tâche jamais servie.
+        return error(300, "Delivery cancelled from the console, retry later", 410)
     log.info("NZB de liaison émis (release %s)", release_id[:8])
     return Response(build_nzb(stored, post), media_type="application/x-nzb", headers=headers)
 

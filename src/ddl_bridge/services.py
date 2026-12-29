@@ -73,8 +73,12 @@ class Services:
         if settings.manual_browser_enabled:
             if len(settings.manual_browser_key) < 32 or not settings.manual_browser_url:
                 raise ValueError("MANUAL_BROWSER_KEY (32 caractères) et URL requis")
+            if settings.manual_egress_key and len(settings.manual_egress_key) < 32:
+                raise ValueError("MANUAL_EGRESS_KEY doit compter 32 caractères")
             self.manual_browser = ManualBrowser(
-                settings.manual_browser_url, settings.manual_browser_key
+                settings.manual_browser_url,
+                settings.manual_browser_key,
+                settings.manual_egress_key,
             )
         self.newznab_key = ensure_secret(data, "newznab_api_key", settings.newznab_api_key)
         self.admin_key = ensure_secret(data, "admin_api_key", settings.admin_api_key)
@@ -294,7 +298,7 @@ class Services:
     def browser_current(self, lease: Lease) -> bool:
         if not self.manual_browser or not self.manual_browser.current(lease):
             return False
-        row = next((r for r in self.interactions.list() if r["id"] == lease.interaction), None)
+        row = self.interactions.get(lease.interaction)
         return bool(
             row
             and row["state"] == "opened"
@@ -378,13 +382,16 @@ class Services:
 
     async def _interaction_loop(self) -> None:
         while not self._stop.is_set():
-            self.interactions.expire()
-            await self.reap_browsers()
-            rows = self.db.fetchall(
-                "SELECT id FROM interactions WHERE kind!='delivery' AND state='resume' "
-                "ORDER BY created_at LIMIT 4"
-            )
-            await asyncio.gather(*(self.retry_before(row["id"]) for row in rows))
+            try:
+                self.interactions.expire()
+                await self.reap_browsers()
+                rows = self.db.fetchall(
+                    "SELECT id FROM interactions WHERE kind!='delivery' AND state='resume' "
+                    "ORDER BY created_at LIMIT 4"
+                )
+                await asyncio.gather(*(self.retry_before(row["id"]) for row in rows))
+            except Exception as exc:  # la boucle ne doit pas mourir
+                log.error("boucle d'interactions : %s", type(exc).__name__)
             try:
                 await asyncio.wait_for(self._stop.wait(), 1)
             except TimeoutError:

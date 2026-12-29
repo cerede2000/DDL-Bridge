@@ -6,7 +6,8 @@ services:
       MANUAL_BROWSER_ENABLED: "true"
       MANUAL_BROWSER_URL: http://manual-browser:8790
       MANUAL_BROWSER_KEY_FILE: /run/secrets/manual_browser_key
-    secrets: [manual_browser_key]
+      MANUAL_EGRESS_KEY_FILE: /run/secrets/manual_egress_key
+    secrets: [manual_browser_key, manual_egress_key]
     networks: [manual-control]
 
   manual-browser:
@@ -32,8 +33,7 @@ services:
       - seccomp=./contrib/manual-browser/seccomp-profile.json
     environment:
       MANUAL_BROWSER_KEY_FILE: /run/secrets/manual_browser_key
-      MANUAL_EGRESS_KEY_FILE: /run/secrets/manual_egress_key
-    secrets: [manual_browser_key, manual_egress_key]
+    secrets: [manual_browser_key]
     networks: [manual-control, manual-egress]
     depends_on: [manual-egress]
     healthcheck:

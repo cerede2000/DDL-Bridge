@@ -143,7 +143,13 @@ def create_app(services: Services) -> FastAPI:
         if prefix and (path == prefix or path.startswith(prefix + "/")):
             request.scope["path"] = path[len(prefix) :] or "/"
         started = time.monotonic()
-        if request.scope["path"] in ("/healthz", "/readyz"):
+        # L'ouverture du navigateur prend la barrière elle-même, sans la garder
+        # pendant le lancement de Chromium.
+        if request.scope["path"] in (
+            "/healthz",
+            "/readyz",
+            "/admin/api/interactions/browser/open",
+        ):
             response = await call_next(request)
         else:
             async with services.configuration.read():

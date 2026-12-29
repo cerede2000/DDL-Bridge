@@ -33,6 +33,10 @@ WAITING_FOR_LINKS = "Waiting for links"
 OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
 FINAL_STATES = ("submitted", "expired", "failed")
 MAX_POST_ATTEMPTS = 3
+# Un envoi resté sans réponse ne peut plus être « en vol » après ce délai.
+REPLAY_HOLD = 3600.0
+# Après une annulation à la console, un même téléchargement du NZB ne réarme rien.
+CANCEL_HOLD = 3600.0
 # Refus qu'aucune attente ne lèvera : il faut un nouveau grab.
 PERMANENT_REFUSALS = frozenset({"profil_supprime", "fichier_substitue", "release_inconnue"})
 
@@ -245,6 +249,7 @@ class DeliveryService:
         self.uncertain_hold = uncertain_hold
         self.config_lease = config_lease
         self._locks: dict[str, asyncio.Lock] = {}
+        self.reconcile()
 
     # -- enregistrement --------------------------------------------------
 
@@ -264,9 +269,11 @@ class DeliveryService:
         )
         return url
 
-    def expect(self, post_url: str, profile: str, release_id: str, title: str) -> None:
-        """Un même postUrl ne réarme jamais un envoi accepté ou incertain.
-        Un grab peut relancer une attente terminée avant tout envoi.
+    def expect(self, post_url: str, profile: str, release_id: str, title: str) -> bool:
+        """Note qu'un NZB a été émis. Un nouveau grab relance une remise terminée
+        et prolonge une remise en cours. Ce qui a pu être envoyé reste noté avec sa
+        tâche : seule une tâche RDT neuve pourra recevoir des liens (``_read``).
+        Faux si la remise vient d'être annulée à la console.
         """
         now = time.time()
         self.db.execute(
@@ -276,17 +283,51 @@ class DeliveryService:
             "ON CONFLICT(post_url) DO UPDATE SET state = 'pending', attempts = 0, "
             "next_attempt_at = excluded.next_attempt_at, deadline_at = excluded.deadline_at, "
             "notified_at = NULL, detail = '', updated_at = excluded.updated_at, "
-            "post_attempted_at = NULL, torrent_id = NULL, post_attempts = 0, "
+            "torrent_id = CASE WHEN send_state = 'none' THEN NULL ELSE torrent_id END, "
+            "post_attempted_at = CASE WHEN send_state = 'none' THEN NULL "
+            "ELSE post_attempted_at END, "
+            "post_attempts = CASE WHEN send_state = 'none' THEN 0 ELSE post_attempts END, "
             "generation = generation + 1 "
-            "WHERE deliveries.state IN ('expired', 'failed') AND send_state = 'none' "
-            "AND post_attempted_at IS NULL AND torrent_id IS NULL AND detail != 'annulation_admin'",
-            (post_url, profile, release_id, title, now + 1, now + self.deadline, now, now),
+            "WHERE (deliveries.state IN ('expired', 'failed', 'submitted') "
+            "OR deliveries.send_state != 'none') "
+            "AND (deliveries.detail != 'annulation_admin' OR deliveries.updated_at < ?)",
+            (
+                post_url,
+                profile,
+                release_id,
+                title,
+                now + 1,
+                now + self.deadline,
+                now,
+                now,
+                now - CANCEL_HOLD,
+            ),
         )
         self.db.execute(
             "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0 "
             "WHERE post_url = ? AND state IN (?, ?, ?) AND send_state = 'none' "
             "AND post_attempted_at IS NULL",
             (now + self.deadline, now + 1, post_url, *OPEN_STATES),
+        )
+        current = self.get(post_url)
+        return current is not None and current.detail != "annulation_admin"
+
+    def reconcile(self) -> None:
+        """Une version antérieure (retour arrière) ignore l'état d'envoi : le
+        recaler sur ce qu'elle a réellement écrit.
+        """
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'accepted', generation = generation + 1 "
+            "WHERE state = 'submitted' AND send_state != 'accepted'"
+        )
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
+            "WHERE state != 'submitted' AND send_state = 'none' AND post_attempted_at IS NOT NULL"
+        )
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'none', generation = generation + 1 "
+            "WHERE state IN (?, ?, ?) AND send_state = 'accepted' AND post_attempted_at IS NULL",
+            OPEN_STATES,
         )
 
     def get(self, post_url: str) -> Delivery | None:
@@ -473,6 +514,18 @@ class DeliveryService:
         if item.post_url != delivery.post_url or not item.torrent_id:
             self._transition(delivery, state="failed", detail="identite_divergente")
             return None
+        if delivery.state == "pending" and self._new_task(delivery, item):
+            # Un nouveau grab a créé une autre tâche : elle n'a jamais rien reçu.
+            self._transition(
+                delivery,
+                send_state="none",
+                attempt_id=None,
+                selected_sources="{}",
+                post_attempted_at=None,
+                post_attempts=0,
+                torrent_id=None,
+                detail="",
+            )
         if delivery.torrent_id not in (None, item.torrent_id):
             self._transition(
                 delivery,
@@ -498,11 +551,29 @@ class DeliveryService:
         elif decision == "wait":
             self._transition(delivery, torrent_id=item.torrent_id)
             self._later(delivery, "waiting_rdt", reason)
+        elif delivery.send_state == "accepted":  # la même tâche a déjà reçu ses liens
+            self._transition(
+                delivery, state="submitted", torrent_id=item.torrent_id, detail="deja_remise"
+            )
         else:
             if delivery.state == "pending" or delivery.torrent_id is None:
                 self._transition(delivery, state="waiting_rdt", torrent_id=item.torrent_id)
             return item
         return None
+
+    @staticmethod
+    def _new_task(delivery: Delivery, item: DdlItem) -> bool:
+        """Une autre tâche que celle qui a pu recevoir les liens. Après un envoi
+        sans réponse, seulement une fois que celui-ci ne peut plus être en vol.
+        """
+        if delivery.send_state == "none" or not delivery.torrent_id:
+            return False
+        if item.torrent_id == delivery.torrent_id:
+            return False
+        return (
+            delivery.send_state == "accepted"
+            or time.time() >= (delivery.post_attempted_at or 0.0) + REPLAY_HOLD
+        )
 
     async def _refused(self, delivery: Delivery, reason: str) -> None:
         if reason in PERMANENT_REFUSALS:

@@ -517,49 +517,55 @@ async def embedded_open(request: Request) -> Response:
     if not browser:
         raise HTTPException(409, "navigateur_desactive")
     wanted = await _body(request, InteractionAction)
-    row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-    if not row or not services.interaction_current(row):
-        raise HTTPException(409, "interaction_inactive")
-    instance = services.registry.get(row["provider"])
-    if not instance:
-        raise HTTPException(409, "interaction_inactive")
-    page = instance.declared.get("interaction_url") or ""
-    if not page:
-        raise HTTPException(409, "page_officielle_non_configuree")
-    host = urlsplit(page).hostname or ""
-    hosts = tuple(dict.fromkeys((host, *instance.declared.get("interaction_browser_hosts", ()))))
-    try:
-        # Official initial page must also be allowed by the existing SDK policy.
-        await HostPolicy(instance.policy.allowed_domains).check_destination(page)
-        if any(not valid_host(name) for name in hosts):
-            raise BlockedDestination("hote_invalide")
-        await asyncio.gather(
-            *(HostPolicy((name,)).check_destination(f"https://{name}") for name in hosts)
+    # Hors de la barrière du middleware : le lancement de Chromium dure, et un
+    # rechargement en attente aurait bloqué toutes les autres requêtes.
+    async with services.configuration.read():
+        row = services.interactions.get(wanted.id)
+        if not row or not services.interaction_current(row):
+            raise HTTPException(409, "interaction_inactive")
+        instance = services.registry.get(row["provider"])
+        if not instance:
+            raise HTTPException(409, "interaction_inactive")
+        page = instance.declared.get("interaction_url") or ""
+        if not page:
+            raise HTTPException(409, "page_officielle_non_configuree")
+        host = urlsplit(page).hostname or ""
+        hosts = tuple(
+            dict.fromkeys((host, *instance.declared.get("interaction_browser_hosts", ())))
         )
-    except BlockedDestination:
-        raise HTTPException(409, "destination_interdite") from None
-    fp = services.interaction_fingerprint(instance, row["profile"])
-    current = security.session(request)
-    if not current:
-        raise HTTPException(401, "non_connecte")
-    # Reserve in memory before the CAS; never start two browsers for one row.
-    try:
-        lease = browser.allocate(
-            wanted.id,
-            wanted.generation + 1,
-            principal.ident,
-            fp,
-            min(row["expires_at"], current.expires_at),
-        )
-    except BrowserError as exc:
-        raise HTTPException(409, str(exc)) from None
-    if not services.interactions.open(wanted.id, wanted.generation, fp):
-        await browser.close_lease(lease)
-        raise HTTPException(409, "interaction_inactive_ou_compte_occupe")
+        try:
+            # Official initial page must also be allowed by the existing SDK policy.
+            await HostPolicy(instance.policy.allowed_domains).check_destination(page)
+            if any(not valid_host(name) for name in hosts):
+                raise BlockedDestination("hote_invalide")
+            await asyncio.gather(
+                *(HostPolicy((name,)).check_destination(f"https://{name}") for name in hosts)
+            )
+        except BlockedDestination:
+            raise HTTPException(409, "destination_interdite") from None
+        fp = services.interaction_fingerprint(instance, row["profile"])
+        current = security.session(request)
+        if not current:
+            raise HTTPException(401, "non_connecte")
+        # Reserve in memory before the CAS; never start two browsers for one row.
+        try:
+            lease = browser.allocate(
+                wanted.id,
+                wanted.generation + 1,
+                principal.ident,
+                fp,
+                min(row["expires_at"], current.expires_at),
+            )
+        except BrowserError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not services.interactions.open(wanted.id, wanted.generation, fp):
+            await browser.close_lease(lease)
+            raise HTTPException(409, "interaction_inactive_ou_compte_occupe")
     try:
         await browser.start(lease, page, hosts)
-        if not services.browser_current(lease):
-            raise BrowserError("interaction_inactive")
+        async with services.configuration.read():
+            if not services.browser_current(lease):
+                raise BrowserError("interaction_inactive")
     except asyncio.CancelledError:
         await services.close_browser(lease)
         raise
@@ -622,25 +628,24 @@ async def open_interaction(request: Request) -> Response:
     security.costly.check(principal.ident)
     wanted = await _body(request, InteractionAction)
     _check_browser_owner(services, wanted, principal, opening=True)
-    async with services.configuration.read():
-        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-        if not row or not services.interaction_current(row):
-            raise HTTPException(409, "interaction_inactive")
-        instance = services.registry.get(row["provider"])
-        if not instance:
-            raise HTTPException(409, "interaction_inactive")
-        url = instance.declared.get("interaction_url", "")
-        if not url:
-            raise HTTPException(409, "page_officielle_non_configuree")
-        try:
-            # Aucun accès à une exception SSRF privée et aucune requête HTTP ici.
-            await HostPolicy(instance.policy.allowed_domains).check_destination(url)
-        except BlockedDestination:
-            raise HTTPException(409, "destination_interdite") from None
-        if not services.interactions.open(
-            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
-        ):
-            raise HTTPException(409, "interaction_inactive_ou_compte_occupe")
+    row = services.interactions.get(wanted.id)
+    if not row or not services.interaction_current(row):
+        raise HTTPException(409, "interaction_inactive")
+    instance = services.registry.get(row["provider"])
+    if not instance:
+        raise HTTPException(409, "interaction_inactive")
+    url = instance.declared.get("interaction_url", "")
+    if not url:
+        raise HTTPException(409, "page_officielle_non_configuree")
+    try:
+        # Aucun accès à une exception SSRF privée et aucune requête HTTP ici.
+        await HostPolicy(instance.policy.allowed_domains).check_destination(url)
+    except BlockedDestination:
+        raise HTTPException(409, "destination_interdite") from None
+    if not services.interactions.open(
+        wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+    ):
+        raise HTTPException(409, "interaction_inactive_ou_compte_occupe")
     security.audit("interaction_ouverture", "ok", wanted.id[:8], principal=principal)
     # Seul l'administrateur obtient la page officielle statique. Jamais de
     # cookies, paramètres d'authentification, lien intermédiaire ou de média.
@@ -653,17 +658,16 @@ async def skip_interaction(request: Request) -> Response:
     security.costly.check(principal.ident)
     wanted = await _body(request, InteractionAction)
     lease = _check_browser_owner(services, wanted, principal)
-    async with services.configuration.read():
-        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-        if not row:
-            raise HTTPException(409, "interaction_inactive")
-        instance = services.registry.get(row["provider"])
-        if lease and lease.generation == wanted.generation and services.manual_browser:
-            await services.manual_browser.close_lease(lease)
-        if not instance or not services.interactions.skip(
-            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
-        ):
-            raise HTTPException(409, "interaction_inactive")
+    row = services.interactions.get(wanted.id)
+    if not row:
+        raise HTTPException(409, "interaction_inactive")
+    instance = services.registry.get(row["provider"])
+    if lease and lease.generation == wanted.generation and services.manual_browser:
+        await services.manual_browser.close_lease(lease)
+    if not instance or not services.interactions.skip(
+        wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+    ):
+        raise HTTPException(409, "interaction_inactive")
     security.audit("interaction_passer", "ok", wanted.id[:8], principal=principal)
     return JSONResponse({"status": "skipped"})
 
@@ -674,17 +678,16 @@ async def resume_interaction(request: Request) -> Response:
     security.costly.check(principal.ident)
     wanted = await _body(request, InteractionAction)
     lease = _check_browser_owner(services, wanted, principal)
-    async with services.configuration.read():
-        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-        if not row or not services.interaction_current(row):
-            raise HTTPException(409, "interaction_inactive")
-        instance = services.registry.get(row["provider"])
-        if lease and lease.generation == wanted.generation and services.manual_browser:
-            await services.manual_browser.close_lease(lease)
-        if not instance or not services.interactions.resume(
-            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
-        ):
-            raise HTTPException(409, "interaction_inactive")
+    row = services.interactions.get(wanted.id)
+    if not row or not services.interaction_current(row):
+        raise HTTPException(409, "interaction_inactive")
+    instance = services.registry.get(row["provider"])
+    if lease and lease.generation == wanted.generation and services.manual_browser:
+        await services.manual_browser.close_lease(lease)
+    if not instance or not services.interactions.resume(
+        wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+    ):
+        raise HTTPException(409, "interaction_inactive")
     security.audit("interaction_reprise", "ok", wanted.id[:8], principal=principal)
     return JSONResponse({"status": "resume_requested"})
 
@@ -695,16 +698,15 @@ async def cancel_interaction(request: Request) -> Response:
     security.costly.check(principal.ident)
     wanted = await _body(request, InteractionAction)
     lease = _check_browser_owner(services, wanted, principal)
-    async with services.configuration.read():
-        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-        if not row:
-            raise HTTPException(409, "interaction_inactive")
-        instance = services.registry.get(row["provider"])
-        if lease and lease.generation == wanted.generation and services.manual_browser:
-            await services.manual_browser.close_lease(lease)
-        if not instance or not services.interactions.cancel(
-            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
-        ):
-            raise HTTPException(409, "interaction_inactive")
+    row = services.interactions.get(wanted.id)
+    if not row:
+        raise HTTPException(409, "interaction_inactive")
+    instance = services.registry.get(row["provider"])
+    if lease and lease.generation == wanted.generation and services.manual_browser:
+        await services.manual_browser.close_lease(lease)
+    if not instance or not services.interactions.cancel(
+        wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+    ):
+        raise HTTPException(409, "interaction_inactive")
     security.audit("interaction_annulation", "ok", wanted.id[:8], principal=principal)
     return JSONResponse({"status": "cancelled"})

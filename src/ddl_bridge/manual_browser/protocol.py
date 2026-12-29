@@ -70,6 +70,7 @@ class Start(Strict):
     url: str = Field(max_length=1000)
     hosts: tuple[str, ...] = Field(min_length=1, max_length=MAX_HOSTS)
     expires_at: float
+    grant: str = Field(default="", max_length=8192)  # signé par le bridge
 
     @model_validator(mode="after")
     def check(self):

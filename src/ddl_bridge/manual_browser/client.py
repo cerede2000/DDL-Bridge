@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from ddl_bridge.manual_browser.protocol import MAX_FRAME, MAX_TTL, Input, Start
+from ddl_bridge.manual_browser.protocol import MAX_FRAME, MAX_TTL, Input, Start, grant
 
 IDLE = 120
 LIMIT = 2
@@ -35,7 +35,8 @@ class Lease:
 
 
 class ManualBrowser:
-    def __init__(self, base: str, key: str):
+    def __init__(self, base: str, key: str, egress_key: str = ""):
+        self.egress_key = egress_key
         self.http = httpx.AsyncClient(
             base_url=base.rstrip("/"),
             headers={"Authorization": "Bearer " + key},
@@ -71,6 +72,8 @@ class ManualBrowser:
 
     async def start(self, lease: Lease, url: str, hosts: tuple[str, ...]) -> None:
         spec = Start(id=lease.remote, url=url, hosts=hosts, expires_at=lease.expires_at)
+        if self.egress_key:
+            spec.grant = grant(self.egress_key, spec)
         try:
             async with lease.lock:
                 response = await self.http.post(

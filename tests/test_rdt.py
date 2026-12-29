@@ -282,15 +282,16 @@ async def test_direct_http_is_not_offered_to_arr(bridge_factory, tmp_path, media
     assert await bridge.items(t="movie", imdbid="tt0000001") == []
 
 
-async def test_new_grab_preserves_accepted_delivery(bridge_factory, tmp_path, rdt):
+async def test_new_grab_rearms_without_resending_to_the_same_task(bridge_factory, tmp_path, rdt):
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])], **rdt_settings(rdt))
     rdt.add_file(await grab(bridge))
     post = only(bridge.services.delivery).post_url
     await process(bridge)
     before = bridge.services.delivery.get(post)
     await grab(bridge)
-    # Le bridge lui-même conserve le verdict accepté.
-    assert only(bridge.services.delivery).state == "submitted"
+    # La tâche est relue : seule une tâche neuve pourrait recevoir des liens.
+    assert only(bridge.services.delivery).state == "pending"
+    assert only(bridge.services.delivery).send_state == "accepted"
     assert await process(bridge) == "submitted"
     assert len(rdt.link_posts) == 1
     assert only(bridge.services.delivery).deadline_at >= before.deadline_at > time.time()

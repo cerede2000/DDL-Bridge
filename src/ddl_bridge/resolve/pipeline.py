@@ -59,6 +59,7 @@ CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verd
 # Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
 TRANSIENT = frozenset({"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504"})
 CANCEL_GRACE = 0.25  # attente maximale d'un appel interrompu qui tarde à rendre la main
+AWAIT_SECONDS = 60.0  # après une demande d'action humaine
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
 DECLARED_TOLERANCE = 0.12
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
@@ -250,6 +251,9 @@ class Resolver:
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
         self._stall_marks: dict[str, float] = {}  # dernier dépassement compté
+        # Action humaine demandée, par source ou par version : ne pas la
+        # redemander à chaque recherche.
+        self._awaiting: dict[str, tuple[float, InteractionSignal]] = {}
         # Un seul appel à la source par version, quel que soit le nombre d'attentes.
         self._flights: dict[tuple[str, bool, str], list] = {}
         self._lingering: set[asyncio.Task] = set()  # interrompus, pas encore rendus
@@ -265,6 +269,7 @@ class Resolver:
         view._failures = dict(self._failures)
         view._stalls = dict(self._stalls)
         view._stall_marks = dict(self._stall_marks)
+        view._awaiting = dict(self._awaiting)
         view._flights = {}
         view._lingering = set()
         view.stats = {}
@@ -320,6 +325,13 @@ class Resolver:
         paused = not fresh and _SEARCH.get() and resume_at > time.monotonic()
         if _OFFLINE.get() or paused:
             return []  # source en panne : ne rien dépenser pour elle
+        if not fresh and resume is None and _SEARCH.get():
+            for key in (instance.id, item.id):
+                until, waiting = self._awaiting.get(key, (0.0, None))
+                if waiting is not None and until > time.monotonic():
+                    if interactions is not None:
+                        interactions[item.id] = waiting
+                    return []
         if work is not None:
             work.add(item.id)
         links, ok, signal = await self._shared(instance, item, fresh, resume)
@@ -407,6 +419,16 @@ class Resolver:
             log.warning("quota réseau occupé pour %s", instance.id)
             return [], False, None
         except InteractionRequired as exc:  # ni panne ni réponse vide
+            signal = exc.signal
+            # Une connexion ou une session concerne toute la source, le reste
+            # seulement la version.
+            account = signal.stage in ("search", "login") or signal.reason != "human_verification"
+            if len(self._awaiting) > 2000:
+                self._awaiting.clear()
+            self._awaiting[instance.id if account else item.id] = (
+                time.monotonic() + AWAIT_SECONDS,
+                signal,
+            )
             self.stats.setdefault(instance.id, Counter())[State.INTERACTION_REQUIRED.value] += 1
             return [], True, exc.signal
         except asyncio.CancelledError:
@@ -420,6 +442,8 @@ class Resolver:
             self._failed(instance.id)
             return [], False, None
         self._failures.pop(instance.id, None)
+        self._awaiting.pop(instance.id, None)
+        self._awaiting.pop(item.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
@@ -447,11 +471,13 @@ class Resolver:
 
     def forget_member(self, ident: str) -> None:
         self._links.pop(ident, None)
+        self._awaiting.pop(ident, None)
 
     def forget_failures(self, name: str) -> None:
         self._failures.pop(name, None)
         self._stalls.pop(name, None)
         self._stall_marks.pop(name, None)
+        self._awaiting.pop(name, None)
 
     def answered(self, name: str) -> None:
         """Une vérification nouvelle a abouti : la source n'est plus « lente »."""

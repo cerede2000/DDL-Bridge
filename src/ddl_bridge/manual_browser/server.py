@@ -47,10 +47,12 @@ class Session:
 
 
 class Chromium:
-    def __init__(self, proxy_key: str):
+    def __init__(self, proxy_key: str = ""):
         self.proxy_key = proxy_key
 
     async def open(self, spec: Start) -> Session:
+        if not spec.grant and not self.proxy_key:
+            raise ValueError("laissez-passer absent")
         # Optional dependency belongs only to the browser image.
         pw = importlib.import_module("playwright.async_api")
         driver = await pw.async_playwright().start()
@@ -63,7 +65,9 @@ class Chromium:
                 proxy={
                     "server": "http://manual-egress:3129",
                     "username": spec.id,
-                    "password": grant(self.proxy_key, spec),
+                    # Fourni par le bridge : le processus qui affiche des pages
+                    # étrangères n'a pas la clé qui ouvre le proxy.
+                    "password": spec.grant or grant(self.proxy_key, spec),
                 },
                 args=[
                     "--proxy-bypass-list=<-loopback>",
@@ -305,8 +309,12 @@ def create_app(key: str, manager: Manager) -> FastAPI:
 if __name__ == "__main__":
     import uvicorn
 
+    # Ancien montage : le navigateur signait lui-même s'il recevait la clé.
+    named = os.getenv("MANUAL_EGRESS_KEY") or os.getenv("MANUAL_EGRESS_KEY_FILE")
+    own = secret("MANUAL_EGRESS_KEY") if named else ""
+
     uvicorn.run(
-        create_app(secret("MANUAL_BROWSER_KEY"), Manager(Chromium(secret("MANUAL_EGRESS_KEY")))),
+        create_app(secret("MANUAL_BROWSER_KEY"), Manager(Chromium(own))),
         host="0.0.0.0",  # noqa: S104 - internal network, no published port
         port=int(os.getenv("MANUAL_BROWSER_PORT", "8790")),
         access_log=False,
