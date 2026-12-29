@@ -321,17 +321,18 @@ class Resolver:
         if cached and resume is None and not fresh and cached[0] > time.monotonic():
             return list(cached[1])
         _, resume_at = self._failures.get(instance.id, (0, 0.0))
-        # La pause protège les recherches ; une remise essaie quand même.
+        # La pause protège les recherches ; une remise essaie quand même. Une
+        # connexion demandée pour toute la source la met en pause de même.
+        resume_at = max(resume_at, self._awaiting.get(instance.id, (0.0, None))[0])
         paused = not fresh and _SEARCH.get() and resume_at > time.monotonic()
         if _OFFLINE.get() or paused:
             return []  # source en panne : ne rien dépenser pour elle
         if not fresh and resume is None and _SEARCH.get():
-            for key in (instance.id, item.id):
-                until, waiting = self._awaiting.get(key, (0.0, None))
-                if waiting is not None and until > time.monotonic():
-                    if interactions is not None:
-                        interactions[item.id] = waiting
-                    return []
+            until, waiting = self._awaiting.get(item.id, (0.0, None))
+            if waiting is not None and until > time.monotonic():
+                if interactions is not None:
+                    interactions[item.id] = waiting
+                return []
         if work is not None:
             work.add(item.id)
         links, ok, signal = await self._shared(instance, item, fresh, resume)
@@ -459,6 +460,8 @@ class Resolver:
 
     def paused(self, name: str) -> bool:
         now = time.monotonic()
+        if self._awaiting.get(name, (0.0, None))[0] > now:
+            return True
         return any(t.get(name, (0, 0.0))[1] > now for t in (self._failures, self._stalls))
 
     def circuit(self, name: str) -> str:

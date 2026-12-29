@@ -6,6 +6,7 @@ import asyncio
 import time
 
 import httpx
+import pytest
 
 from conftest import catalog_provider
 from ddl_bridge.integrations import rdt as rdt_module
@@ -185,6 +186,72 @@ async def test_interaction_is_not_requested_again_at_each_search(
     bridge.services.resolver.forget_failures("catalogue")  # action validée
     assert await bridge.items(t="movie", q="Film") == []
     assert len(calls) == 2
+
+
+async def test_account_pause_keeps_the_other_versions_counted(
+    bridge_factory, tmp_path, monkeypatch
+):
+    data = [release(str(n), name=f"Film.2020.FRENCH.1080p.WEB-DL.x264-V{n}") for n in range(4)]
+    bridge = await bridge_factory([catalog_provider(tmp_path, data)])
+    instance = bridge.services.registry.get("catalogue")
+    calls = []
+
+    async def interrupted(rel):
+        calls.append(rel.ref)
+        raise InteractionRequired(LOGIN)
+
+    monkeypatch.setattr(instance.provider, "get_links", interrupted)
+    assert await bridge.items(t="movie", q="Film") == []
+    assert len(calls) <= 2  # au plus les vérifications déjà parties
+    assert len(bridge.services.interactions.list()) == len(calls)
+    reply = await bridge.client.get("/api", params={"apikey": "nzb-key", "t": "movie", "q": "Film"})
+    # Les versions non interrogées restent comptées, et le total n'est pas dit exact.
+    assert 'total="4"' in reply.text
+    assert reply.headers["x-ddl-total-exact"] == "false"
+    assert len(bridge.services.interactions.list()) == len(calls)
+
+
+@pytest.mark.parametrize(
+    ("old", "expected"),
+    [
+        # L'ancienne version a renvoyé sans réponse : pas de succès supposé.
+        ({"state": "waiting_rdt", "post_attempted_at": 1.0, "post_attempts": 1}, "uncertain"),
+        # Elle n'a finalement rien envoyé : la tâche peut être servie.
+        ({"state": "expired", "post_attempted_at": None, "post_attempts": 0}, "none"),
+        ({"state": "failed", "post_attempted_at": None, "post_attempts": 0}, "none"),
+    ],
+)
+async def test_accepted_state_left_by_an_older_version(
+    bridge_factory, tmp_path, rdt, old, expected
+):
+    bridge, _, post = await delivered(bridge_factory, tmp_path, rdt)
+    service = bridge.services.delivery
+    service._update(post, send_state="accepted", torrent_id="t2", **old)
+    service.reconcile()
+    assert service.get(post).send_state == expected
+
+
+async def test_uncertain_without_a_date_still_asks_for_help(bridge_factory, tmp_path, rdt):
+    bridge, _, post = await delivered(bridge_factory, tmp_path, rdt)
+    bridge.services.delivery._update(post, send_state="uncertain", post_attempts=1)
+    assert await process(bridge) == "waiting_user"
+    assert not rdt.link_posts
+
+
+async def test_closing_does_not_wait_for_a_slow_browser_start():
+    from ddl_bridge.manual_browser.client import ManualBrowser
+
+    browser = ManualBrowser("http://sidecar", BROWSER_KEY)
+    await browser.http.aclose()
+    browser.http = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+        base_url="http://sidecar",
+    )
+    lease = browser.allocate("a" * 32, 1, "admin", "f", time.time() + 60)
+    async with lease.lock:  # une ouverture en cours
+        await asyncio.wait_for(browser.close_lease(lease), 1)
+    assert not browser.leases
+    await browser.close()
 
 
 async def test_interaction_loop_survives_a_failure(bridge_factory, tmp_path, monkeypatch):

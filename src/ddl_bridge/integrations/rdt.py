@@ -33,8 +33,10 @@ WAITING_FOR_LINKS = "Waiting for links"
 OPEN_STATES = ("pending", "waiting_rdt", "waiting_user")
 FINAL_STATES = ("submitted", "expired", "failed")
 MAX_POST_ATTEMPTS = 3
-# Un envoi resté sans réponse ne peut plus être « en vol » après ce délai.
-REPLAY_HOLD = 3600.0
+# Après un envoi sans réponse, une tâche neuve n'est servie que passé ce délai,
+# très supérieur à celui d'une requête à RDT. L'envoi en suspens vise l'ancienne
+# tâche : il ne peut pas alimenter la nouvelle.
+REPLAY_HOLD = 120.0
 # Après une annulation à la console, un même téléchargement du NZB ne réarme rien.
 CANCEL_HOLD = 3600.0
 # Refus qu'aucune attente ne lèvera : il faut un nouveau grab.
@@ -304,7 +306,8 @@ class DeliveryService:
             ),
         )
         self.db.execute(
-            "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0 "
+            "UPDATE deliveries SET deadline_at = ?, next_attempt_at = ?, attempts = 0, "
+            "generation = generation + 1 "
             "WHERE post_url = ? AND state IN (?, ?, ?) AND send_state = 'none' "
             "AND post_attempted_at IS NULL",
             (now + self.deadline, now + 1, post_url, *OPEN_STATES),
@@ -320,14 +323,25 @@ class DeliveryService:
             "UPDATE deliveries SET send_state = 'accepted', generation = generation + 1 "
             "WHERE state = 'submitted' AND send_state != 'accepted'"
         )
+        # Aucune trace d'envoi : un nouveau grab de l'ancienne version a tout
+        # remis à zéro, ou n'a jamais rien envoyé.
         self.db.execute(
-            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
-            "WHERE state != 'submitted' AND send_state = 'none' AND post_attempted_at IS NOT NULL"
+            "UPDATE deliveries SET send_state = 'none', torrent_id = NULL, "
+            "generation = generation + 1 WHERE state != 'submitted' "
+            "AND send_state != 'none' AND post_attempted_at IS NULL AND post_attempts = 0"
         )
         self.db.execute(
-            "UPDATE deliveries SET send_state = 'none', generation = generation + 1 "
-            "WHERE state IN (?, ?, ?) AND send_state = 'accepted' AND post_attempted_at IS NULL",
-            OPEN_STATES,
+            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
+            "WHERE state != 'submitted' AND send_state = 'none' "
+            "AND (post_attempted_at IS NOT NULL OR post_attempts > 0)"
+        )
+        # « accepté » avec un envoi daté mais sans confirmation : l'ancienne
+        # version a pu renvoyer sans réponse. Mieux vaut le signaler que de
+        # conclure à un succès.
+        self.db.execute(
+            "UPDATE deliveries SET send_state = 'uncertain', generation = generation + 1 "
+            "WHERE state NOT IN ('submitted', 'pending') AND send_state = 'accepted' "
+            "AND post_attempted_at IS NOT NULL"
         )
 
     def get(self, post_url: str) -> Delivery | None:
@@ -434,10 +448,7 @@ class DeliveryService:
         if item is None:
             return
         if self._held(delivery):  # seulement relire la tâche, sans renvoyer
-            if (
-                delivery.post_attempted_at is not None
-                and time.time() >= delivery.post_attempted_at + self.uncertain_hold
-            ):
+            if time.time() >= (delivery.post_attempted_at or 0.0) + self.uncertain_hold:
                 await self._waiting_user(delivery, "envoi_incertain")
             else:
                 self._later(delivery, "waiting_rdt", delivery.detail)

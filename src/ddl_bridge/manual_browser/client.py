@@ -80,6 +80,8 @@ class ManualBrowser:
                     "/sessions", json=spec.model_dump(mode="json"), timeout=40
                 )
                 if response.status_code != 200 or not self.current(lease):
+                    if lease.closing:  # ouverte après la demande de fermeture
+                        await self._delete(lease)
                     raise BrowserError("navigateur_indisponible")
                 lease.ready = True
                 lease.last = time.monotonic()
@@ -122,17 +124,21 @@ class ManualBrowser:
             except httpx.HTTPError:
                 raise BrowserError("navigateur_indisponible") from None
 
+    async def _delete(self, lease: Lease) -> None:
+        try:
+            await self.http.delete(f"/sessions/{lease.remote}", timeout=12)
+        except httpx.HTTPError:
+            pass  # remote TTL and idle limit remain mandatory
+
     async def close_lease(self, lease: Lease):
         if lease.closing:
             await lease.closed.wait()
             return
         lease.closing = True
         try:
-            async with lease.lock:
-                try:
-                    await self.http.delete(f"/sessions/{lease.remote}", timeout=12)
-                except httpx.HTTPError:
-                    pass  # remote TTL and idle limit remain mandatory
+            # Sans le verrou du bail : une ouverture en cours peut le tenir
+            # longtemps, et la route appelante tient la barrière de configuration.
+            await self._delete(lease)
         finally:
             if self.leases.get(lease.interaction) is lease:
                 self.leases.pop(lease.interaction)

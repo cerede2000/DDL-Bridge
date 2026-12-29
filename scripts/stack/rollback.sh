@@ -90,8 +90,9 @@ except ValidationError as error:
 except Exception as error:
     sys.exit("providers.yaml illisible : " + type(error).__name__)'
 read_providers() {
-  if [ -n "$with_config" ]; then
-    [ ! -f "$backup/config/providers.yaml" ] || cat "$backup/config/providers.yaml"
+  # Absent de la sauvegarde, le fichier actuel reste en place.
+  if [ -n "$with_config" ] && [ -f "$backup/config/providers.yaml" ]; then
+    cat "$backup/config/providers.yaml"
   else
     docker run --rm --network none --user 0 -v "$config_mount:/c:ro" --entrypoint sh "$image" \
       -c '[ ! -f /c/providers.yaml ] || cat /c/providers.yaml'
