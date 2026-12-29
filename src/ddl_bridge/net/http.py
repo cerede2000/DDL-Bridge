@@ -93,29 +93,42 @@ MAX_OBSERVED = 32
 
 class QueueClock:
     """Temps passé à attendre le quota d'un domaine : il n'est pas imputé à la
-    source. Des attentes simultanées ne comptent qu'une fois, et la valeur est
+    source. Il ne compte que si aucune de ses requêtes n'est en cours, car une
+    source qui attend derrière elle-même est lente, pas lésée. La valeur est
     lisible pendant l'attente."""
 
     def __init__(self) -> None:
         self._total = 0.0
         self._waiting = 0
-        self._since = 0.0
+        self._running = 0
+        self._since: float | None = None  # début de l'attente en cours
+
+    def _change(self, waiting: int = 0, running: int = 0) -> None:
+        now = time.monotonic()
+        if self._since is not None:
+            self._total += now - self._since
+        self._waiting += waiting
+        self._running += running
+        self._since = now if self._waiting and not self._running else None
 
     def enter(self) -> None:
-        if not self._waiting:
-            self._since = time.monotonic()
-        self._waiting += 1
+        self._change(waiting=1)
 
     def leave(self) -> None:
-        self._waiting -= 1
-        if not self._waiting:
-            self._total += time.monotonic() - self._since
+        self._change(waiting=-1)
+
+    def start(self) -> None:
+        self._change(running=1)
+
+    def stop(self) -> None:
+        self._change(running=-1)
 
     def add(self, seconds: float) -> None:
         self._total += seconds
 
     def seconds(self) -> float:
-        return self._total + (time.monotonic() - self._since if self._waiting else 0.0)
+        current = 0.0 if self._since is None else time.monotonic() - self._since
+        return self._total + current
 
 
 queued_time: ContextVar[QueueClock | None] = ContextVar("ddl_http_queued", default=None)
@@ -280,6 +293,8 @@ class SafeHttp:
                     clock.enter()
                 try:
                     await semaphore.acquire()
+                    if clock is not None:
+                        clock.start()
                 finally:  # une attente interrompue compte aussi
                     if clock is not None:
                         clock.leave()
@@ -288,6 +303,8 @@ class SafeHttp:
                         method, url, headers, json_body, data, content, max_bytes, truncate
                     )
                 finally:
+                    if clock is not None:
+                        clock.stop()
                     semaphore.release()
             except (httpx.HTTPError, httpcore.ConnectError, OSError) as exc:
                 if attempt >= attempts:

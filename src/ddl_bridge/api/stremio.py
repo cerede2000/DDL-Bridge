@@ -306,6 +306,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     status = "group_limit" if walk.capped else "timeout" if walk.timed_out else "complete"
     shown: Counter[str | None] = Counter()
     examined = 0
+    kept = 0  # groupes utilisables retenus : la réponse en montre MAX_GROUPS au plus
     seen = 0  # groupes traités, vérifiés ou écartés faute de place
     # MediaFlow est le seul appel restant : borné, sans entamer la vérification.
     try:
@@ -316,10 +317,14 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
                 excluded.update(found.excluded)
                 for provider, counts in found.verdicts.items():
                     verdicts.setdefault(provider, Counter()).update(counts)
-                decided = walk.outcome(index, found) != "open"
-                if decided and examined >= MAX_GROUPS:
-                    status = "group_limit"
-                    break
+                outcome = walk.outcome(index, found)
+                # Une version morte ne prend pas la place d'une version utilisable.
+                if outcome == "usable":
+                    if kept >= MAX_GROUPS:
+                        status = "group_limit"
+                        break
+                    kept += 1
+                decided = outcome != "open"
                 examined += decided
                 resolution = group.primary.release.resolution
                 full = rules.max_results and len(streams) >= rules.max_results

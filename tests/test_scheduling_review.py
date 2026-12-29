@@ -1,4 +1,4 @@
-"""0.2.3 : les dix défauts relevés par la revue contradictoire, un test chacun."""
+"""0.2.3 : les défauts relevés par les deux revues contradictoires, un test chacun."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 import pytest
 
 from conftest import catalog_provider
-from ddl_bridge.net.http import RateLimited, SafeHttp
+from ddl_bridge.net.http import FetchError, RateLimited, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.resolve import schedule
 from ddl_bridge.sdk import Resolution, ResolutionState
@@ -310,7 +310,7 @@ async def test_a_temporary_refusal_is_not_recorded_as_dead(bridge_factory, tmp_p
     source.resolve = limited
     seen, total, _response, _items = await request(bridge, 0)
     source.resolve = original
-    bridge.services.db.execute("DELETE FROM resolutions")
+    bridge.services.db.execute("DELETE FROM resolutions")  # le refus mémorisé a expiré
     for offset in range(20, 80, 20):
         page, total, _response, _items = await request(bridge, offset)
         seen += page
@@ -337,3 +337,124 @@ async def test_many_known_verdicts_do_not_block_the_loop(bridge_factory, tmp_pat
     await request(bridge, 100, 100)
     watcher.cancel()
     assert longest < 0.5
+
+
+# -- seconde revue -------------------------------------------------------------
+
+
+async def test_dead_versions_do_not_use_up_the_stremio_limit(bridge_factory, tmp_path, media):
+    dead = video("top", "2160p", 30, media)
+    for version in dead:
+        version["links"] = [{"url": f"{media}/absent/{version['id']}.mp4"}]
+    bridge = await bridge_factory(
+        [
+            catalog_provider(tmp_path, dead, name="top"),
+            catalog_provider(tmp_path, video("low", "1080p", 10, media), name="low"),
+        ]
+    )
+    for _ in range(3):
+        assert len((await streams(bridge)).json()["streams"]) == 10
+
+
+async def test_a_source_waiting_behind_itself_is_still_slow(bridge_factory, tmp_path, monkeypatch):
+    async def mute(reader, writer):
+        await reader.read()
+
+    server = await asyncio.start_server(mute, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/x"
+    plan = [("t", "1080p", 1), ("ok", "720p", 1)]
+    bridge = await build(bridge_factory, tmp_path, monkeypatch, plan, budget=3)
+    bridge.services.registry.instances["t"].timeout = 0.3
+    client = SafeHttp(HostPolicy(("127.0.0.1",), frozenset({"127.0.0.1"})), bridge.services.limiter)
+
+    async def three_at_once(release):
+        await asyncio.gather(*(client.get(url) for _ in range(3)))  # le quota en admet 2
+
+    provider(bridge, "t").get_links = three_at_once
+    for _ in range(3):
+        await search(bridge)
+    assert bridge.services.resolver.circuit("t") == "pause_echecs"
+    await client.close()
+    server.close()
+
+
+def test_time_queued_behind_its_own_requests_is_not_charged_to_others(monkeypatch):
+    from ddl_bridge.net import http
+
+    now = 0.0
+    monkeypatch.setattr(http.time, "monotonic", lambda: now)
+    clock = http.QueueClock()
+    clock.enter()  # attend seule : compté
+    now = 1.0
+    clock.start()
+    clock.leave()
+    clock.enter()  # attend derrière sa propre requête : pas compté
+    now = 3.0
+    assert clock.seconds() == 1.0
+    clock.stop()
+    now = 4.0
+    assert clock.seconds() == 2.0
+
+
+@pytest.mark.parametrize("status", [502, 504])
+async def test_a_gateway_error_is_temporary(bridge_factory, tmp_path, monkeypatch, status):
+    bridge = await build_paged(bridge_factory, tmp_path, monkeypatch, 5)
+    source = provider(bridge, "catalogue")
+
+    async def gateway(release, candidate):
+        return Resolution(state=ResolutionState.UNAVAILABLE, detail=f"http_{status}")
+
+    source.resolve = gateway
+    _seen, total, response, _items = await request(bridge, 0)
+    assert total == 0 and response.headers["x-ddl-total-exact"] == "false"
+    left = bridge.services.db.fetchone("SELECT MAX(expires_at) AS e FROM resolutions")["e"]
+    assert left - time.time() <= 61
+
+
+async def test_temporary_refusals_filling_the_cap_do_not_end_the_search(
+    bridge_factory, tmp_path, monkeypatch
+):
+    plan = [("t", "2160p", 60)]
+    versions = releases("t", "2160p", 60) + releases("u", "1080p", 30)
+    bridge = await bridge_factory(
+        [catalog_provider(tmp_path, versions, name=plan[0][0])], max_qualify=20
+    )
+    source = provider(bridge, "t")
+    original = source.resolve
+
+    async def limited(release, candidate):
+        if "?tFilm" in candidate.url:
+            raise FetchError("coupure")
+        return await original(release, candidate)
+
+    source.resolve = limited
+    seen, offset = [], 0
+    for _ in range(12):
+        page, _total, response, _items = await request(bridge, offset)
+        seen += page
+        if (following := response.headers.get("x-ddl-next-offset")) is None:
+            break
+        offset = int(following)
+    assert len(seen) == len(set(seen)) == 30
+
+
+async def test_a_grab_is_not_held_by_a_plugin_slow_to_stop(bridge_factory, tmp_path, monkeypatch):
+    bridge = await build_paged(bridge_factory, tmp_path, monkeypatch, 1)
+    _seen, _total, _response, items = await request(bridge, 0)
+    link = items[0].find("enclosure").get("url")
+    bridge.services.registry.instances["catalogue"].timeout = 0.3
+    bridge.services.resolver._links.clear()
+
+    async def stubborn(release):
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(3)
+
+    provider(bridge, "catalogue").get_links = stubborn
+    started = time.monotonic()
+    response = await bridge.client.get(link.split(bridge.services.settings.public_url)[-1])
+    assert response.status_code != 200 and time.monotonic() - started < 1.5
+    for task in list(bridge.services.resolver._lingering):
+        task.cancel()
+    await asyncio.gather(*bridge.services.resolver._lingering, return_exceptions=True)

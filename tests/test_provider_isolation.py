@@ -369,9 +369,8 @@ async def test_the_share_is_for_the_source_not_for_each_version(
     setattr(provider, stage, fails_slowly)
     titles, headers, elapsed = await search(bridge, FILM)
     assert sources(titles) == ["saine1"] and elapsed < BUDGET
-    # En parallèle, les cinq verdicts « indisponible » tiennent dans le délai : la
-    # liste est alors exacte. Des pannes, elles, ne concluent rien.
-    assert headers["x-ddl-total-exact"] == ("false" if stage == "details" else "true")
+    # Ni une panne ni une erreur réseau ne concluent : le total n'est pas exact.
+    assert headers["x-ddl-total-exact"] == "false"
 
 
 async def test_a_source_slower_than_half_the_delay_is_not_penalised_for_its_neighbours(

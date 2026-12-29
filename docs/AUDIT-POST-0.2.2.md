@@ -49,6 +49,22 @@ reproduits, tous corrigés, un test chacun (`test_scheduling_review.py`).
 | 9 | Basse | Un refus passager notait la version morte | réexaminée à la page suivante |
 | 10 | Basse | Coût quadratique de l'ordonnanceur | fusion mémorisée par groupe |
 
+Une seconde relecture, ciblée sur ces correctifs, a trouvé six autres points,
+corrigés avec leurs tests.
+
+| # | Gravité | Défaut | Correctif |
+|---|---|---|---|
+| 1 | Haute | Stremio : 30 versions mortes en tête masquaient toutes les bonnes | seules les utilisables comptent |
+| 2 | Moyenne à haute | Une source morte lançant 3 requêtes parallèles n'était jamais mise en pause | attendre derrière soi n'est pas attendre le quota |
+| 3 | Moyenne | Un refus passager restait en cache jusqu'à 10 min ; un 502 notait la version morte | 60 s ; 502 et 504 passagers |
+| 4 | Moyenne à basse | Des refus passagers en tête arrêtaient la pagination | ils comptent comme une progression |
+| 5 | Basse | Total annoncé exact avec des versions mises de côté | dit inexact |
+| 6 | Basse | La remise attendait un plugin lent à s'interrompre | attente bornée |
+
+Reste du point 3 : une page demandée dans les 60 s relit le refus sans rappeler
+la source, pour ne pas la solliciter de nouveau. La version manque donc à cette
+pagination et revient à une recherche ultérieure.
+
 ## Vrai Prowlarr, Sonarr et Radarr
 
 Banc jetable `lab/pagination/` : Prowlarr 3.2.1.5871, Sonarr 4.0.20.3014,
@@ -65,6 +81,7 @@ le nombre attendu.
 
 - Quand le délai coupe la première page, Sonarr et Radarr n'en demandent pas
   d'autre ; la recherche suivante repart des verdicts acquis.
+- Un refus passager n'est réexaminé qu'après 60 s.
 - L'isolation est entre fournisseurs : deux versions bloquées d'un même
   fournisseur occupent ses deux places.
 - Au-delà de 16 fournisseurs ayant du travail, les places tournent et une source

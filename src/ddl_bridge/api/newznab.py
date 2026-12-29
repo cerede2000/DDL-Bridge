@@ -282,6 +282,8 @@ async def usable_groups(
     usable: list[Group] = []
     open_groups: list[Group] = []
     newly_dead: set[str] = set()
+    set_aside = 0  # refus peut-être passagers
+    progressed = False  # un de ces refus vient d'être constaté
     decided = 0
     for index, group in enumerate(todo):
         result = walk.result(index)
@@ -295,7 +297,10 @@ async def usable_groups(
         if outcome == "dead":
             # Un refus peut-être passager n'est pas noté : la page suivante la
             # réexamine. Il ne compte pas non plus dans le total.
-            if not result.transient:
+            if result.transient:
+                set_aside += 1
+                progressed |= bool(result.work)
+            else:
                 newly_dead |= {m.id for m in group.members}
         # Version principale retirée entre-temps : son lien ne serait pas honoré.
         elif outcome == "usable" and not services.resolver.retired(group.primary):
@@ -312,7 +317,7 @@ async def usable_groups(
     # nombre de places de pagination. Un curseur conserve le nombre réellement
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
     total = previous + len(usable) + len(remaining)
-    idle = not usable and not newly_dead  # aucune progression sur cette page
+    idle = not usable and not newly_dead and not progressed  # aucune progression
     next_offset = None
     if remaining and len(usable) >= skip:
         returned = previous + len(usable)
@@ -364,7 +369,7 @@ async def usable_groups(
         "offset": previous if cursor is not None else offset,
         "total_upper_bound": total,
         "next_offset": next_offset,
-        "total_exact": not remaining and not walk.unverified(),
+        "total_exact": not remaining and not set_aside and not walk.unverified(),
         "sources_stalled": walk.left_behind(),
         "groups_remaining": len(remaining),
         "groups_returned": len(page),

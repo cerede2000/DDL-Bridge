@@ -16,9 +16,12 @@
   à sa source.
 - **Pause injustifiée** : attendre le quota réseau d'un domaine ne compte plus
   comme une panne de la source.
-- **Refus passager** (débit limité, réseau, délai) : la version n'est plus tenue
-  pour morte sur les pages suivantes.
-- **Stremio** : la réponse reste bornée à 30 groupes d'un appel au suivant.
+- **Refus passager** (débit limité, réseau, délai, 502, 504) : la version n'est
+  plus tenue pour morte, le total n'est pas dit exact, et le verdict n'est gardé
+  que 60 s (au lieu de 10 min pour une erreur réseau).
+- **Stremio** : la réponse reste bornée à 30 versions utilisables d'un appel au
+  suivant ; des versions mortes n'en prennent pas la place.
+- **Remise** : un plugin lent à s'interrompre ne retient plus la réponse.
 
 ### Changé
 - Vérification en parallèle : deux à la fois par fournisseur au plus, seize par

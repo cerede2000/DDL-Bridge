@@ -103,8 +103,13 @@ appel rejoint ou interrompu dans la file. Un délai de fournisseur dépassé sur
 court que cette moitié : une source muette n'y est pas mise en pause.
 
 Une vérification interrompue parce qu'elle ne servait plus n'est pas un
-dépassement. Un refus peut-être passager (débit limité, réseau, délai) écarte la
-version de la page sans la noter morte : la page suivante la réexamine.
+dépassement. Le temps passé à attendre derrière ses propres requêtes reste celui
+de la source.
+
+Un refus peut-être passager (débit limité, réseau, délai, 502, 504) écarte la
+version sans la noter morte et le total n'est pas dit exact. Le verdict reste en
+cache 60 s : une page demandée dans cet intervalle le relit sans rappeler la
+source, et la version n'est réexaminée qu'ensuite.
 
 La charge totale vaut demandes simultanées × 16 au pire, bornée en pratique par
 les quotas par domaine.
