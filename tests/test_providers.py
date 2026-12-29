@@ -300,3 +300,32 @@ async def test_remote_http_explicit_search_outcome(load, fake, monkeypatch, stat
     result = await provider.search(query())
     assert result.status == status
     assert len(result.releases) == (0 if status == "verification_required" else 1)
+
+
+def test_instance_fingerprints_are_those_of_the_previous_release(tmp_path):
+    """Calculées avec 270489f : un écart retirerait toutes les références (GUID,
+    NZB émis, remises RDT) à la mise à jour."""
+    registry = ProviderRegistry(DomainLimiter(1))
+    registry.load(
+        tmp_path,
+        [
+            {
+                "id": "cat",
+                "type": "json_catalog",
+                "enabled": True,
+                "config": {"path": "/config/cat.json"},
+            },
+            {
+                "id": "far",
+                "type": "remote_http",
+                "enabled": True,
+                "domains": ["p.example.org"],
+                "allow_http2": True,
+                "config": {"url": "https://p.example.org"},
+            },
+        ],
+    )
+    assert {name: instance.fingerprint for name, instance in registry.instances.items()} == {
+        "cat": "51d336615c97999ebb639457fe893b62928dd2e98e763a0f34d0a27e27ac8331",
+        "far": "c1ffe9d2797950e5febfea66fcedd42ef596daeff740c042a5fb98c6dff9f3ac",
+    }

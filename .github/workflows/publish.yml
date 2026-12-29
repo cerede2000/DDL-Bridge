@@ -43,9 +43,27 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
             type=raw,value=test,enable=${{ !startsWith(github.ref, 'refs/tags/v') || contains(github.ref, '-') }}
       - uses: docker/build-push-action@v7
+        id: build
         with:
           context: .
           platforms: linux/amd64
           push: true
+          build-args: REVISION=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # L'image relue depuis le registre : commit, démarrage et parcours complet.
+      - name: Vérifier l'image publiée
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          image="ghcr.io/cerede2000/ddl-bridge-fr@${DIGEST}"
+          docker pull "$image"
+          revision="$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+          test "$revision" = "$GITHUB_SHA"
+          DDL_BRIDGE_IMAGE="$image" scripts/smoke.sh
+          anonymous=non
+          token="$(curl -fsS 'https://ghcr.io/token?scope=repository:cerede2000/ddl-bridge-fr:pull' | jq -r .token || true)"
+          if curl -fsSI -o /dev/null -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
+            "https://ghcr.io/v2/cerede2000/ddl-bridge-fr/manifests/${DIGEST}"; then anonymous=oui; fi
+          echo "::notice title=Image publiée::digest=${DIGEST} revision=${revision} tirage_anonyme=${anonymous} h2_et_parcours=ok"

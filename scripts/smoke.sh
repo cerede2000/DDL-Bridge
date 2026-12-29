@@ -48,8 +48,19 @@ nzb="$(get "$nzb_url")"
 grep -q 'x-ddl-post' <<<"$nzb"
 ! grep -q '\.mp4' <<<"$nzb"
 
+# Console : page servie, données réservées à la clé, commit de l'image annoncé.
+adminkey="$(sed -n 's/^Clé de diagnostic      : //p' <<<"$keys")"
+get "$base/admin/" | grep -q 'login-form'
+get "$base/admin/static/app.js" | grep -q 'textContent'
+[ "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/admin/api/dashboard")" = 401 ]
+get -H "X-Api-Key: $adminkey" "$base/admin/api/dashboard" | grep -q '"database":{"ok":true'
+label="$(docker image inspect "$DDL_BRIDGE_IMAGE" \
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+get "$base/version" | grep -qF "\"revision\":\"$label\""
+
 logs="$("${compose[@]}" logs ddl-bridge)"
 ! grep -qF "$apikey" <<<"$logs"
 ! grep -qF "$token" <<<"$logs"
+! grep -qF "$adminkey" <<<"$logs"
 ! grep -qE ' (ERROR|Traceback)' <<<"$logs"
 echo "smoke : OK"
