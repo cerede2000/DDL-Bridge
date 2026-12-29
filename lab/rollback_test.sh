@@ -189,8 +189,9 @@ python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); ass
 # De nouveau la version courante : les « -f » du conteneur sont repris, et un
 # retour vers elle remet le profil dans le dossier dédié.
 profiles_env() {
-  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q ddl-bridge)" |
-    grep -qx 'PROFILES_DIR=/profiles'
+  local env
+  env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q ddl-bridge)")"
+  grep -qx 'PROFILES_DIR=/profiles' <<<"$env"
 }
 sleep 1
 bash "$repo/scripts/stack/update.sh" "$registry/ddl-bridge-fr:apres" "$stack" >/dev/null
