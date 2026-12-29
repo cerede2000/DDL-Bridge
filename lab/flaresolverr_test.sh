@@ -9,7 +9,13 @@ cd "$(dirname "$0")/flaresolverr"
 export DDL_BRIDGE_IMAGE
 chmod -R a+rX config pages.py
 compose=(docker compose -f compose.yaml)
-trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1' EXIT
+finish() {
+  local status=$?
+  # En cas d'échec, les journaux (sans clés par construction) disent pourquoi.
+  [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge >&2 || true
+  "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1
+}
+trap finish EXIT
 
 "${compose[@]}" up -d --wait --wait-timeout 180
 # « ! grep » ne fait pas échouer un script sous « set -e » : d'où cette fonction.
@@ -54,27 +60,27 @@ grep -q '^ok *rendu-lab' <<<"$allowed"
 refused="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://flaresolverr:8191/ || true)"
 grep -q 'not_allowed' <<<"$refused"
 
-# 3. La release écrite par JavaScript arrive dans Newznab.
-results="$(search 'Atelier Lumiere')"
-grep -q 'Atelier.Lumiere.2020' <<<"$results"
-grep -q '"rendered":' <<<"$(dashboard)"
-
-# 4. FlareSolverr arrêté : le bridge reste sain et les autres sources répondent.
+# 3. FlareSolverr arrêté : le bridge reste sain, les autres sources répondent et
+# la page non rendue ne donne aucune release.
 "${compose[@]}" stop flaresolverr >/dev/null
 grep -q 'Sintel.2010' <<<"$(search 'Sintel')"
 bridge ddl-bridge renderer-test >/dev/null 2>&1 && { echo "essai réussi sans service" >&2; exit 1; }
-empty="$(search 'Atelier Lumiere 2020')"
+empty="$(search 'Atelier Lumiere')"
 absent -q 'Atelier.Lumiere.2020' <<<"$empty"
 grep -q '"ok"' <<<"$(bridge /app/.venv/bin/python -c \
   'import urllib.request as u; print(u.urlopen("http://127.0.0.1:8787/healthz").read().decode())')"
 
-# 5. De retour, sans redémarrer le bridge : l'échec n'a pas été gardé en cache.
+# 4. De retour, sans redémarrer le bridge : l'échec n'a pas été gardé en cache et
+# la release écrite par JavaScript arrive dans Newznab.
 "${compose[@]}" start flaresolverr >/dev/null
 for _ in $(seq 60); do
   bridge ddl-bridge renderer-test >/dev/null 2>&1 && break
   sleep 2
 done
-grep -q 'Atelier.Lumiere.2020' <<<"$(search 'Atelier Lumiere 2020')"
+sleep 3 # au-delà de la courte durée des erreurs (CACHE_TTL_ERROR)
+results="$(search 'Atelier Lumiere')"
+grep -q 'Atelier.Lumiere.2020' <<<"$results"
+grep -q '"rendered":1' <<<"$(dashboard)"
 
 logs="$("${compose[@]}" logs ddl-bridge)"
 absent -qF "$apikey" <<<"$logs"

@@ -23,7 +23,7 @@ class LabJsProvider(Provider):
     async def search(self, query: SearchQuery) -> list[Release]:
         # La requête directe d'abord ; la page ne contient rien sans JavaScript.
         direct = await self.http.get(self.config.url)
-        if "data-release=" in direct.text:
+        if "data-release=" in direct.text():
             raise ProviderError("la page d'essai devrait exiger JavaScript")
         page = await self.renderer.render(self.config.url)
         if not page.ok:

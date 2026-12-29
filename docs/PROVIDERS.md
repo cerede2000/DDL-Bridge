@@ -211,7 +211,7 @@ from ddl_bridge.sdk import RenderStatus
 
 # Toujours essayer la requête directe d'abord.
 page = await self.http.get(url)
-if "resultats" not in page.text and self.renderer.available():
+if "resultats" not in page.text() and self.renderer.available():
     rendered = await self.renderer.render(url)
     if rendered.ok:
         html = rendered.html

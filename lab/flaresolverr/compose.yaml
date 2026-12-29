@@ -35,6 +35,8 @@ services:
       FLARESOLVERR_TIMEOUT_MS: "20000"
       FLARESOLVERR_MAX_CONCURRENCY: "1"
       MANUAL_BROWSER_ENABLED: "false"
+      # Une erreur est d'ordinaire gardée 60 s avant de réinterroger la source.
+      CACHE_TTL_ERROR: "2"
     volumes:
       - data:/data
       - ./config:/config:ro

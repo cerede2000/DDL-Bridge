@@ -131,7 +131,9 @@ docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 
 ## Quand ça échoue
 
 Une page non rendue n'est jamais comptée comme « aucun résultat », et une panne
-de FlareSolverr n'est pas reprochée au fournisseur.
+de FlareSolverr n'est pas reprochée au fournisseur. Comme toute erreur, la
+réponse est gardée 60 s (`CACHE_TTL_ERROR`) : la même recherche n'interroge de
+nouveau la source qu'ensuite.
 
 | Situation | Ce que voit la recherche | Effet |
 |---|---|---|
