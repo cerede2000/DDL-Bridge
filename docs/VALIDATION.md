@@ -22,7 +22,6 @@ Trois niveaux, à ne pas confondre :
 | Page « Lien protégé » jamais contournée ; miroir libre retenu | contrat | `test_outputs.py`, `test_resolve.py` |
 | HEAD vide puis 206, faux MP4, 416, 401 à 429, boucles | contrat | `test_resolve.py` |
 | SSRF, rebinding, métadonnées cloud, lectures bornées | contrat | `test_net.py`, `test_review.py` |
-| Navigateur filtré par le proxy de sortie | conteneurs (manuel) | FlareSolverr 3.5.2, page JavaScript locale |
 | Fournisseurs JSON, HTTP/WebDAV, Internet Archive, distant, plugin externe | contrat | `test_providers.py` |
 | Le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
 | Image non root, lecture seule, démarrage sans secret | conteneurs | `scripts/smoke.sh`, CI |

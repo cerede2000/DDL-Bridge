@@ -58,7 +58,6 @@ Dans `ddl-bridge`, ajouter ces variables (le modèle complet est
 
 ```yaml
       DDL_SEARCH_LANGUAGE: "fr-FR"
-      MANUAL_BROWSER_ENABLED: "false"
       FLARESOLVERR_ENABLED: "true"
       FLARESOLVERR_URL: "http://NOM:8191/v1"
       FLARESOLVERR_TIMEOUT_MS: "20000"
@@ -146,6 +145,9 @@ Le diagnostic ne télécharge rien et ne crée aucune tâche RDT.
 - RDT Client : les tâches en cours sont intactes, aucune nouvelle.
 
 ## 9. Retirer le navigateur manuel (après validation)
+
+À faire au plus tard avant toute mise à jour vers la 0.5.0, qui ne contient
+plus ce navigateur ni son proxy.
 
 Tant que ses blocs sont encore dans `compose.yml` :
 

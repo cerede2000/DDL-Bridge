@@ -1,5 +1,27 @@
 # Journal des versions
 
+## 0.5.0 — non publiée
+
+### Retiré
+- **Navigateur manuel embarqué** : image `-browser`, `manual-browser` et
+  `manual-egress`, overlay `compose.manual-browser.yaml`, vue dans la console.
+  La page « Validations » et l'ouverture de la page officielle restent.
+- Service `egress` et commande `egress-proxy` du profil Compose `browser` : le
+  filtre imposé à chaque rendu les remplaçait déjà.
+
+### Avant de mettre à jour
+- Si votre `compose.yml` a encore `manual-browser` ou `manual-egress`, retirez
+  ces deux services ([docs/RECETTE.md](docs/RECETTE.md), étape 9) : l'image
+  0.5.0 ne contient plus le code de `manual-egress`.
+- Si vous utilisez le profil `browser`, retirez le service `egress`.
+- Les variables `MANUAL_*` sont ignorées ; `interaction_browser_hosts` reste
+  accepté dans `providers.yaml`, sans effet.
+
+### Construction et essais
+- Les tests tournent en parallèle, un processus par cœur.
+- La publication ne mesure plus la couverture (la CI le fait à chaque demande de
+  fusion) et ne construit plus qu'une image.
+
 ## 0.4.0 — 2026-12-29
 
 ### Ajouté

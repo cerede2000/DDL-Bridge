@@ -37,23 +37,3 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["ddl-bridge", "healthcheck"]
 ENTRYPOINT ["ddl-bridge"]
 CMD ["serve"]
-
-# Optional image; standard bridge stays free of Chromium and Playwright.
-FROM runtime AS manual-browser
-USER root
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/manual-browser
-COPY --from=build /usr/local/bin/uv /usr/local/bin/uv
-RUN uv pip install --python /app/.venv/bin/python --no-deps \
-      playwright==1.62.0 pyee==13.0.1 greenlet==3.5.5 \
- && /app/.venv/bin/python -m playwright install --with-deps chromium \
- && rm -rf /var/lib/apt/lists/* \
- && chmod -R a+rX /opt/manual-browser
-COPY contrib/manual-browser/LICENSE-Playwright.txt /app/
-ENV HOME=/tmp
-USER 10001:10001
-HEALTHCHECK NONE
-ENTRYPOINT ["/app/.venv/bin/python", "-m", "ddl_bridge.manual_browser.server"]
-CMD []
-
-# Preserve existing default build/CI semantics.
-FROM runtime AS final

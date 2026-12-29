@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ddl-bridge-fr"
-version = "0.4.0"
+version = "0.5.0"
 description = "Indexeur DDL (Newznab via Prowlarr) et addon Stremio, avec remise des liens à RDT Client"
 requires-python = ">=3.12"
 license = "LicenseRef-Proprietary"
@@ -31,6 +31,7 @@ dev = [
     "mypy>=1.13",
     "types-pyyaml",
     "types-defusedxml",
+    "pytest-xdist>=3.6",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -40,6 +41,8 @@ packages = ["src/ddl_bridge"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
+# Un processus par cœur. « -n 0 » pour déboguer un essai dans un seul processus.
+addopts = "-n auto"
 
 [tool.ruff]
 line-length = 100

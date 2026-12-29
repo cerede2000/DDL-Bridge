@@ -1,11 +1,11 @@
 """Ligne de commande : ``serve`` (défaut), ``token``, ``keys``, ``check``,
-``renderer-test``, ``render-check``, ``egress-proxy`` (sortie du navigateur
-optionnel)."""
+``renderer-test``, ``render-check``."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import sys
 import urllib.request
@@ -36,6 +36,11 @@ def _serve(settings: Settings) -> None:
 
     from ddl_bridge.api.app import create_app
 
+    if os.environ.get("MANUAL_BROWSER_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+        logging.getLogger("ddl_bridge").warning(
+            "MANUAL_BROWSER_ENABLED est ignorée : le navigateur manuel a été retiré en 0.5.0. "
+            "Les services manual-browser et manual-egress peuvent être supprimés."
+        )
     uvicorn.run(
         create_app(build_services(settings)),
         host=settings.bind_host,
@@ -184,25 +189,6 @@ async def _render_check(settings: Settings, provider: str, url: str, marker: str
     return 0 if result.get("ok") else 1
 
 
-def _csv(value: str) -> tuple[str, ...]:
-    return tuple(part.strip().lower() for part in value.split(",") if part.strip())
-
-
-async def _egress(env) -> None:
-    from ddl_bridge.net.egress import EgressProxy
-    from ddl_bridge.net.safety import HostPolicy
-
-    allowed = env.get("EGRESS_ALLOWED_HOSTS") or env.get("FLARESOLVERR_ALLOWED_HOSTS", "")
-    policy = HostPolicy(_csv(allowed), frozenset(_csv(env.get("EGRESS_PRIVATE_HOSTS", ""))))
-    ports = frozenset(int(p) for p in _csv(env.get("EGRESS_PORTS", "80,443")))
-    server = await EgressProxy(policy, ports).serve(
-        "0.0.0.0",  # noqa: S104 - réseau interne dédié
-        int(env.get("EGRESS_PORT", "3128")),
-    )
-    async with server:
-        await server.serve_forever()
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ddl-bridge")
     commands = parser.add_subparsers(dest="command")
@@ -214,7 +200,6 @@ def main(argv: list[str] | None = None) -> int:
     render_check.add_argument("--provider", required=True)
     render_check.add_argument("--url", required=True)
     render_check.add_argument("--marker", required=True)
-    commands.add_parser("egress-proxy", help="proxy filtrant du navigateur optionnel")
     renderer = commands.add_parser("renderer-test", help="essaie le service de rendu JavaScript")
     renderer.add_argument("--provider", help="essayer l'accès de ce fournisseur")
     renderer.add_argument("--url", help="une page d'un domaine de ce fournisseur")
@@ -231,11 +216,6 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if reply.status == 200 else 1
         except OSError:
             return 1
-
-    if args.command == "egress-proxy":
-        configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
-        asyncio.run(_egress(os.environ))
-        return 0
 
     settings = load_settings()
     configure_logging(settings.log_level)

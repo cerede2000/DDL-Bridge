@@ -62,10 +62,3 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; display: flex; fle
   dl { grid-template-columns: 1fr; }
   dd { margin-bottom: .4rem; }
 }
-
-/* Isolated manual browser */
-.manual-browser { width: 100%; min-width: 0; display: grid; gap: .75rem; }
-.manual-browser-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-.manual-browser-toolbar input { flex: 1 1 18rem; min-width: 0; }
-.manual-browser-screen { width: 100%; aspect-ratio: 14 / 9; display: block; background: #101318; border: 1px solid #6b7280; border-radius: .4rem; cursor: crosshair; touch-action: none; user-select: none; }
-.manual-browser-screen:focus-visible { outline: 3px solid #4f9ade; outline-offset: 3px; }

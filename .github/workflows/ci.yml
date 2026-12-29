@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Un nouvel envoi rend le précédent inutile.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest

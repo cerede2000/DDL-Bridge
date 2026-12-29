@@ -114,7 +114,8 @@ Validation locale :
 - [x] Vrai FlareSolverr 3.5.2, banc des Arr, retour arrière depuis la 0.3.0.
 - [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
 - [ ] Recette par l'utilisateur.
-- [ ] Retrait du navigateur manuel, build et tests plus courts.
+- [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
+- [ ] Publication de la 0.5.0, sur accord.
 
 ## Stabilisation 0.2.3 (2026-12-29)
 
@@ -163,4 +164,5 @@ Docker à faire. Aucune publication/deploiement.
 - [x] Revue de sécurité (Opus) du rendu filtré : huit défauts corrigés.
 - [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
 - [ ] Recette par l'utilisateur.
-- [ ] Retrait du navigateur manuel, build et tests plus courts.
+- [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
+- [ ] Publication de la 0.5.0, sur accord.

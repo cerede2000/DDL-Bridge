@@ -55,6 +55,8 @@ class InstanceConfig(BaseModel):
     allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
     interaction_url: str = ""
+    # Sans effet depuis la 0.5.0 (navigateur manuel retiré) : toujours accepté
+    # pour qu'un providers.yaml existant reste valide.
     interaction_browser_hosts: tuple[str, ...] = ()
     # Langue des titres cherchés chez ce fournisseur ; absente : groupe puis globale.
     search_language: str | None = None
@@ -63,15 +65,6 @@ class InstanceConfig(BaseModel):
     @classmethod
     def _search_language(cls, value: str | None) -> str | None:
         return normalize_language(value) if value and value.strip() else None
-
-    @field_validator("interaction_browser_hosts")
-    @classmethod
-    def _browser_hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        from ddl_bridge.manual_browser.protocol import MAX_HOSTS, valid_host
-
-        if len(value) >= MAX_HOSTS or any(not valid_host(h) for h in value):
-            raise ValueError("noms DNS explicites requis")
-        return tuple(dict.fromkeys(value))
 
     @field_validator("interaction_url")
     @classmethod

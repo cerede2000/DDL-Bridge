@@ -1,5 +1,7 @@
 # Validation humaine, reprise de session et sélection d'éditions
 
+> Depuis la 0.5.0, le navigateur embarqué décrit dans ce document est retiré.
+
 Branche isolée `feature/interaction-delivery`, base `c31dc19` (0.2.2).
 Ce lot complète [INTERACTION-DELIVERY-LAB.md](INTERACTION-DELIVERY-LAB.md).
 Il ne remplace pas les correctifs de la branche Claude : fusion/rebase et
@@ -158,7 +160,7 @@ migrée sans validation. Ne jamais réémettre aveuglément une remise incertain
 ## Mise à jour — navigateur embarqué
 
 L'overlay optionnel et son interface intégrée sont maintenant implémentés.
-Voir [MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md) pour le périmètre,
+Le document du navigateur embarqué (retiré en 0.5.0) décrivait le périmètre,
 les deux images et les contrôles. Les descriptions précédentes de
 l'ouverture externe restent valables pour le mode de compatibilité.
 Le test Chromium réel et l'intégration spécifique des plugins restent

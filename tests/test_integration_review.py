@@ -1,24 +1,18 @@
-"""Défauts trouvés à la relecture de la livraison « navigateur et interactions »."""
+"""Défauts trouvés à la relecture de la livraison « interactions »."""
 
 from __future__ import annotations
 
 import asyncio
 import time
 
-import httpx
 import pytest
 
 from conftest import catalog_provider
 from ddl_bridge.integrations import rdt as rdt_module
-from ddl_bridge.manual_browser.protocol import verify_grant
-from ddl_bridge.manual_browser.server import Chromium, Manager, create_app
 from ddl_bridge.sdk import InteractionRequired, InteractionSignal
-from test_manual_browser import Driver, login, spec
 from test_rdt import grab, only, process, rdt_settings, release
 
 KEY = {"X-Api-Key": "admin-key"}
-BROWSER_KEY = "b" * 40
-EGRESS_KEY = "e" * 40
 LOGIN = InteractionSignal(stage="login", reason="session_expired")
 
 
@@ -238,110 +232,17 @@ async def test_uncertain_without_a_date_still_asks_for_help(bridge_factory, tmp_
     assert not rdt.link_posts
 
 
-async def test_closing_does_not_wait_for_a_slow_browser_start():
-    from ddl_bridge.manual_browser.client import ManualBrowser
-
-    browser = ManualBrowser("http://sidecar", BROWSER_KEY)
-    await browser.http.aclose()
-    browser.http = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
-        base_url="http://sidecar",
-    )
-    lease = browser.allocate("a" * 32, 1, "admin", "f", time.time() + 60)
-    async with lease.lock:  # une ouverture en cours
-        await asyncio.wait_for(browser.close_lease(lease), 1)
-    assert not browser.leases
-    await browser.close()
-
-
 async def test_interaction_loop_survives_a_failure(bridge_factory, tmp_path, monkeypatch):
     bridge = await bridge_factory([catalog_provider(tmp_path, [release()])])
     services = bridge.services
     seen = []
 
-    async def reap():
+    def expire():
         seen.append(1)
         if len(seen) > 1:
             services._stop.set()
         raise RuntimeError("panne")
 
-    monkeypatch.setattr(services, "reap_browsers", reap)
+    monkeypatch.setattr(services.interactions, "expire", expire)
     await asyncio.wait_for(services._interaction_loop(), 5)
     assert len(seen) == 2
-
-
-async def test_browser_receives_a_grant_not_the_signing_key(bridge_factory, tmp_path, monkeypatch):
-    cfg = catalog_provider(
-        tmp_path,
-        [release()],
-        domains=["example.test"],
-        interaction_url="https://example.test/account",
-    )
-    bridge = await bridge_factory(
-        [cfg],
-        manual_browser_enabled=True,
-        manual_browser_key=BROWSER_KEY,
-        manual_egress_key=EGRESS_KEY,
-    )
-    services = bridge.services
-    driver = Driver()
-    entered, release_browser = asyncio.Event(), asyncio.Event()
-    opening = driver.open
-
-    async def slow(request):
-        entered.set()
-        await release_browser.wait()
-        return await opening(request)
-
-    driver.open = slow
-    await services.manual_browser.http.aclose()
-    services.manual_browser.http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=create_app(BROWSER_KEY, Manager(driver))),
-        base_url="http://sidecar",
-        headers={"Authorization": f"Bearer {BROWSER_KEY}"},
-    )
-
-    async def addresses(*args):
-        return ["93.184.216.34"]
-
-    monkeypatch.setattr("ddl_bridge.net.safety.resolve_host", addresses)
-    instance = services.registry.get("catalogue")
-    services.interactions.record_before(
-        kind="search",
-        member="recherche",
-        provider=instance.id,
-        profile="default",
-        fingerprint=services.interaction_fingerprint(instance, "default"),
-        account_scope="compte",
-        signal=LOGIN,
-        title="Synthétique",
-    )
-    row = services.interactions.list()[0]
-    headers = await login(bridge.client)
-    request = asyncio.create_task(
-        bridge.client.post(
-            "/admin/api/interactions/browser/open",
-            json={"id": row["id"], "generation": row["generation"]},
-            headers=headers,
-        )
-    )
-    await asyncio.wait_for(entered.wait(), 3)
-
-    async def reload():
-        async with services.configuration.write():
-            pass
-
-    await asyncio.wait_for(reload(), 1)  # le lancement ne retient pas la barrière
-    release_browser.set()
-    assert (await asyncio.wait_for(request, 3)).status_code == 200
-    sent = driver.opened[0]
-    assert verify_grant(EGRESS_KEY, sent.grant, sent.id, "example.test")
-
-
-async def test_browser_without_key_or_grant_refuses_to_open():
-    try:
-        await Chromium().open(spec())
-    except ValueError as exc:
-        assert "laissez-passer" in str(exc)
-    else:
-        raise AssertionError("ouverture sans laissez-passer")

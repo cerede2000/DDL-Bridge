@@ -19,7 +19,6 @@ services:
       # À REPRENDRE : toutes vos variables actuelles (PUBLIC_URL, clés, RDT_…).
       DDL_SEARCH_LANGUAGE: "fr-FR"
       # TMDB_LANGUAGE: "fr-FR"          # facultative
-      MANUAL_BROWSER_ENABLED: "false"
       FLARESOLVERR_ENABLED: "true"
       FLARESOLVERR_URL: "http://flaresolverr:8191/v1"   # nom de VOTRE conteneur
       FLARESOLVERR_TIMEOUT_MS: "20000"

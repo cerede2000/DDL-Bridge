@@ -102,13 +102,3 @@ Les images citées par `compose.yaml` et par le banc (FlareSolverr, RDT Client,
 Prowlarr, Sonarr, Radarr, AIOStreams) sont tirées de leurs éditeurs et gardent
 leurs licences. Les autres dépôts étudiés n'ont servi qu'à comprendre des
 contrats d'interface ; aucun code n'en est copié (`docs/upstream.md`).
-
-## Optional manual browser
-
-Playwright 1.62.0 (Apache-2.0) is installed only in the optional browser image.
-The Docker seccomp profile is copied verbatim from
-https://github.com/microsoft/playwright/blob/v1.62.0/utils/docker/seccomp_profile.json
-(blob fddc05fb520affb145404e6f6f647ca96af8087d); see
-`contrib/manual-browser/LICENSE-Playwright.txt`. The optional wheel dependencies pyee 13.0.1 (MIT) and greenlet 3.5.5 (MIT)
-retain their packaged licenses. Chromium and OS dependencies retain their
-upstream bundled licenses and notices.

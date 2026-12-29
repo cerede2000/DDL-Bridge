@@ -114,8 +114,8 @@ de `private_hosts` et de l'adresse configurée d'une intégration.
   adresse avec identifiants, fragment ou paramètre qui ressemble à un secret
   (`sid`, `token`, `apikey`, `ticket`, `sig`, `;jsessionid=`…) est refusée.
 
-FlareSolverr seul ne permet pas de résoudre un CAPTCHA à la main, et le
-navigateur manuel (facultatif, voir `ADMIN.md`) n'est plus nécessaire.
+FlareSolverr ne permet pas de résoudre un CAPTCHA à la main : la console
+propose d'ouvrir la page officielle dans votre navigateur (voir `ADMIN.md`).
 
 ## Essayer
 

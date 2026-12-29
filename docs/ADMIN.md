@@ -100,11 +100,10 @@ les plugins Python : préférez le dossier dédié.
 - Si le bridge est publié sur Internet pour Stremio, **n'exposez pas `/admin`
   ni `/diagnostics`** : bloquez ces chemins au proxy.
 
-## Navigateur manuel embarqué (optionnel)
+## Validations officielles
 
-L'overlay `compose.manual-browser.yaml` ajoute un Chromium isolé accessible
-depuis Validations. Les images et entrées utilisateur passent par la
-console authentifiée. La configuration par fournisseur, les limites,
-la construction et la recette sont dans
-[MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md). La reprise doit toujours
-être confirmée par le fournisseur ; aucun export de cookie ni jeton.
+Quand une source exige une action humaine, la page « Validations » la liste.
+La console ouvre la page officielle (`interaction_url` du fournisseur) dans
+votre navigateur ; la reprise doit être confirmée par le fournisseur. Aucun
+cookie ni jeton n'est exporté. Le Chromium embarqué des versions 0.3.x et 0.4.x
+a été retiré en 0.5.0.

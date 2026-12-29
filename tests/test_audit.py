@@ -444,12 +444,11 @@ def test_notices_are_shipped_in_the_image():
         header, _, body = stage.partition("\n")
         parent, _, name = header.split()
         stages[name] = stages.get(parent, "") + "\n" + body
-    for target in ("manual-browser", "final"):
-        for name in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
-            assert f"!{name}" in ignore
-            assert re.search(rf"^COPY .*{re.escape(name)}", stages[target], re.MULTILINE), name
-    assert "COPY contrib/manual-browser/LICENSE-Playwright.txt" in stages["manual-browser"]
-    assert "playwright install" not in stages["final"]
+    final = stages[list(stages)[-1]]  # l'image livrée
+    for name in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
+        assert f"!{name}" in ignore
+        assert re.search(rf"^COPY .*{re.escape(name)}", final, re.MULTILINE), name
+    assert "playwright" not in dockerfile.lower()
 
 
 def test_project_licence_is_stated():

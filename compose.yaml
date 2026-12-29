@@ -29,23 +29,9 @@ services:
       - ${CONFIG_PATH:-./config}:/config:ro
     networks: [default, browser]
 
-  # -- Profil « browser » : rendu JavaScript optionnel (docker compose --profile browser) --
-
-  egress:
-    <<: *hardening
-    profiles: [browser]
-    image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
-    build: .
-    command: [egress-proxy]
-    mem_limit: 128m
-    environment:
-      # Ce proxy filtre par sa propre liste : elle doit nommer les domaines.
-      EGRESS_ALLOWED_HOSTS: ${FLARESOLVERR_ALLOWED_HOSTS:-}
-      EGRESS_PRIVATE_HOSTS: ${EGRESS_PRIVATE_HOSTS:-}
-      EGRESS_PORTS: ${EGRESS_PORTS:-80,443}
-    healthcheck:
-      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 2)"]
-    networks: [default, browser]
+  # -- Profil « browser » : un FlareSolverr local (docker compose --profile browser) --
+  # Inutile avec un FlareSolverr déjà installé. Il n'a pas d'accès extérieur :
+  # tout son trafic passe par le filtre que le bridge lui impose.
 
   flaresolverr:
     profiles: [browser]
@@ -56,11 +42,7 @@ services:
     mem_limit: 1g
     shm_size: 256m
     environment:
-      # Le bridge impose son propre filtre à chaque rendu. Ce proxy reste le
-      # réglage par défaut du navigateur pour toute autre demande.
-      PROXY_URL: http://egress:3128
       LOG_LEVEL: info
-    depends_on: [egress]
     networks: [browser]
 
 volumes:

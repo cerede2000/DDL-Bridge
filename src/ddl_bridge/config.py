@@ -21,8 +21,6 @@ SECRET_NAMES = (
     "RDT_PASSWORD",
     "NOTIFY_WEBHOOK_URL",
     "MEDIAFLOW_API_PASSWORD",
-    "MANUAL_BROWSER_KEY",
-    "MANUAL_EGRESS_KEY",
 )
 DEFAULT_HOSTERS = (
     "rapidgator.net,rg.to,nitroflare.com,nitro.download,ddownload.com,ddl.to,"
@@ -100,11 +98,6 @@ class Settings(BaseModel):
     admin_ui_enabled: bool = True  # console sous /admin, protégée par ADMIN_API_KEY
     admin_session_ttl: int = Field(8 * 3600, ge=300, le=7 * 86400)
 
-    manual_browser_enabled: bool = False
-    manual_browser_url: str = "http://manual-browser:8790"
-    manual_browser_key: str = ""
-    manual_egress_key: str = ""  # signe les accès du navigateur au proxy de sortie
-
     # Langue des titres cherchés ; surchargeable par fournisseur ou par groupe.
     ddl_search_language: str = DEFAULT_SEARCH_LANGUAGE
     # Langue demandée à TMDB ; vide : la langue de recherche globale.
@@ -136,9 +129,7 @@ class Settings(BaseModel):
         "rdt_supported_hosters", "rdt_categories", "flaresolverr_allowed_hosts", mode="before"
     )(_csv)
 
-    @field_validator(
-        "internal_url", "public_url", "release_base_url", "rdt_base_url", "manual_browser_url"
-    )
+    @field_validator("internal_url", "public_url", "release_base_url", "rdt_base_url")
     @classmethod
     def _check_url(cls, value: str) -> str:
         if not value:

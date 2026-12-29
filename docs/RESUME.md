@@ -17,10 +17,9 @@ Créer le bundle : `scripts/bundle.sh`.
 
 0.4.0 publiée : commit `f00a590`, `ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590`
 (`sha256:3c05d9f0c0ab…`), PR 2 à jour, non fusionnée.
-Ensuite, demandé par Benjamin le 2026-12-29 à 21:11 : retirer le navigateur
-manuel devenu inutile (code, image, Compose, essais, publication) sans toucher au
-filtre du rendu FlareSolverr, et raccourcir le build et les tests sans en
-supprimer d'utile (suite lancée deux fois, tests en parallèle).
+0.5.0 (demandée le 2026-12-29 à 21:11) : navigateur manuel retiré, essais en
+parallèle. Poussée sur la branche, **image non publiée** : l'autorisation de
+publication couvrait la 0.4.0, demander avant `publish/…`.
 Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
 l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
 Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
