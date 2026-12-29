@@ -68,5 +68,6 @@ Validation locale :
       releases, NZB, remises et empreintes identiques.
 - [x] Image locale et banc Prowlarr / Sonarr / Radarr / RDT / AIOStreams /
       MediaFlow.
+- [x] Image `:sha-98e14d6` publiée (GitHub Actions 52495790563).
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
