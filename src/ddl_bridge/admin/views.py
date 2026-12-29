@@ -223,6 +223,38 @@ def rdt(services: Services, limit: int = 100) -> dict:
     }
 
 
+def stream(services: Services) -> dict:
+    """État du parcours Stream et du cache : compteurs et motifs, aucune adresse."""
+    last = services.last_qualification.get("stremio", {})
+    verdicts = last.get("resolution_verdicts", {})
+    sources = []
+    for instance in services.registry.instances.values():
+        counts = verdicts.get(instance.id, {})
+        sources.append(
+            {
+                "id": instance.id,
+                "outputs": sorted(instance.manifest.outputs),
+                "direct": counts.get("playable_http", 0) + counts.get("playable_hls", 0),
+                "hoster": counts.get("hoster_link", 0),
+            }
+        )
+    on_demand = services.stream
+    cache = services.cache
+    return {
+        "alldebrid": {"enabled": True, **on_demand.status()} if on_demand else {"enabled": False},
+        "sources": sources,
+        "last_search": {
+            "status": last.get("status", ""),
+            "streams": last.get("streams_returned"),
+            "excluded": last.get("excluded_candidates", {}),
+        },
+        "cache": {"enabled": True, **cache.status()}
+        if cache
+        else {"enabled": False, "refusal": services.cache_refusal},
+        "player": services.player.status(),
+    }
+
+
 def settings_summary(services: Services) -> dict:
     """Réglages effectifs ; les secrets sont seulement dits présents ou absents."""
     values = services.settings.model_dump(mode="json")

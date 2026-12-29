@@ -205,6 +205,7 @@ class Services:
                 on_change=self._update_hosters,
             )
         self.cache = None
+        self.cache_refusal = ""  # pourquoi le cache demandé ne tourne pas
         self.player = Meter()
         if settings.stream_cache_enabled:
             gib = 1024**3
@@ -219,7 +220,7 @@ class Services:
             )
             self.cache.start()
             if self.cache.disabled:
-                self.cache = None
+                self.cache_refusal, self.cache = self.cache.disabled, None
         self._webhook = None
         if settings.notify_webhook_url:
             host = urlsplit(settings.notify_webhook_url).hostname or ""

@@ -240,6 +240,12 @@ async def rdt(request: Request) -> Response:
     return JSONResponse(views.rdt(services))
 
 
+@router.get("/api/stream")
+async def stream(request: Request) -> Response:
+    services, _, _ = _guard(request)
+    return JSONResponse(views.stream(services))
+
+
 @router.get("/api/maintenance")
 async def maintenance(request: Request) -> Response:
     services, _, _ = _guard(request)

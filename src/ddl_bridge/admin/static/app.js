@@ -493,6 +493,45 @@ async function rdt() {
   ];
 }
 
+// -- Stream et cache disque --------------------------------------------------
+
+async function stream() {
+  const data = await api("stream");
+  const debrid = data.alldebrid;
+  const cache = data.cache;
+  const list = (counts) => Object.entries(counts || {}).map(([k, v]) => `${k} : ${v}`).join(", ") || "aucun";
+  const median = (values) => (values && values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null);
+  const seconds = (v) => (v === null ? "—" : `${v} s`);
+  const onDemand = debrid.enabled
+    ? card("AllDebrid pour le Stream", pairs([["État", debrid.refusal || "prêt"], ["Hébergeurs connus", debrid.hosters],
+      ["Domaines au quota épuisé", debrid.quota_exhausted_domains], ["Préparations en attente", debrid.pending],
+      ["Fichiers débloqués en mémoire", debrid.ready], ["Déblocages", debrid.unlocks],
+      ["Délai médian de déblocage", seconds(median(debrid.resolution_seconds))], ["Refus et erreurs", list(debrid.errors)]]))
+    : card("AllDebrid pour le Stream", h("p", { class: "dim" }, "Intégration désactivée (STREAM_ALLDEBRID_ENABLED)."));
+  const disk = cache.enabled
+    ? card("Cache disque", pairs([["Utilisé", `${size(cache.used_bytes)} sur ${size(cache.max_bytes)}`],
+      ["Plafond par session", size(cache.session_max_bytes)], ["Taille d'un bloc", size(cache.block_bytes)],
+      ["Fichiers", cache.files], ["Blocs gardés", cache.blocks], ["Lecteurs actifs", cache.active_readers],
+      ["Octets servis du cache", size(cache.cache_bytes)], ["Octets lus en amont", size(cache.upstream_bytes)],
+      ["Blocs évincés", cache.evictions], ["Blocs non gardés", cache.not_stored], ["Fichiers expirés", cache.expired_files],
+      ["Adresses renouvelées", cache.renewals], ["Invalidations", cache.invalidations],
+      ["Lectures d'avance abandonnées", cache.cancelled_fetches], ["Erreurs disque", cache.disk_errors], ["Erreurs de lecture", list(cache.errors)]]))
+    : card("Cache disque", h("p", { class: "dim" }, cache.refusal ? `Cache demandé mais désactivé : ${cache.refusal}.` : "Cache désactivé (STREAM_CACHE_ENABLED)."));
+  const rate = median(data.player.player_bytes_per_second);
+  return [
+    h("h1", null, "Stream"),
+    h("p", { class: "dim" }, "Le Stream ne crée jamais de tâche dans RDT Client. Aucune adresse n'est affichée ici."),
+    onDemand,
+    disk,
+    card("Lecteurs", pairs([["Réponses servies", data.player.responses], ["Octets envoyés", size(data.player.player_bytes)],
+      ["Premier octet (médiane)", seconds(median(data.player.first_byte_seconds))], ["Débit (médiane)", rate ? `${size(rate)}/s` : "—"]])),
+    card("Dernière recherche Stremio", pairs([["État", data.last_search.status || "aucune"], ["Flux rendus", data.last_search.streams ?? "—"],
+      ["Candidats écartés", list(data.last_search.excluded)]]),
+      table(["Source", "Sorties", "Liens directs vérifiés", "Liens d'hébergeur"],
+        data.sources.map((s) => [s.id, s.outputs.join(", "), s.direct, s.hoster]), "Aucune source.")),
+  ];
+}
+
 // -- Validations officielles -------------------------------------------------
 
 async function interactions() {
@@ -561,7 +600,7 @@ async function maintenance() {
 
 // -- Navigation --------------------------------------------------------------
 
-const pages = { tableau: dashboard, fournisseurs: providers, recherche: search, cache, profils: profiles, interactions, rdt, maintenance };
+const pages = { tableau: dashboard, fournisseurs: providers, recherche: search, cache, profils: profiles, interactions, rdt, stream, maintenance };
 let rendering = 0;
 
 async function render() {

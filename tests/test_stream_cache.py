@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
+import uvicorn
 
+from ddl_bridge.api.app import create_app
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.stream.cache import BlockCache, CacheError, Source
@@ -189,10 +193,22 @@ async def test_a_source_ignoring_ranges_is_not_downloaded_whole(cached, debrid):
     assert bridge.services.cache.status()["used_bytes"] == 0
 
 
+async def test_the_console_reports_without_any_address(cached, debrid):  # noqa: F811
+    bridge, url = await cached()
+    assert (await fetch(bridge, url, "bytes=0-99")).status_code == 206
+    view = await bridge.client.get("/admin/api/stream", headers={"X-Api-Key": "admin-key"})
+    shown = view.json()
+    assert shown["alldebrid"]["enabled"] and shown["alldebrid"]["unlocks"] == 1
+    assert shown["cache"]["upstream_bytes"] >= 100 and shown["player"]["responses"] == 1
+    assert shown["sources"][0]["outputs"] == ["download", "stream"]
+    for secret in ("rapidgator", "/dl/", "cle-stream", "compte-secret", "127.0.0.1"):
+        assert secret not in view.text
+    anonymous = await bridge.client.get("/admin/api/stream")
+    assert anonymous.status_code == 401
+
+
 async def test_direct_http_sources_are_read_through_the_cache(build, debrid, media, tmp_path):  # noqa: F811
-    bridge = await build(
-        [film([{"url": f"{media}/media/{NAME}"}])], **cache_settings(tmp_path)
-    )
+    bridge = await build([film([{"url": f"{media}/media/{NAME}"}])], **cache_settings(tmp_path))
     url = await offer(bridge)
     head = await bridge.client.head(url)
     assert head.status_code == 200 and int(head.headers["content-length"]) > 0
@@ -305,3 +321,44 @@ async def test_leaving_early_abandons_the_read_ahead(origin, debrid, tmp_path): 
     assert status["active_readers"] == 0 and status["pending_blocks"] == 0
     assert len(block_requests(debrid)) <= 4  # pas le fichier entier
     await cache.close()
+
+
+async def test_the_mac_tool_measures_through_the_bridge(cached, debrid):  # noqa: F811
+    """L'outil Mac, contre un bridge réellement servi ; sans trousseau ni VLC."""
+    bridge, _ = await cached()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(bridge.services), port=0, log_level="warning", lifespan="off")
+    )
+    task = asyncio.create_task(server.serve())
+    for _ in range(500):
+        if server.started:
+            break
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    bridge.services.settings.public_url = f"http://127.0.0.1:{port}"
+    tool = Path(__file__).parent.parent / "contrib" / "mac" / "DDL-Bridge-4K-Test.command"
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "DDL_BRIDGE_MANIFEST": f"http://127.0.0.1:{port}/stremio-token-0123456789/manifest.json",
+        "DDL_BRIDGE_ADMIN_KEY": "admin-key",
+    }
+    try:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(tool),
+            "tt0000001",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+        )
+        output, _ = await asyncio.wait_for(process.communicate(b"1\nm\n"), 60)
+    finally:
+        server.should_exit = True
+        await task
+    text = output.decode()
+    assert process.returncode == 0, text
+    assert "AllDebrid à la demande" in text and "à 80 % (bis)" in text
+    assert "diffèrent" not in text and "inattendu" not in text
+    for secret in ("stremio-token", "admin-key", "/play/", "/dl/"):
+        assert secret not in text

@@ -21,7 +21,7 @@ LABEL org.opencontainers.image.title="DDL Bridge FR" \
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN groupadd --system --gid 10001 bridge \
  && useradd --system --uid 10001 --gid bridge --home-dir /data --shell /usr/sbin/nologin bridge \
- && install -d -o bridge -g bridge -m 0700 /data \
+ && install -d -o bridge -g bridge -m 0700 /data /stream-cache \
  && install -d -m 0755 /config \
  && install -d -o bridge -g bridge -m 0755 /profiles
 COPY --from=build /app/.venv /app/.venv
