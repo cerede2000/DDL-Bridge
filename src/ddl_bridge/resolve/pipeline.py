@@ -149,6 +149,10 @@ def _total_size(response: Fetched) -> int | None:
     return int(length) if response.status == 200 and length.isdigit() else None
 
 
+# (motif du refus ou "", refus passager) : ce qu'une sortie n'accepte pas.
+Accept = Callable[[Resolution], tuple[str, bool]]
+
+
 @dataclass
 class Package:
     member: Stored
@@ -176,6 +180,20 @@ class Qualification:
     @property
     def usable(self) -> bool:
         return bool(self.packages)
+
+
+def restrict(result: Qualification, accept: Accept) -> None:
+    """Écarter les conditionnements dont un lien, vérifié, ne sert pas à cette
+    sortie. Le verdict du lien, lui, reste celui qui a été mémorisé."""
+    kept = []
+    for package in result.packages:
+        refused = next((r for r in map(accept, package.resolutions) if r[0]), None)
+        if refused is None:
+            kept.append(package)
+        else:
+            result.excluded[refused[0]] += 1
+            result.transient |= refused[1]
+    result.packages = kept
 
 
 def split_packages(candidates: list[Candidate]) -> list[tuple[str, list[Candidate]]]:
@@ -263,6 +281,8 @@ class Resolver:
         self.hosters = hosters
         self.ttl = ttl
         self.settings_key = settings_key  # réglages globaux qui changent un verdict
+        self.hosters_key = ""  # hébergeurs découverts, s'ils diffèrent des réglages
+        self._declared = frozenset(hosters)
         self.titles = titles  # titres connus d'une œuvre, demandés au besoin
         self._probes: dict[str, SafeHttp] = {}
         self._links: dict[str, tuple[float, list[Candidate], str]] = {}
@@ -278,6 +298,17 @@ class Resolver:
         self._lingering: set[asyncio.Task] = set()  # interrompus, pas encore rendus
         self.stats: dict[str, Counter] = {}
         self.last_operation: dict[str, dict] = {}
+
+    def set_hosters(self, hosters: tuple[str, ...]) -> None:
+        """Domaines reconnus comme liens d'hébergeur. Un changement écarte les
+        verdicts mémorisés avec les précédents."""
+        self.hosters = hosters
+        current = frozenset(hosters)
+        self.hosters_key = (
+            ""
+            if current == self._declared
+            else hashlib.sha256(",".join(sorted(current)).encode()).hexdigest()
+        )
 
     def observer(self) -> Resolver:
         """Les mêmes vérifications sans trace : ni verdict mémorisé, ni taille de
@@ -675,7 +706,7 @@ class Resolver:
                 RESOLUTION_FORMAT,
                 instance.fingerprint,
                 instance.secrets(),
-                self.settings_key,
+                self.settings_key + self.hosters_key,
                 candidate.url,
                 sorted(candidate.headers.items()),
                 candidate.filename,
@@ -686,7 +717,7 @@ class Resolver:
         )
         return hashlib.sha256(raw.encode()).hexdigest()
 
-    async def _other_edition(self, item: Stored, name: str) -> Resolution | None:
+    async def other_edition(self, item: Stored, name: str) -> Resolution | None:
         local = (item.media_title,) if item.media_title else ()
         found = contradiction(item.release, unquote(name), local)
         if found == "titre" and self.titles is not None:
@@ -720,7 +751,7 @@ class Resolver:
     ) -> Resolution:
         if item.superseded:
             return Resolution(state=State.ERROR, detail=SUBSTITUTED)
-        if refused := await self._other_edition(item, _file_name(candidate)):
+        if refused := await self.other_edition(item, _file_name(candidate)):
             return refused
         instance = self.registry.get(item.release.provider)
         if instance is None:
@@ -799,7 +830,7 @@ class Resolver:
                 result = Resolution(state=State.ERROR, detail="destination_interdite")
         if result.url:  # la destination peut révéler un autre fichier
             path = urlsplit(result.url).path.rsplit("/", 1)[-1]
-            result = await self._other_edition(item, path) or result
+            result = await self.other_edition(item, path) or result
         if result.url and candidate.expires_at:  # le lien borne tout verdict sur lui
             expiry = min(candidate.expires_at, result.expires_at or candidate.expires_at)
             result = result.model_copy(update={"expires_at": expiry})
@@ -981,6 +1012,7 @@ class Resolver:
         *,
         fresh: bool = False,
         resumes: dict[str, InteractionResume] | None = None,
+        accept: Accept | None = None,
     ) -> Qualification:
         """Conditionnements complets dont tous les liens sont dans ``states``.
 
@@ -993,6 +1025,8 @@ class Resolver:
             # devenir un verdict partagé avant le contrôle de génération.
             worker = self.observer() if member.id in result.resumes else self
             await worker.verify(member, states, result, fresh=fresh)
+        if accept is not None:
+            restrict(result, accept)
         # Retirée pendant la vérification : plus rien d'elle n'est utilisable.
         result.packages = [p for p in result.packages if not self.retired(p.member)]
         return result

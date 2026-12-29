@@ -872,19 +872,29 @@ class SearchEngine:
         self.last_reports[report.provider] = report
         return kept
 
-    def instances_for(self, profile: Profile, media_type: str | None) -> list[Instance]:
-        """Les sources à interroger ; sans type connu, celles de toutes les variantes."""
+    def instances_for(
+        self, profile: Profile, media_type: str | None, output: str | None = None
+    ) -> list[Instance]:
+        """Les sources à interroger ; sans type connu, celles de toutes les variantes.
+        ``output`` écarte celles qui se déclarent pour l'autre sortie seulement."""
         if media_type or not profile.variants:
-            return self.registry.enabled(profile.for_type(media_type).providers)
-        choices = [profile, *profile.variants.values()]
-        if any(not c.providers for c in choices):
-            return self.registry.enabled()
-        return self.registry.enabled(tuple({p for c in choices for p in c.providers}))
+            found = self.registry.enabled(profile.for_type(media_type).providers)
+        else:
+            choices = [profile, *profile.variants.values()]
+            if any(not c.providers for c in choices):
+                found = self.registry.enabled()
+            else:
+                found = self.registry.enabled(tuple({p for c in choices for p in c.providers}))
+        return [i for i in found if output is None or output in i.manifest.outputs]
 
-    def admits(self, profile: Profile, item: Stored) -> bool:
+    def admits(self, profile: Profile, item: Stored, *, output: str | None = None) -> bool:
         """Release toujours valable, au regard du profil et de ses fournisseurs."""
         profile = profile.for_type(item.release.type)
-        allowed = {i.id for i in self.registry.enabled(profile.providers)}
+        allowed = {
+            i.id
+            for i in self.registry.enabled(profile.providers)
+            if output is None or output in i.manifest.outputs
+        }
         return (
             not item.superseded
             and item.release.provider in allowed
@@ -904,10 +914,15 @@ class SearchEngine:
         return hashlib.sha256(raw.encode()).hexdigest()
 
     async def search(
-        self, profile: Profile, query: SearchQuery, *, refresh: bool = False
+        self,
+        profile: Profile,
+        query: SearchQuery,
+        *,
+        refresh: bool = False,
+        output: str | None = None,
     ) -> SearchResult:
         self.metrics.requests += 1
-        instances = self.instances_for(profile, query.media_type)
+        instances = self.instances_for(profile, query.media_type, output)
         results = await asyncio.gather(
             *(self.provider_results(i, query, refresh=refresh) for i in instances)
         )
@@ -975,14 +990,16 @@ class SearchEngine:
             (time.time() + seconds,),
         )
 
-    async def recent(self, profile: Profile, limit: int = 500) -> list[Group]:
+    async def recent(
+        self, profile: Profile, limit: int = 500, *, output: str | None = None
+    ) -> list[Group]:
         await self.refresh_recent()
         rows = self.db.fetchall(
             "SELECT id, payload, media_title, first_seen, imdb_id, tmdb_id, size_ref, superseded "
             "FROM releases WHERE superseded = 0 ORDER BY first_seen DESC LIMIT ?",
             (limit,),
         )
-        items = [i for i in map(self._stored, rows) if self.admits(profile, i)]
+        items = [i for i in map(self._stored, rows) if self.admits(profile, i, output=output)]
         groups = group_releases(items)
         groups.sort(key=lambda g: (-g.primary.published, g.primary.id))
         return groups

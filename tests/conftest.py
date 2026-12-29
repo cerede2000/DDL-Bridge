@@ -52,6 +52,29 @@ class FakeRdt:
         self.ignore_post = False  # la demande n'atteint pas RDT
         self.expire_sessions = False
         self.denied = 403  # rdt-client 2.0.147 réel ; d'autres versions : 401
+        # Découverte : RDT officiel 2.0.150 sans API de capacités.
+        self.provider = "AllDebrid"
+        self.version = "v2.0.150"
+        self.capabilities: dict | None = None  # réponse native (PR 1097)
+        self.replies: dict[str, tuple[int, bytes, dict]] = {}  # chemin → réponse forcée
+        # Listes publiques du débrideur, servies par le même double.
+        self.hosts = {
+            "rapidgator": {"domains": ["rapidgator.net", "rg.to"], "status": True},
+            "1fichier": {"domains": ["1fichier.com"], "status": True},
+            "turbobit": {"domains": ["turbobit.net"], "status": True},
+            "nitroflare": {"domains": ["nitroflare.com", "nitro.download"], "status": True},
+        }
+
+    def discovery(self, path: str) -> tuple[int, object] | None:
+        if path == "/Api/Settings/Profile":
+            return 200, {
+                "provider": self.provider,
+                "userName": "compte-secret",
+                "currentVersion": self.version,
+            }
+        if path == "/Api/Capabilities/DirectDownloads":
+            return (200, self.capabilities) if self.capabilities else (404, "Not Found")
+        return None
 
     def add_file(self, nzb: bytes, category: str = "radarr") -> str:
         """``Sabnzbd.AddFile`` + ``DirectDownloadHelper.ParseStandIn``."""
@@ -118,8 +141,16 @@ class FakeRdt:
 
                 parts = urlsplit(self.path)
                 fake.calls.append(f"GET {parts.path}")
+                if parts.path in fake.replies:
+                    status, body, headers = fake.replies[parts.path]
+                    return self.reply(status, body, headers)
+                if parts.path == "/v4/hosts":  # API publique, sans session
+                    listing = {"status": "success", "data": {"hosts": fake.hosts}}
+                    return self.reply(200, json.dumps(listing).encode())
                 if not self.authorized():
                     return self.reply(fake.denied)
+                if found := fake.discovery(parts.path):
+                    return self.reply(found[0], json.dumps(found[1]).encode())
                 post = parse_qs(parts.query).get("postUrl", [""])[0]
                 item = fake.items.get(post)
                 if parts.path != "/Api/Torrents/Ddl" or item is None:
@@ -184,6 +215,11 @@ def make_settings(tmp_path, **overrides) -> Settings:
         "stremio_token": "stremio-token-0123456789",
         "rdt_supported_hosters": (DEMO_HOSTER, "1fichier.com", "rapidgator.net"),
         "rdt_poll_seconds": 0.01,
+        # Aucun test ne joint une API publique réelle.
+        "alldebrid_api_url": "http://127.0.0.1:1",
+        "realdebrid_api_url": "http://127.0.0.1:1",
+        "torbox_api_url": "http://127.0.0.1:1",
+        "debridlink_api_url": "http://127.0.0.1:1",
     }
     values.update(overrides)
     return Settings(**values)

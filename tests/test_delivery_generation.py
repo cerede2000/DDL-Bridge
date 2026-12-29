@@ -84,7 +84,8 @@ async def test_replaced_task_is_not_rearmed_after_ambiguous_post(bridge_factory,
     post = only(d).post_url
     rdt.post_status = 500
     await d.process(post)
-    rdt.items[post]["torrentId"] = "replacement"
+    # Une autre tâche : RDT les désigne par un GUID, seul accepté désormais.
+    rdt.items[post]["torrentId"] = "00000000-0000-0000-0000-0000000000ff"
     await d.process(post)
     assert d.get(post).state == "failed"
     d.expect(post, "default", d.get(post).release_id, "Film")

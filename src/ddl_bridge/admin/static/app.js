@@ -458,6 +458,19 @@ async function rdt() {
       ? `${r.status} · ${r.downloads} fichier(s)` + (r.bytes_total ? ` · ${size(r.bytes_done)} / ${size(r.bytes_total)} (${Math.floor((100 * r.bytes_done) / r.bytes_total)} %)` : "")
       : r.detail;
   });
+  const caps = data.capabilities;
+  const known = (v) => (v === null || v === undefined ? "inconnu" : v ? "oui" : "non");
+  const discovery = caps.discovery === "off"
+    ? card("Capacités du débrideur", pairs([["Découverte", "désactivée (réglages manuels)"], ["Remise possible", caps.policy.allowed]]))
+    : card("Capacités du débrideur",
+      pairs([["Débrideur", caps.debrid || "inconnu"], ["Mode", caps.mode], ["État", caps.status],
+        ["Téléchargement direct", known(caps.ddl)], ["Version de RDT Client", caps.rdt_version || "inconnue"],
+        ["Dernier relevé", caps.fetched_at ? stamp(caps.fetched_at) : "aucun"], ["Données anciennes", caps.stale],
+        ["Dernier échec", caps.last_error || "aucun"], ["Source de la politique", caps.policy.origin],
+        ["Refus de remise", caps.policy.reason || "aucun"], ["Domaines sans hébergeur annoncé", caps.unassigned_domains]]),
+      table(["Hébergeur", "État", "Domaines", "Compte", "Quota"],
+        caps.hosters.map((x) => [x.name, x.status, x.domains, known(x.account), known(x.quota)]),
+        "Aucune liste d'hébergeurs."));
   return [
     h("h1", null, "RDT Client"),
     h("p", { class: "dim" }, "RDT Client reste le seul gestionnaire de téléchargement : cette page observe, elle ne crée ni ne relance aucune tâche."),
@@ -468,6 +481,7 @@ async function rdt() {
         status.textContent = r.ok ? `Connexion réussie (${r.duration_ms} ms).` : `Échec : ${r.detail}`;
         status.className = r.ok ? "good" : "bad";
       }) }, "Tester la connexion"), status)),
+    discovery,
     card("Historique des remises", table(["Titre", "État", "Détail", "GUID / tâche", "Essais", "Créée", "Durée", "Avancement"],
       data.deliveries.map((d) => {
         const cell = h("span", { class: "dim" }, "—");

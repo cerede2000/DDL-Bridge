@@ -22,7 +22,7 @@ from ddl_bridge.resolve.pipeline import Qualification
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Stored
 from ddl_bridge.search.ranking import criteria, explain
-from ddl_bridge.services import Services
+from ddl_bridge.services import Services, accept_download
 
 MAX_GROUPS = 100
 MAX_REJECTED = 100
@@ -187,6 +187,7 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
         checked,
         _USABLE,
         budget=services.settings.qualify_budget_seconds,
+        accept=accept_download(services.known_download_policy()),
     )
     verdicts = {}
     for index, group in enumerate(checked):

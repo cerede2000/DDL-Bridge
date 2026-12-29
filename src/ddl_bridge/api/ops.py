@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from ddl_bridge import __revision__, __version__
 from ddl_bridge.sdk import SDK_VERSION, ResolutionState
-from ddl_bridge.services import Services, one_package_per_hoster
+from ddl_bridge.services import Services, accept_download, one_package_per_hoster
 
 router = APIRouter()
 
@@ -86,7 +86,7 @@ async def _report(services: Services) -> dict:
         "excluded_candidates": dict(services.excluded),
         "last_qualification": services.last_qualification,
         "link_delivery": services.rdt is not None,
-        "grab_supported": services.settings.grab_supported,
+        "grab_supported": services.known_download_policy().allowed,
         "renderer": services.renderer.enabled,
         "sdk_version": SDK_VERSION,
         "rendering": {
@@ -175,13 +175,15 @@ async def links(release_id: str, request: Request) -> Response:
         (item.id,),
     )
     profile = services.profiles.get(row["profile"]) if row else services.arr_profile
-    if profile is None or not services.engine.admits(profile, item):
+    if profile is None or not services.engine.admits(profile, item, output="download"):
         reason = "profil_supprime" if profile is None else "release_hors_profil_ou_substituee"
         return Response(reason, status_code=410, media_type="text/plain")
     result = await services.resolver.qualify(
-        services.siblings(item, profile), frozenset({ResolutionState.HOSTER_LINK})
+        services.siblings(item, profile),
+        frozenset({ResolutionState.HOSTER_LINK}),
+        accept=accept_download(await services.download_policy()),
     )
-    text = "\n".join(one_package_per_hoster(result))
+    text = "\n".join(one_package_per_hoster(result, services.hoster_directory()))
     return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 

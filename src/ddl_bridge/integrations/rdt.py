@@ -64,6 +64,10 @@ class _StaleDelivery(Exception):
 class RdtError(Exception):
     """Erreur de l'API RDT ; message sans secret ni lien."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 @dataclass(frozen=True)
 class DdlItem:
@@ -243,8 +247,16 @@ class RdtClient:
                 method, f"{self.base}{path}", follow_redirects=False, **kwargs
             )
         if response.status in (401, 403):
-            raise RdtError("authentification refusée")
+            raise RdtError("authentification refusée", response.status)
         return response
+
+    async def direct_downloads(self):
+        """Capacités natives ; 404 : ce RDT Client ne les expose pas."""
+        return await self._call("GET", "/Api/Capabilities/DirectDownloads")
+
+    async def profile(self):
+        """Débrideur actif et version. Contient le nom du compte : ne pas journaliser."""
+        return await self._call("GET", "/Api/Settings/Profile")
 
     async def get_ddl(self, post_url: str) -> DdlItem | None:
         response = await self._call("GET", f"/Api/Torrents/Ddl?postUrl={quote(post_url, safe='')}")

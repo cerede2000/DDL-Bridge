@@ -27,6 +27,7 @@ def rdt_settings(rdt, **extra):
         "rdt_base_url": rdt.url,
         "rdt_username": "bridge",
         "rdt_password": "secret-rdt",
+        "alldebrid_api_url": rdt.url,
         "demo": False,
         **extra,
     }

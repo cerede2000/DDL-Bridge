@@ -28,7 +28,7 @@ from ddl_bridge.sdk import InteractionSignal, Media, MediaType, ResolutionState,
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.search.ranking import Quota
 from ddl_bridge.security import same_secret
-from ddl_bridge.services import Services
+from ddl_bridge.services import Services, accept_download
 
 log = logging.getLogger("ddl_bridge.newznab")
 router = APIRouter()
@@ -229,6 +229,14 @@ def _wanted_categories(value: str | None) -> list[int]:
     return [int(c) for c in (value or "").split(",") if c.strip().isdigit()]
 
 
+_GRAB_REFUSALS = {
+    "debrideur_sans_ddl": "RDT debrid provider has no DDL support",
+    "debrideur_non_configure": "no debrid provider configured in RDT Client",
+    "compte_debrideur_refuse": "RDT debrid account refused",
+    "hebergeurs_inconnus": "RDT debrid hosters unknown",
+}
+
+
 def _matches_category(stored: Stored, wanted: list[int]) -> bool:
     return not wanted or bool(set(categories_for(stored)) & set(wanted))
 
@@ -276,6 +284,7 @@ async def usable_groups(
         gate=room,
         cap=services.settings.max_qualify + min(needed, 2 * MAX_LIMIT),
         first_success=True,
+        accept=accept_download(await services.download_policy()),
     )
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
@@ -534,13 +543,13 @@ async def search(services: Services, mode: str, params) -> Response:
     profile = services.arr_profile
     search_result = None
     if query is None:
-        groups = await services.engine.recent(profile)
+        groups = await services.engine.recent(profile, output="download")
         if mode == "movie":
             groups = [g for g in groups if g.primary.release.type == MediaType.MOVIE]
         elif mode == "tvsearch":
             groups = [g for g in groups if g.primary.release.type == MediaType.SERIES]
     else:
-        search_result = await services.engine.search(profile, query)
+        search_result = await services.engine.search(profile, query, output="download")
         services.record_search_interactions(profile, query, search_result)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
@@ -639,16 +648,23 @@ async def nzb(release_id: str, request: Request) -> Response:
         return error(300, "Link expired", 410)
     stored = services.engine.load(release_id)
     wanted = services.profiles.get(profile)  # profil supprimé : lien mort
-    if stored is None or wanted is None or not services.engine.admits(wanted, stored):
+    if (
+        stored is None
+        or wanted is None
+        or not services.engine.admits(wanted, stored, output="download")
+    ):
         return error(300, "No such item", 404)
     headers = {"Content-Disposition": f'attachment; filename="{_safe(arr_title(stored))}.nzb"'}
     if request.method == "HEAD":  # un aperçu ne provoque jamais de remise
         return Response(media_type="application/x-nzb", headers=headers)
-    if not services.settings.grab_supported:
-        return error(900, "Automated grab unavailable: RDT debrid provider has no DDL support", 503)
+    policy = await services.download_policy()
+    if not policy.allowed:
+        why = _GRAB_REFUSALS.get(policy.reason, "RDT Client capabilities unknown")
+        return error(900, f"Automated grab unavailable: {why}", 503)
     result = await services.resolver.qualify(
         services.siblings(stored, wanted),
         frozenset({ResolutionState.HOSTER_LINK}),
+        accept=accept_download(policy),
     )
     if not result.usable:
         services.excluded.update(result.excluded)

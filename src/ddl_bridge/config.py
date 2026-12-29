@@ -6,10 +6,12 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS
 from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 
 SECRET_NAMES = (
@@ -19,6 +21,7 @@ SECRET_NAMES = (
     "STREMIO_TOKEN",
     "TMDB_API_KEY",
     "RDT_PASSWORD",
+    "STREAM_ALLDEBRID_API_KEY",
     "NOTIFY_WEBHOOK_URL",
     "MEDIAFLOW_API_PASSWORD",
 )
@@ -90,6 +93,15 @@ class Settings(BaseModel):
     rdt_debrid_provider: str = "alldebrid"
     rdt_supported_hosters: tuple[str, ...] = tuple(DEFAULT_HOSTERS.split(","))
     rdt_categories: tuple[str, ...] = ("sonarr", "radarr")
+    # auto : débrideur et hébergeurs lus sur RDT Client ; off : les deux réglages
+    # ci-dessus seuls, comme avant la découverte.
+    rdt_discovery: Literal["auto", "off"] = "auto"
+    rdt_discovery_seconds: int = Field(300, ge=30, le=86400)
+    # API publiques des débrideurs ; à ne remplacer que pour une recette.
+    alldebrid_api_url: str = OFFICIAL_APIS["alldebrid"]
+    realdebrid_api_url: str = OFFICIAL_APIS["realdebrid"]
+    torbox_api_url: str = OFFICIAL_APIS["torbox"]
+    debridlink_api_url: str = OFFICIAL_APIS["debridlink"]
     rdt_delivery_deadline_seconds: int = 86400
     rdt_poll_seconds: float = 5.0
 
@@ -112,6 +124,11 @@ class Settings(BaseModel):
     # navigateur. Vide : l'adresse du bridge sur le réseau qu'ils partagent.
     flaresolverr_proxy_host: str = ""
 
+    # Stream : hébergeurs débloqués à la lecture, avec une clé AllDebrid propre
+    # au bridge. Jamais celle de RDT Client, et rien n'est envoyé à RDT.
+    stream_alldebrid_enabled: bool = False
+    stream_alldebrid_api_key: str = ""
+
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
 
@@ -129,7 +146,16 @@ class Settings(BaseModel):
         "rdt_supported_hosters", "rdt_categories", "flaresolverr_allowed_hosts", mode="before"
     )(_csv)
 
-    @field_validator("internal_url", "public_url", "release_base_url", "rdt_base_url")
+    @field_validator(
+        "internal_url",
+        "public_url",
+        "release_base_url",
+        "rdt_base_url",
+        "alldebrid_api_url",
+        "realdebrid_api_url",
+        "torbox_api_url",
+        "debridlink_api_url",
+    )
     @classmethod
     def _check_url(cls, value: str) -> str:
         if not value:
@@ -176,7 +202,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             key = "METADATA_CINEMETA_ENABLED"
         raw = env.get(key, "")
         if key in SECRET_NAMES and not raw and env.get(f"{key}_FILE"):
-            raw = Path(env[f"{key}_FILE"]).read_text(encoding="utf-8").strip()
+            path = Path(env[f"{key}_FILE"])
+            # La clé du Stream est facultative : absente, l'intégration le dit
+            # et le reste du service démarre.
+            if key != "STREAM_ALLDEBRID_API_KEY" or path.is_file():
+                raw = path.read_text(encoding="utf-8").strip()
         if raw != "":
             values[name] = raw
     return Settings.model_validate(values)

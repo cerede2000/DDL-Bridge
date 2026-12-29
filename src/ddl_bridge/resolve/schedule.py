@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from math import ceil
 
 from ddl_bridge.net.http import QueueClock, queued_time
-from ddl_bridge.resolve.pipeline import Qualification, Resolver, searching
+from ddl_bridge.resolve.pipeline import Accept, Qualification, Resolver, restrict, searching
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.search.engine import Group, Stored
 
@@ -78,8 +78,10 @@ class Walk:
         gate: Gate | None = None,
         cap: int | None = None,
         first_success: bool = False,
+        accept: Accept | None = None,
     ) -> None:
         self.resolver = resolver
+        self.accept = accept
         self.groups = list(groups)
         self.states = states
         self.budget = budget
@@ -134,6 +136,10 @@ class Walk:
         self.duration = time.monotonic() - started
         return self
 
+    def _restrict(self, result: Qualification) -> None:
+        if self.accept is not None:
+            restrict(result, self.accept)
+
     async def _known(self) -> None:
         """D'abord ce qui est déjà connu : ni appel ni attente."""
         for members in self.members:
@@ -144,6 +150,7 @@ class Walk:
                     continue
                 result = Qualification()
                 await self.resolver.verify(member.stored, self.states, result, offline=True)
+                self._restrict(result)
                 if result.unknown or result.work:
                     continue
                 self._load(member.stored.release.provider).cached += 1
@@ -230,6 +237,7 @@ class Walk:
             queued = clock.seconds()
             load.seconds += elapsed
             load.queued += queued
+        self._restrict(result)
         if not result.work and not any(
             m.result and m.result.work
             for m in self.members[member.group]
@@ -417,6 +425,7 @@ async def walk(
     gate: Gate | None = None,
     cap: int | None = None,
     first_success: bool = False,
+    accept: Accept | None = None,
 ) -> Walk:
     return await Walk(
         resolver,
@@ -426,4 +435,5 @@ async def walk(
         gate=gate,
         cap=cap,
         first_success=first_success,
+        accept=accept,
     ).run()

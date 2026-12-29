@@ -20,11 +20,12 @@ from ddl_bridge import __version__
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.resolve import schedule
-from ddl_bridge.resolve.pipeline import Package, Qualification, part_number
+from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, part_number
 from ddl_bridge.sdk import Candidate, MediaType, Release, Resolution, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.services import Services
+from ddl_bridge.stream.unlock import ARCHIVE_NAME, MEDIA_NAME, StreamError
 
 log = logging.getLogger("ddl_bridge.stremio")
 router = APIRouter()
@@ -36,12 +37,15 @@ _MEDIA_NAME = re.compile(r"\.(mkv|mp4|m4v|avi|webm|mov|ts|m3u8)$", re.IGNORECASE
 _WEB_READY = re.compile(r"\.mp4$", re.IGNORECASE)
 
 
-def manifest_body() -> dict:
+def manifest_body(on_demand: bool = False) -> dict:
+    description = "Sources HTTP et HLS vérifiées, sans débrideur."
+    if on_demand:
+        description = "Sources HTTP et HLS vérifiées ; hébergeurs via AllDebrid à la demande."
     return {
         "id": ADDON_ID,
         "version": __version__,
         "name": "DDL Bridge FR",
-        "description": "Sources HTTP et HLS vérifiées, sans débrideur.",
+        "description": description,
         "resources": [{"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt"]}],
         "types": ["movie", "series"],
         "idPrefixes": ["tt"],
@@ -55,20 +59,27 @@ async def manifest(token: str, request: Request) -> Response:
     services: Services = request.app.state.services
     if services.profile_for_token(token) is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return JSONResponse(manifest_body())
+    return JSONResponse(manifest_body(services.stream is not None))
 
 
 def _url_name(url: str) -> str:
     return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
 
 
+def _identity_name(candidate: Candidate) -> str:
+    """Le nom qui distingue ce fichier, sinon ""."""
+    if candidate.filename:
+        return candidate.filename
+    name = re.sub(r"\.html?$", "", _url_name(candidate.url), flags=re.IGNORECASE)
+    # Un chemin sans extension n'est qu'un jeton d'accès.
+    return name if _MEDIA_NAME.search(name) else ""
+
+
 def _file_identity(release: Release, candidate: Candidate) -> str:
     """Ce qui désigne le même fichier d'une adresse temporaire à la suivante :
     son nom, sa partie et, pour une série, son épisode. Ni l'hôte ni le chemin."""
-    name = candidate.filename or _url_name(candidate.url)
-    marker = parse_release(name)
-    if not candidate.filename and not _MEDIA_NAME.search(name):
-        name = ""  # un chemin sans extension n'est qu'un jeton d'accès
+    name = _identity_name(candidate)
+    marker = parse_release(candidate.filename or _url_name(candidate.url))
     episode = (marker.season, marker.episodes) if release.type == MediaType.SERIES else None
     raw = json.dumps([name, part_number(candidate), episode])
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
@@ -112,6 +123,16 @@ def _reachable_by_player(services: Services, url: str) -> bool:
     return services.settings.demo or "." in host or ":" in host or host == "localhost"
 
 
+def _hoster_name(candidate: Candidate, url: str, release_name: str) -> str:
+    """Nom du fichier derrière un lien d'hébergeur : annoncé, lu dans l'adresse
+    (souvent « film.mkv.html »), sinon celui de la release."""
+    name = candidate.filename or _url_name(url)
+    name = re.sub(r"\.html?$", "", name, flags=re.IGNORECASE)
+    if MEDIA_NAME.search(name) or ARCHIVE_NAME.search(name):
+        return name
+    return f"{release_name}.mkv"
+
+
 def _size_text(size: int | None) -> str:
     if not size:
         return "taille inconnue"
@@ -139,8 +160,15 @@ async def _stream(
 ) -> dict | None:
     release = item.release
     hls = resolution.state == ResolutionState.PLAYABLE_HLS
-    filename = _label(candidate, resolution, release.name)
-    if resolution.needs_headers:
+    on_demand = resolution.state == ResolutionState.HOSTER_LINK
+    if on_demand:
+        filename = _hoster_name(candidate, resolution.url or "", release.name)
+    else:
+        filename = _label(candidate, resolution, release.name)
+    url: str | None
+    if on_demand:  # rien n'est débloqué avant que le lecteur ouvre ce fichier
+        url = _play_url(services, item, candidate, filename, access, episode)
+    elif resolution.needs_headers:
         if services.mediaflow is None:
             return None
         url = await services.mediaflow.encrypted_url(resolution.url, candidate.headers, hls=hls)
@@ -177,6 +205,9 @@ async def _stream(
     if found.subtitles:
         details.append("ST " + " ".join(found.subtitles))
     name = f"DDL Bridge\n{release.resolution or 'qualité ?'}"
+    if on_demand:
+        name += " · AllDebrid"
+        details.append("débloqué à la lecture")
     if mirror:
         name += f" · miroir {mirror + 1}"
     hints = {
@@ -220,13 +251,35 @@ def _playable(
             continue
         if _names_another_episode(resolution.url or "", episode):
             continue
-        if resolution.needs_headers:
+        if resolution.state == ResolutionState.HOSTER_LINK:
+            name = _hoster_name(candidate, resolution.url or "", release.name)
+            if services.stream is None or ARCHIVE_NAME.search(name):
+                continue
+        elif resolution.needs_headers:
             if services.mediaflow is None:
                 continue
         elif not _reachable_by_player(services, resolution.url or ""):
             continue
         found.append((package, candidate, resolution))
+    # Ce qui se lit déjà passe devant ce qu'il faudra débloquer.
+    found.sort(key=lambda entry: entry[2].state == ResolutionState.HOSTER_LINK)
     return found
+
+
+def _accept_stream(services: Services) -> Accept | None:
+    """Un lien d'hébergeur n'est proposé que si AllDebrid le prend maintenant."""
+    stream = services.stream
+    if stream is None:
+        return None
+
+    def accept(resolution: Resolution) -> tuple[str, bool]:
+        if resolution.state != ResolutionState.HOSTER_LINK or not resolution.url:
+            return "", False
+        if reason := stream.eligible(resolution.url):
+            return f"stream_{reason}", reason != "hebergeur_non_pris_en_charge"
+        return "", False
+
+    return accept
 
 
 async def group_streams(
@@ -268,7 +321,11 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         season=int(match.group(2)) if match.group(2) else None,
         episode=int(match.group(3)) if match.group(3) else None,
     )
-    result = await services.engine.search(profile, query)
+    states = PLAYABLE_STATES
+    if services.stream is not None:
+        await services.stream.ensure()
+        states = PLAYABLE_STATES | {ResolutionState.HOSTER_LINK}
+    result = await services.engine.search(profile, query, output="stream")
     streams: list[dict] = []
     access = (services.tokens.reference(token), profile.id)
     started = time.monotonic()
@@ -298,10 +355,11 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     walk = await schedule.walk(
         services.resolver,
         result.groups,
-        PLAYABLE_STATES,
+        states,
         budget=services.settings.qualify_budget_seconds,
         gate=room,
         cap=MAX_GROUPS,
+        accept=_accept_stream(services),
     )
     status = "group_limit" if walk.capped else "timeout" if walk.timed_out else "complete"
     shown: Counter[str | None] = Counter()
@@ -375,6 +433,61 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     )
 
 
+# Diagnostic de déblocage → statut HTTP. Le code est aussi rendu en en-tête.
+_STREAM_STATUS = {
+    "preparation_en_cours": 503,
+    "preparation_echouee": 502,
+    "fichier_introuvable": 404,
+    "lien_protege": 403,
+    "format_illisible": 415,
+    "reponse_html": 502,
+    "erreur_reseau": 502,
+    "lien_refuse": 502,
+    "taille_incoherente": 502,
+    "fichier_different": 409,
+    "destination_refusee": 502,
+}
+
+
+def _refused(code: str, retry_after: float | None = None) -> Response:
+    headers = {"X-DDL-Stream-Error": code, "Cache-Control": "no-store"}
+    if retry_after is not None:
+        headers["Retry-After"] = str(max(1, int(retry_after)))
+    return Response(status_code=_STREAM_STATUS.get(code, 503), headers=headers)
+
+
+async def _on_demand(
+    services: Services,
+    item: Stored,
+    link: str,
+    filename: str,
+    episode: tuple[int, int] | None,
+    head: bool,
+) -> Response:
+    """Débloque le seul fichier demandé. Un HEAD ne débloque rien : le lecteur
+    sonde souvent avant d'ouvrir, et chaque déblocage compte dans les quotas."""
+    stream = services.stream
+    assert stream is not None
+    found = stream.known(link)
+    if found is None and head:
+        media = "video/mp4" if _WEB_READY.search(filename) else "video/x-matroska"
+        return Response(media_type=media, headers={"Accept-Ranges": "bytes"})
+    if found is None:
+        try:
+            found = await stream.unlock(link)
+        except StreamError as exc:
+            return _refused(exc.code, exc.retry_after)
+    # Jamais un autre fichier à la place de celui qui a été choisi.
+    if (
+        await services.resolver.other_edition(item, found.filename)
+        or _names_another_episode(found.url, episode)
+        or _names_another_episode(found.filename, episode)
+    ):
+        stream.invalidate(link)
+        return _refused("fichier_different")
+    return RedirectResponse(found.url, status_code=302)
+
+
 @router.api_route("/play/{opaque}/{filename}", methods=["GET", "HEAD"])
 async def play(opaque: str, filename: str, request: Request) -> Response:
     """Vérifie l'accès puis redirige. Aucun octet de média ne transite ici."""
@@ -394,7 +507,11 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
         return Response(status_code=404)
     item = services.engine.load(release_id)
     profile = services.profiles.get(profile_id)
-    if item is None or profile is None or not services.engine.admits(profile, item):
+    if (
+        item is None
+        or profile is None
+        or not services.engine.admits(profile, item, output="stream")
+    ):
         return Response(status_code=404)
     if not services.tokens.active(token_ref, profile_id):
         return Response(status_code=404)
@@ -410,6 +527,23 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
             if is_pack and not (episode and _matches_episode(candidate, *episode)):
                 continue
             resolution = await services.resolver.resolve(item, candidate)
+            if (
+                services.stream is not None
+                and resolution.url
+                and resolution.state == ResolutionState.HOSTER_LINK
+                # Un lien sans nom de fichier ne se reconnaît qu'à son adresse.
+                and (_identity_name(candidate) or services.resolver._key(candidate) == link_key)
+                and not _names_another_episode(resolution.url, episode)
+            ):
+                await services.stream.ensure()
+                return await _on_demand(
+                    services,
+                    item,
+                    resolution.url,
+                    _hoster_name(candidate, resolution.url, release.name),
+                    episode,
+                    request.method == "HEAD",
+                )
             if (
                 resolution.url
                 and resolution.state in PLAYABLE_STATES

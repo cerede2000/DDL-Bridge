@@ -17,6 +17,9 @@ from ddl_bridge.services import Services
 DELIVERY_STATES = ("pending", "waiting_rdt", "waiting_user", "submitted", "expired", "failed")
 
 
+MAX_HOSTER_ROWS = 300
+
+
 def when(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, UTC).isoformat(timespec="seconds") if value else None
 
@@ -47,7 +50,7 @@ def integrations(services: Services) -> dict:
     return {
         "rdt": {
             "enabled": services.rdt is not None,
-            "grab_supported": settings.grab_supported,
+            "grab_supported": services.known_download_policy().allowed,
             "url": safe_url(settings.rdt_base_url) if settings.rdt_base_url else "",
         },
         "mediaflow": services.mediaflow is not None,
@@ -164,6 +167,40 @@ def delivery(services: Services, item) -> dict:
     }
 
 
+def capabilities(services: Services) -> dict:
+    """Ce que la découverte sait, sans lien ni identité de compte."""
+    policy = services.known_download_policy()
+    decided = {"allowed": policy.allowed, "origin": policy.origin, "reason": policy.reason}
+    service = services.capabilities
+    if service is None:
+        return {"discovery": "off", "policy": decided}
+    found = service.current()
+    return {
+        "discovery": "auto",
+        "policy": decided,
+        "debrid": found.provider or "",
+        "mode": found.mode,
+        "status": found.status,
+        "ddl": found.ddl,
+        "rdt_version": found.rdt_version,
+        "fetched_at": when(found.fetched_at) if found.fetched_at else "",
+        "stale": found.stale,
+        "last_error": found.error,
+        "account_specific": found.account_specific,
+        "unassigned_domains": len(found.listing.unassigned),
+        "hosters": [
+            {
+                "name": h.name[:60],
+                "status": h.status,
+                "domains": len(h.domains),
+                "account": h.accessible,
+                "quota": h.quota_sufficient,
+            }
+            for h in found.listing.hosters[:MAX_HOSTER_ROWS]
+        ],
+    }
+
+
 def rdt(services: Services, limit: int = 100) -> dict:
     deliveries = []
     for item in services.delivery.list(limit):
@@ -179,7 +216,8 @@ def rdt(services: Services, limit: int = 100) -> dict:
     return {
         **integrations(services)["rdt"],
         "categories": list(services.settings.rdt_categories),
-        "supported_hosters": list(services.settings.rdt_supported_hosters),
+        "supported_hosters": sorted(services.known_download_policy().domains),
+        "capabilities": capabilities(services),
         "by_state": deliveries_by_state(services),
         "deliveries": deliveries,
     }

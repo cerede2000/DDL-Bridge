@@ -8,10 +8,18 @@ import json
 import logging
 import time
 from collections import Counter
+from urllib.parse import urlsplit
 
 from ddl_bridge.config import Settings
 from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.capabilities import (
+    Capabilities,
+    CapabilityService,
+    DownloadPolicy,
+    download_policy,
+)
+from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS, PublicHosterLists
 from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
@@ -21,13 +29,21 @@ from ddl_bridge.net.safety import HostPolicy
 from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import HosterDirectory
-from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
+from ddl_bridge.resolve.pipeline import SUBSTITUTED, Accept, Qualification, Resolver
 from ddl_bridge.resolve.renderer import renderer_from
-from ddl_bridge.sdk import InteractionResume, InteractionSignal, ResolutionState, SearchQuery
+from ddl_bridge.sdk import (
+    InteractionResume,
+    InteractionSignal,
+    Resolution,
+    ResolutionState,
+    SearchQuery,
+)
 from ddl_bridge.search.engine import SearchEngine, SearchResult, Stored, group_releases
 from ddl_bridge.search.health import CircuitBreaker
 from ddl_bridge.search.provider_cache import provider_key
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
+from ddl_bridge.stream.alldebrid import AllDebridClient
+from ddl_bridge.stream.unlock import StreamUnlocker
 
 log = logging.getLogger("ddl_bridge")
 
@@ -51,6 +67,21 @@ def one_package_per_hoster(
         if urls:
             links.sources[package.member.id] = package.member.release.provider
     return links
+
+
+def accept_download(policy: DownloadPolicy) -> Accept | None:
+    """Un lien que le débrideur de RDT ne prend pas en charge ne compte pas.
+    Sans politique utilisable, rien n'est écarté : une panne ne fait pas un
+    résultat vide, c'est la remise qui est refusée."""
+    if not policy.allowed:
+        return None
+
+    def accept(resolution: Resolution) -> tuple[str, bool]:
+        if resolution.state != ResolutionState.HOSTER_LINK or not resolution.url:
+            return "", False
+        return policy.verdict(resolution.url)
+
+    return accept
 
 
 def _resolution_settings(settings: Settings) -> str:
@@ -137,7 +168,8 @@ class Services:
             self.mediaflow = MediaFlow(settings.mediaflow_url, settings.mediaflow_api_password)
 
         self.rdt = None
-        if settings.rdt_link_delivery_enabled and settings.grab_supported:
+        discovery = settings.rdt_discovery == "auto"
+        if settings.rdt_link_delivery_enabled and (discovery or settings.grab_supported):
             if not settings.rdt_base_url:
                 raise ValueError("RDT_BASE_URL requis quand la remise est activée")
             self.rdt = RdtClient(
@@ -146,10 +178,32 @@ class Services:
                 settings.rdt_password,
                 timeout=settings.rdt_timeout,
             )
+        self.capabilities = None
+        if self.rdt is not None and discovery:
+            apis = {
+                "alldebrid": settings.alldebrid_api_url,
+                "realdebrid": settings.realdebrid_api_url,
+                "torbox": settings.torbox_api_url,
+                "debridlink": settings.debridlink_api_url,
+            }
+            self.capabilities = CapabilityService(
+                self.rdt,
+                PublicHosterLists(apis, timeout=settings.rdt_timeout),
+                ttl=settings.rdt_discovery_seconds,
+                on_change=self._capabilities_changed,
+            )
+        self.stream = None
+        if settings.stream_alldebrid_enabled:
+            host = urlsplit(settings.alldebrid_api_url).hostname or ""
+            replaced = settings.alldebrid_api_url != OFFICIAL_APIS["alldebrid"]
+            self.stream = StreamUnlocker(
+                AllDebridClient(settings.alldebrid_api_url, settings.stream_alldebrid_api_key),
+                PublicHosterLists({"alldebrid": settings.alldebrid_api_url}),
+                private_hosts=frozenset({host}) if replaced else frozenset(),
+                on_change=self._update_hosters,
+            )
         self._webhook = None
         if settings.notify_webhook_url:
-            from urllib.parse import urlsplit
-
             host = urlsplit(settings.notify_webhook_url).hostname or ""
             self._webhook = SafeHttp(HostPolicy((host,), frozenset({host})), self.limiter)
         self._adopt_interaction_fingerprints()
@@ -171,6 +225,35 @@ class Services:
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self.started_at = time.time()
+
+    def _capabilities_changed(self, caps: Capabilities) -> None:
+        self._update_hosters()
+
+    def _update_hosters(self) -> None:
+        """Les domaines annoncés par les débrideurs complètent ceux des réglages
+        pour reconnaître un lien d'hébergeur ; ce que chaque sortie accepte reste
+        décidé par sa propre politique."""
+        found = list(self.settings.rdt_supported_hosters)
+        if self.capabilities is not None:
+            found += self.capabilities.current().domains
+        if self.stream is not None:
+            found += self.stream.domains
+        self.resolver.set_hosters(tuple(dict.fromkeys(found)))
+
+    async def download_policy(self) -> DownloadPolicy:
+        caps = await self.capabilities.ensure() if self.capabilities else None
+        return download_policy(caps, self.settings)
+
+    def known_download_policy(self) -> DownloadPolicy:
+        """Sans appel : pour les pages d'état et le diagnostic."""
+        caps = self.capabilities.current() if self.capabilities else None
+        return download_policy(caps, self.settings)
+
+    def hoster_directory(self) -> HosterDirectory:
+        if self.capabilities is None:
+            return HosterDirectory()
+        listing = self.capabilities.current().listing
+        return HosterDirectory((h.name, h.domains) for h in listing.hosters)
 
     async def known_titles(self, item: Stored) -> tuple[str, ...]:
         """Titres original et traduits de l'œuvre, si son identifiant est connu."""
@@ -333,11 +416,13 @@ class Services:
                 else:
                     member = self.engine.load(row["member_id"])
                     if member:
+                        policy = await self.download_policy()
                         qualified = await self.resolver.qualify(
                             [member],
                             frozenset({ResolutionState.HOSTER_LINK}),
                             fresh=True,
                             resumes={member.id: request},
+                            accept=accept_download(policy),
                         )
                         success = qualified.usable
             except Exception as exc:
@@ -421,6 +506,9 @@ class Services:
             return [], SUBSTITUTED
         if not self.engine.admits(profile, item):
             return [], "hors_profil"
+        policy = await self.download_policy()
+        if not policy.allowed:
+            return [], policy.reason
         members = self.siblings(item, profile)
         eligible = []
         waiting = False
@@ -444,6 +532,7 @@ class Services:
             eligible,
             frozenset({ResolutionState.HOSTER_LINK}),
             fresh=True,
+            accept=accept_download(policy),
             **({"resumes": resumes} if resumes else {}),
         )
         # Une confirmation arrive parfois après l'expiration ou l'annulation.
@@ -459,7 +548,7 @@ class Services:
             for package in result.packages
             if package.member.id not in late and not self.refusal(package.member.id, profile_id)
         ]
-        links = one_package_per_hoster(result)
+        links = one_package_per_hoster(result, self.hoster_directory())
         if links:
             for package in result.packages:
                 if package.member.id not in resumes:
@@ -525,6 +614,10 @@ class Services:
 
     async def start(self) -> None:
         await self.registry.start()
+        if self.capabilities is not None:
+            self._tasks.append(asyncio.create_task(self.capabilities.run_forever(self._stop)))
+        if self.stream is not None:
+            self._tasks.append(asyncio.create_task(self.stream.run_forever(self._stop)))
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
@@ -721,6 +814,10 @@ class Services:
         await self.registry.close()
         await self.resolver.close()
         await self.metadata.close()
+        if self.capabilities is not None:
+            await self.capabilities.close()
+        if self.stream is not None:
+            await self.stream.close()
         for client in (self.renderer, self.mediaflow, self.rdt, self._webhook):
             if client is not None:
                 await client.close()
