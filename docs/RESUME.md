@@ -15,12 +15,12 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-0.3.0 publiée le 2026-12-29 : commit `c3677b4`, images `:sha-c3677b4` (= `:test`)
-et `:sha-c3677b4-browser`. Point de retour : 0.2.3, commit `1302806`
-(`:sha-1302806`). La PR 2 contient les deux et attend la validation de
-l'utilisateur : **ne pas la fusionner**. Plugins non modifiés, rien n'est
-déployé. Ensuite : sa recette avec `docs/examples/compose.ddlbridge.yaml`, puis
-l'adaptation des plugins (hooks de reprise) s'il la demande.
+0.4.0 (FlareSolverr externe, langue des titres) : après les contrôles, publication
+par `publish/<nom>`, vérification du digest GHCR et mise à jour de la PR.
+Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
+l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
+Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
+Plugins non modifiés, rien n'est déployé par la session.
 
 ## Branche isolée feature/interaction-delivery
 

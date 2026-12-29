@@ -45,6 +45,11 @@ Trois niveaux, à ne pas confondre :
 | Verdicts antérieurs à une réinitialisation ignorés | contrat | `test_breaker_reset.py` |
 | Sauvegarde, mise à jour, retour arrière (depuis `270489f` et `98e14d6`) | conteneurs (manuel) | `lab/rollback_test.sh`, 2026-12-29 |
 | Image essayée avant publication, `:test` posé après relecture | CI | `publish.yml` |
+| Domaines rendables, SDK de rendu, erreurs typées, console | contrat | `test_renderer.py` |
+| Vrai FlareSolverr 3.5.2 : auto-essai, rendu jusqu'à Newznab, domaine refusé, panne et reprise, sans navigateur manuel | conteneurs, CI | `lab/flaresolverr_test.sh` |
+| Langues, groupes, replis, cache par langue, identités inchangées | contrat | `test_language.py` |
+| Mise à jour depuis `c3677b4` (0.3.0) puis retour arrière : GUID, NZB, remises | conteneurs (manuel) | `lab/rollback_test.sh c3677b4`, 2026-12-29 |
+| Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams avec la 0.4.0 | conteneurs (manuel) | `lab/run_lab.sh`, 2026-12-29 |
 
 L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
 avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de
@@ -100,7 +105,9 @@ l'utilisateur.
 **MediaFlow** : essayé avec un média synthétique en HTTP simple, pas en HLS ni
 derrière un reverse proxy.
 
-**FlareSolverr** : vérifié à la main avant ces corrections. Avec une instance
-FlareSolverr existante, le filtrage réseau du profil `browser` ne s'applique pas.
+**FlareSolverr** : essayé avec la 3.5.2 et des pages synthétiques, pas sur un
+site réel ni avec votre instance. Avec une instance existante, le filtrage réseau
+du profil `browser` ne s'applique pas ; un refus que seul le navigateur voit
+(403 sans marque dans la page) n'est pas reconnu.
 
 **Plate-forme** : Linux amd64 uniquement.

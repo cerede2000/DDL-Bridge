@@ -104,6 +104,16 @@ Validation locale :
       `sha-c3677b4-browser` (page réelle à travers le proxy).
 - [ ] Recette par l'utilisateur (compose : `examples/compose.ddlbridge.yaml`).
 
+## 0.4.0 : FlareSolverr externe et langue des titres (2026-12-29)
+
+- [x] Service de rendu central, SDK 1.1, domaines dérivés, console,
+      `renderer-test` (`test_renderer.py`).
+- [x] `DDL_SEARCH_LANGUAGE`, groupes, fournisseurs, TMDB, replis
+      (`test_language.py`).
+- [x] Deux revues Opus (rendu : 10 constats ; non-régression : 8), corrigés.
+- [x] Vrai FlareSolverr 3.5.2, banc des Arr, retour arrière depuis la 0.3.0.
+- [ ] Publication de l'image et recette par l'utilisateur.
+
 ## Stabilisation 0.2.3 (2026-12-29)
 
 - [x] Lot 1 : une file de vérification par fournisseur (`test_scheduling.py`).
