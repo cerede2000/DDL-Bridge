@@ -76,6 +76,11 @@ class Database:
         with self._lock:
             return self._conn.execute(sql, tuple(params)).fetchone()
 
+    def count(self, sql: str, params: Iterable = ()) -> int:
+        """Première colonne d'un ``SELECT COUNT(*)``."""
+        row = self.fetchone(sql, params)
+        return int(row[0]) if row else 0
+
     @contextmanager
     def transaction(self) -> Iterator[None]:
         with self._lock:

@@ -89,6 +89,9 @@ class Settings(BaseModel):
 
     notify_webhook_url: str = ""
 
+    admin_ui_enabled: bool = True  # console sous /admin, protégée par ADMIN_API_KEY
+    admin_session_ttl: int = Field(8 * 3600, ge=300, le=7 * 86400)
+
     flaresolverr_enabled: bool = False
     flaresolverr_url: str = "http://flaresolverr:8191/v1"
     flaresolverr_timeout_ms: int = 20000

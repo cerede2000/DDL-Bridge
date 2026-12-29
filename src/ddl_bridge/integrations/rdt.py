@@ -52,6 +52,8 @@ class DdlItem:
     from_file: bool
     debrid_error: bool
     complete_answer: bool  # tous les champs nécessaires à la décision sont là
+    bytes_done: int = 0  # avancement annoncé par RDT, pour l'affichage seulement
+    bytes_total: int = 0
 
     @property
     def fed(self) -> bool:
@@ -62,6 +64,12 @@ class DdlItem:
         downloads = data.get("downloads")
         status = data.get("statusText")
         count = data.get("downloadsCount")
+
+        def total(field: str) -> int:
+            parts = downloads if isinstance(downloads, list) else []
+            values = [p.get(field) for p in parts if isinstance(p, dict)]
+            return sum(v for v in values if isinstance(v, int) and v > 0)
+
         return cls(
             torrent_id=str(data.get("torrentId") or ""),
             post_url=str(data.get("postUrl") or ""),
@@ -80,6 +88,8 @@ class DdlItem:
                 and "completed" in data
                 and "error" in data
             ),
+            bytes_done=total("bytesDone"),
+            bytes_total=total("bytesTotal"),
         )
 
 

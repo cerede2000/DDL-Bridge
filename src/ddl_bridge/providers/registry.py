@@ -62,6 +62,7 @@ class Instance:
     fingerprint: str = ""  # configuration et version, pour le cache de recherche
     code_digest: str = ""  # code d'un plugin externe, pour le seul cache
     secrets: Callable[[], str] = lambda: ""  # contenu actuel des secrets désignés
+    declared: dict[str, Any] = field(default_factory=dict)  # réglages de l'instance
     healthy: bool = True
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
@@ -238,6 +239,7 @@ class ProviderRegistry:
             code_digest="" if conf.type in BUILTIN_TYPES else _code_digest(directory),
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
             secrets=lambda: _secrets_digest(conf),
+            declared=conf.model_dump(mode="json"),
         )
 
     async def start(self) -> None:

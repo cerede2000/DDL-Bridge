@@ -9,7 +9,7 @@ import time
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from ddl_bridge import __version__
+from ddl_bridge import __revision__, __version__
 from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.security import same_secret
 from ddl_bridge.services import Services, one_package_per_hoster
@@ -35,7 +35,7 @@ async def readyz(request: Request) -> Response:
 
 @router.get("/version")
 async def version() -> dict:
-    return {"version": __version__}
+    return {"version": __version__, "revision": __revision__}
 
 
 def _authorized(request: Request, services: Services) -> bool:

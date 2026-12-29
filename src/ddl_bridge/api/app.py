@@ -8,8 +8,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.types import Receive, Scope, Send
 
 from ddl_bridge import __version__
+from ddl_bridge.admin.routes import router as admin_router
+from ddl_bridge.admin.security import AdminSecurity
 from ddl_bridge.api import newznab, ops, stremio
 from ddl_bridge.logging_setup import redact
 from ddl_bridge.services import Services
@@ -17,9 +20,36 @@ from ddl_bridge.services import Services
 log = logging.getLogger("ddl_bridge.access")
 # Tout autre premier segment est un jeton Stremio (ou une faute de frappe).
 _PUBLIC_ROOTS = frozenset(
-    {"", "api", "nzb", "play", "releases", "healthz", "readyz", "version"}
+    {"", "admin", "api", "nzb", "play", "releases", "healthz", "readyz", "version"}
     | {"diagnostics", "diagnostics.json"}
 )
+
+
+# La console n'accepte aucune lecture depuis une autre origine et n'est jamais
+# mise en cache, réponses d'erreur comprises.
+_ADMIN_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; "
+    "frame-ancestors 'none'; object-src 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+
+
+def _is_admin(path: str) -> bool:
+    return path == "/admin" or path.startswith("/admin/")
+
+
+class PublicCORS(CORSMiddleware):
+    """CORS ouvert pour les lecteurs Stremio, jamais pour la console."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and _is_admin(scope["path"]):
+            await self.app(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
 
 
 def loggable_path(path: str) -> str:
@@ -48,10 +78,14 @@ def create_app(services: Services) -> FastAPI:
     )
     app.state.services = services
     app.include_router(ops.router)
+    if services.settings.admin_ui_enabled:
+        # Avant Stremio, dont le premier segment d'URL est un jeton quelconque.
+        app.state.admin = AdminSecurity(services)
+        app.include_router(admin_router)
     app.include_router(newznab.router)
     app.include_router(stremio.router)
     app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "HEAD"], allow_headers=["*"]
+        PublicCORS, allow_origins=["*"], allow_methods=["GET", "HEAD"], allow_headers=["*"]
     )
     prefix = services.settings.path_prefix
 
@@ -66,6 +100,8 @@ def create_app(services: Services) -> FastAPI:
         else:
             async with services.configuration.read():
                 response = await call_next(request)
+        if _is_admin(request.scope["path"]):
+            response.headers.update(_ADMIN_HEADERS)
         if path not in ("/healthz", "/readyz"):
             log.info(
                 "%s %s %d %dms",

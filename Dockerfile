@@ -29,6 +29,7 @@ COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 # Commit dont l'image est construite (« scripts/image.sh » et la CI le fournissent).
 ARG REVISION=inconnue
 LABEL org.opencontainers.image.revision="${REVISION}"
+ENV DDL_BRIDGE_REVISION="${REVISION}"
 USER 10001:10001
 EXPOSE 8787
 VOLUME ["/data"]
