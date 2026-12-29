@@ -95,6 +95,14 @@ Validation locale :
 - [x] Image publiée `sha-c31dc19` et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
+## 0.3.0 : remises protégées, demandes d'action, navigateur (2026-12-29)
+
+- [x] Intégration des trois lots livrés, deux relectures Opus, défauts corrigés
+      (`test_integration_review.py`).
+- [x] Bac à sable de Chromium et isolation réseau (`lab/manual_browser_test.sh`).
+- [ ] Image du navigateur publiée après essai en CI.
+- [ ] Recette par l'utilisateur (compose : `examples/compose.ddlbridge.yaml`).
+
 ## Stabilisation 0.2.3 (2026-12-29)
 
 - [x] Lot 1 : une file de vérification par fournisseur (`test_scheduling.py`).

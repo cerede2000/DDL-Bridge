@@ -15,6 +15,10 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
+0.3.0 (2026-12-29) : intégration de la livraison « navigateur et interactions »
+sur la branche `claude/project-thread-k29hp2`. Point de retour : 0.2.3, commit
+`1302806` (image `:sha-1302806`). Plugins non modifiés. Rien n'est déployé.
+
 Stabilisation 0.2.3 (demande du 2026-12-29), branche
 `claude/project-thread-k29hp2`, base `c31dc19` (image `:sha-c31dc19`). Les deux
 lots, les deux revues et les validations sont faits ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md), D48 à

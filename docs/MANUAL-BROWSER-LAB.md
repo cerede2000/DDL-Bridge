@@ -1,8 +1,12 @@
 # Navigateur embarqué — lab isolé
 
-Implémentation sur `feature/interaction-delivery`, à fusionner avec la branche
-Claude avant déploiement. Ce document remplace le constat « navigateur non
+Intégré à la version 0.3.0. Ce document remplace le constat « navigateur non
 embarqué » de [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md).
+
+Pour une installation réelle, partir de
+[examples/compose.ddlbridge.yaml](examples/compose.ddlbridge.yaml) : images
+publiées, variables dans le fichier, sans `.env`. La suite décrit un lab
+construit sur place.
 
 ## Périmètre
 
@@ -149,10 +153,24 @@ nouvelle propre au navigateur.
 
 ## Validation
 
-Tests de la logique et des routes exécutés localement sur données
-synthétiques ; pas de connexion à des fournisseurs, pas de téléchargement
-RDT. L'exécuteur ne dispose ni du moteur Docker ni du binaire Chromium.
-Le test smoke et la construction réelle des images restent à exécuter
-dans le lab. Une image ne doit pas être déclarée construite ou publiée
-avant réussite de ces commandes. Les détails et résultats de la suite
-locale figurent dans la note de livraison.
+- Tests automatiques : protocole, proxy, contrôleur, routes et cas trouvés à la
+  relecture (`tests/test_manual_browser.py`, `tests/test_integration_review.py`).
+- `lab/manual_browser_test.sh` (images du bridge et du navigateur) : bac à sable
+  de Chromium, navigateur sans Internet ni DNS public, proxy fermé sans
+  laissez-passer, adresses privées refusées, aucun port publié, aucune clé
+  journalisée ; avec `E2E=1`, une page réelle à travers le proxy. La publication
+  l'exécute avant d'envoyer l'image.
+
+## Ce qui reste ouvert
+
+- Valider un CAPTCHA dans ce navigateur ne débloque pas, en général, la source :
+  ses cookies ne sont pas transmis au plugin. Cela n'aide que si le site lie la
+  validation à l'adresse IP ou au compte, ou si le plugin implémente la reprise.
+- Les réseaux `internal` de Docker laissent joindre l'hôte par l'adresse de la
+  passerelle : un processus Chromium compromis pourrait atteindre un service de
+  l'hôte à l'écoute sur `0.0.0.0`. Chromium lui-même ne le peut pas (proxy
+  obligatoire, résolution DNS coupée).
+- Le filtre du navigateur refuse les ressources de type média, pas un média
+  chargé par script ; le proxy borne une session à 64 Mio.
+- Si la fermeture de Chromium échoue, le contrôleur reste indisponible jusqu'au
+  redémarrage du service `manual-browser`.
