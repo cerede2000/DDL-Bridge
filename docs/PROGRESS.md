@@ -172,3 +172,14 @@ Docker à faire. Aucune publication/deploiement.
       52611726023, digest relu). PR 2 fusionnée sur `main` avec accord
       pour une version de test uniquement.
 - [ ] Recette avec les fournisseurs et plugins réels de l’utilisateur.
+
+### 0.6.0 — rendu réel et reprise sur une page de recette (2026-12-29)
+
+- [x] Pages désignées, attente du navigateur, clé Turnstile d'essai.
+- [x] Fournisseur d'exemple `recette_coquille`, cinq faux sites, double de RDT.
+- [x] Vrai FlareSolverr : 29 rendus, reprise sur la même page, une seule remise.
+- [x] Widget Turnstile réel à clé d'essai, hors filtre du bridge.
+- [x] Revue de sécurité (Opus) : cinq défauts corrigés avant toute publication.
+- [x] Contrat pour l'agent du plugin (`CONTRAT_PLUGIN.md`).
+- [ ] Publication de la 0.6.0, sur accord.
+- [ ] Essai par l'utilisateur avec son plugin et un domaine HTTPS de recette.

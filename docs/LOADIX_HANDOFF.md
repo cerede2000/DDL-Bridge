@@ -5,6 +5,10 @@
 indiquée dans la [recette 0.5.0](RECETTE-0.5.0.md). La référence 0.4.0
 ci-dessous documente le contrat d’origine.
 
+Depuis la 0.6.0, les réglages de rendu d'une instance et la chaîne de reprise
+attendue sont décrits dans [CONTRAT_PLUGIN.md](CONTRAT_PLUGIN.md). Les
+signatures du SDK ci-dessous sont inchangées.
+
 Le noyau est DDL Bridge 0.4.0, SDK `1.1`. L'image 0.3.0 (`c3677b4`) n'inclut
 pas cette interface : vérifier le commit effectif, pas seulement le numéro.
 

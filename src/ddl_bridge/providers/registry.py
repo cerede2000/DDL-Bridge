@@ -374,7 +374,7 @@ class ProviderRegistry:
                 host = policy.check_url(page)
             except BlockedDestination:
                 raise RegistryError("render_pages hors des domaines de l'instance") from None
-            if page.startswith("http://") and host not in private:
+            if urlsplit(page).scheme == "http" and host not in private:
                 raise RegistryError("render_pages : https obligatoire hors private_hosts")
         if conf.render_turnstile_test and not (conf.allow_render and conf.render_pages):
             raise RegistryError("render_turnstile_test demande allow_render et render_pages")

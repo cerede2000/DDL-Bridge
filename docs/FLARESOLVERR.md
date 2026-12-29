@@ -98,11 +98,50 @@ de `private_hosts` et de l'adresse configurée d'une intégration.
 - Aucune adresse interne non déclarée ; l'adresse de FlareSolverr lui-même n'est
   jamais une cible.
 
+## Restreindre le rendu à des pages désignées
+
+Trois réglages facultatifs de l'instance, dans `providers.yaml`. Sans eux, rien
+ne change par rapport à la 0.5.0.
+
+```yaml
+    allow_render: true
+    render_pages: ["https://site.example/intermediaire/"]
+    render_wait_seconds: 2          # 0 à 10
+    render_turnstile_test: false    # recette seulement
+```
+
+- `render_pages` : les seules pages que l'instance peut faire rendre, 20 au plus.
+  Une entrée finissant par `/` couvre ce qui est dessous, les autres désignent
+  une page exacte ; même schéma, même hôte, même port. Elle doit être dans les
+  domaines de l'instance, en `https` (sauf hôte de `private_hosts`), sans
+  identifiants, paramètre ni fragment. Une adresse ambiguë (`..`, `..;`, barre
+  encodée, double encodage) est refusée. Une page à champ de mot de passe n'est
+  alors jamais confiée au navigateur.
+- La restriction porte sur la page demandée et sur la page d'arrivée. Une
+  redirection intermédiaire sur le même domaine n'est pas vue : le filtre
+  contrôle les domaines, pas les chemins d'une connexion chiffrée.
+- `render_wait_seconds` : attente du navigateur avant de relire la page, pour un
+  script qui écrit après le chargement. Elle est prise sur
+  `FLARESOLVERR_TIMEOUT_MS` et sur le délai de la demande.
+- `render_turnstile_test` : accepte le seul widget Turnstile portant une clé
+  d'essai officielle « toujours réussie » de Cloudflare
+  (`1x00000000000000000000AA` ou `…BB`), qui ne protège rien. Il demande
+  `allow_render` et `render_pages`. Toute autre clé, un widget sans clé écrite en
+  clair, un autre captcha, un jeton qui n'est pas le jeton factice ou un défi
+  Cloudflare restent une vérification humaine. Le bridge ne résout et ne rejoue
+  aucun défi.
+
+Avec le vrai widget, `challenges.cloudflare.com` doit figurer dans les `domains`
+de l'instance, sinon le filtre bloque son script.
+
+Essai de bout en bout, sur cinq faux sites : `lab/recette_test.sh`
+([VALIDATION.md](VALIDATION.md)).
+
 ## Ce qui n'est jamais fait
 
 - Seule une page HTML publique, obtenue en 200 par un GET sans cookie ni
   identifiant, est confiée au navigateur. Une réponse 401, 403, 429 ou une
-  vérification humaine ne l'est pas.
+  vérification humaine ne l'est pas (seule exception : la clé d'essai ci-dessus).
 - FlareSolverr sait passer certains défis Cloudflare de lui-même : quand il dit
   l'avoir fait (« Challenge solved! »), **le résultat est jeté** et la source est
   signalée en vérification humaine. Une source protégée par un tel défi ne

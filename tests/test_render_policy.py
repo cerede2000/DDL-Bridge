@@ -101,6 +101,19 @@ def test_only_the_designated_pages(url, eligible):
     assert RULES.eligible(url) is eligible
 
 
+@pytest.mark.parametrize("path", ["..;/compte", "%2e%2e;x/compte", "%252e%252e/compte", "a/.;/b"])
+def test_disguised_dot_segments_do_not_leave_a_prefix(path):
+    rules = RenderRules(("https://recette.example/inter/",))
+    assert not rules.eligible(f"https://recette.example/inter/{path}")
+
+
+def test_status_counts_the_pages_without_showing_them(renderers):
+    renderer, _ = renderers(RULES)
+    status = renderer.service.provider_status(renderer)
+    assert status["pages"] == len(RULES.pages)
+    assert not any(page in str(status) for page in RULES.pages)
+
+
 def test_an_exact_page_is_not_a_prefix():
     rules = RenderRules(("https://recette.example/page",))
     assert rules.eligible("https://recette.example/page")
@@ -126,6 +139,22 @@ def test_an_exact_page_is_not_a_prefix():
         (TEST_WIDGET + '<div class="g-recaptcha"></div>', False),
         ("<title>Just a moment...</title>" + TEST_WIDGET, False),
         ("<p>Verify you are human</p>" + TEST_WIDGET, False),
+        # Un widget sans clé à côté d'un widget d'essai, ou une clé d'essai en commentaire.
+        (TEST_WIDGET + '<div class="cf-turnstile" id="autre"></div>', False),
+        (
+            '<!-- data-sitekey="1x00000000000000000000AA" --><div class="cf-turnstile"></div>',
+            False,
+        ),
+        # Seul le jeton factice peut être déjà posé.
+        (TEST_WIDGET + '<input name="cf-turnstile-response" value="0.vrai-jeton">', False),
+        (TEST_WIDGET + '<input name="cf-turnstile-response" value="XXXX.DUMMY.TOKEN.XXXX">', True),
+        (TEST_WIDGET + '<input name="cf-turnstile-response" value="">', True),
+        # Un autre captcha, même sans widget visible.
+        (
+            TEST_WIDGET + '<script src="https://www.google.com/recaptcha/api.js"></script>',
+            False,
+        ),
+        (TEST_WIDGET + "<script>grecaptcha.execute('x')</script>", False),
     ],
 )
 def test_only_the_official_test_keys_are_tolerated(html, tolerated):
@@ -214,6 +243,7 @@ def instance(**extra) -> dict:
         {"render_pages": ["https://u:p@recette.example/a"]},
         {"render_pages": ["ftp://recette.example/a"]},
         {"render_pages": ["http://recette.example/a"]},  # public : https
+        {"render_pages": ["HTTP://recette.example/a"]},
         {"render_pages": ["https://autre.example/a"]},  # hors des domaines
         {"render_turnstile_test": True, "allow_render": True},
         {"render_turnstile_test": True, "render_pages": ["https://recette.example/a"]},

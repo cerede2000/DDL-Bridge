@@ -1,0 +1,137 @@
+# Contrat pour l'agent d'un plugin : rendu et reprise sur la même page
+
+Noyau : DDL Bridge **0.6.0**, SDK **`1.1`**. Aucune signature du SDK n'a changé
+depuis la 0.4.0. Ce qui est nouveau tient dans la configuration de l'instance et
+dans ce que `render` refuse.
+
+## Ce qui change par rapport à la 0.5.0
+
+| Sujet | 0.5.0 | 0.6.0 |
+|---|---|---|
+| Pages rendables | toute page des domaines de l'instance | les mêmes, ou seulement `render_pages` si l'instance le renseigne |
+| Page hors de `render_pages`, au départ ou à l'arrivée | sans objet | `destination_denied` |
+| Champ de mot de passe | pas de refus propre | `authentication_required`, seulement avec `render_pages` |
+| Widget Turnstile à clé d'essai | `human_verification` | accepté seulement avec `render_turnstile_test: true` |
+| Attente après chargement | aucune | `render_wait_seconds`, 0 à 10 |
+| Widget ou captcha réel | `human_verification` | `human_verification` |
+
+Une instance sans ces réglages se comporte comme en 0.5.0.
+
+## Ce que le plugin doit faire
+
+Dans `resolve(release, candidate)`, et dans cet ordre :
+
+1. `self.http.clear_cookies()`, puis un GET de l'adresse **du candidat** avec
+   `self.http`. Pas de recherche relancée, pas d'autre adresse ni d'autre miroir.
+2. Traiter la réponse directe avant tout rendu : 404 ou 410 en `UNAVAILABLE` ;
+   429 en `ProviderOperationError(reason="rate_limited", retry_after=…)` ; autre
+   statut, page tronquée ou non HTML en `http_error` ; vérification humaine en
+   `InteractionRequired` ; destination déjà présente : la contrôler, sans rendu.
+3. Exiger un marqueur métier positif de la coquille JavaScript, pour **cette**
+   édition, au même chemin. Sinon `EXTERNAL` (`signature_absente`).
+4. `await self.context.renderer.capability(page.url)`, puis, si `allowed`,
+   `await self.context.renderer.render(page)` avec l'objet `Fetched` d'origine.
+   Un seul rendu par tentative, aucune boucle, aucun appel à FlareSolverr.
+5. N'accepter le résultat que si `ok`, même origine et même chemin, marqueur
+   absent du HTML initial, même édition, révision, saison, épisode et type. Sinon
+   `ERROR` (`contrat_modifie`) : aucune substitution d'édition ni de miroir.
+6. Contrôler la destination (schéma, hébergeur, nom) et rendre
+   `Resolution(state=HOSTER_LINK, url=…, size=…)`.
+
+Exemple exécutable :
+[`examples/providers/recette_coquille/provider.py`](../examples/providers/recette_coquille/provider.py).
+
+Le bridge appelle `resolve` à la vérification pendant la recherche, puis à la
+remise. La même chaîne sert aux deux ; `get_links` ne fait que désigner la page.
+Une logique commune à plusieurs sources se factorise dans le plugin ; seuls le
+marqueur et les contrôles propres à chaque site changent.
+
+## Interfaces
+
+Imports depuis `ddl_bridge.sdk` seulement.
+
+```python
+class PageRenderer(Protocol):               # self.context.renderer, ou None
+    async def capability(self, url: str) -> RenderCapability
+    async def render(self, source: Fetched) -> RenderResult
+
+@dataclass(frozen=True)
+class RenderCapability:
+    allowed: bool
+    reason: RenderFailure | None = None
+
+@dataclass(frozen=True)
+class RenderResult:
+    source_status: int
+    status: int | None = None
+    final_url: str | None = None
+    content: bytes = b""
+    content_type: str | None = None
+    truncated: bool = False
+    duration_ms: int = 0
+    failure: RenderFailure | None = None
+    retry_after: float | None = None
+    ok: bool                                # propriété
+    def text(self) -> str
+
+class InteractionSignal(BaseModel):
+    stage: Literal["search", "login", "details", "links", "resolve"]
+    reason: Literal["human_verification", "session_expired", "authentication_required"]
+    http_status: int | None = None
+    expires_at: float | None = None
+
+class OperationSignal(BaseModel):
+    stage: Literal["search", "login", "details", "links", "resolve"]
+    reason: Literal["validation_failed", "forbidden", "unauthorized", "rate_limited",
+                    "invalid_json", "http_error", "render_failed", "network", "timeout"]
+    http_status: int | None = None
+    retry_after: float | None = None
+    render_failure: RenderFailure | None = None
+```
+
+`RenderFailure` : `disabled`, `instance_denied`, `unsafe_egress`,
+`destination_denied`, `not_html`, `http_error`, `human_verification`,
+`authentication_required`, `rate_limited`, `unavailable`, `timeout`,
+`invalid_response`, `too_large`.
+
+- `render` retourne les échecs attendus, il ne les lève pas. Convertissez
+  `human_verification` en `InteractionRequired`, et les autres en
+  `ProviderOperationError(reason="render_failed", render_failure=…)`.
+- `source` : GET en 200, HTML complet, sans cookie ni identifiant sur toute la
+  chaîne de redirections ; adresse sans fragment ni paramètre ressemblant à un
+  secret. DOM limité à 512 Kio.
+- Un échec n'est jamais une liste vide.
+
+## Configuration de l'instance (côté installation, pas côté plugin)
+
+```yaml
+- id: MA_SOURCE
+  type: MON_PLUGIN
+  enabled: true
+  trusted: true
+  allow_render: true
+  render_pages: ["https://domaine.example/intermediaire/"]
+  render_wait_seconds: 2
+  # render_turnstile_test: true   # recette contrôlée avec les clés d'essai seulement
+  config: {}                      # selon votre modèle
+```
+
+Le plugin ne lit ni n'impose ces réglages. Déclarez dans le manifeste ou dans
+`domains` tous les domaines dont la page a besoin.
+
+## Essais attendus du plugin
+
+Avec le vrai registre et un faux navigateur **annoncé comme simulé**, puis avec
+un vrai FlareSolverr : rendu appelé seulement après la signature ; direct et
+page protégée sans rendu ; 302 vers 404 distinct d'une vérification humaine ;
+grille vide ; 429 avec `Retry-After` ; édition ou révision changée ; miroir sain
+conservé quand un autre échoue ; aucun second envoi après une réponse perdue.
+
+## Limites
+
+- Aucune vérification humaine réelle n'est automatisée.
+- Le navigateur n'a ni session ni cookie : une page privée ne se rend pas.
+- `render_pages` contrôle la page demandée et la page d'arrivée, pas les
+  redirections intermédiaires d'un même domaine.
+- Vérifié avec des fournisseurs et des sites fictifs, pas avec votre plugin ni
+  avec un site réel.

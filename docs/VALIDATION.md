@@ -52,6 +52,13 @@ Trois niveaux, à ne pas confondre :
 | Langues, groupes, replis, cache par langue, identités inchangées | contrat | `test_language.py` |
 | Mise à jour depuis `c3677b4` (0.3.0) puis retour arrière : GUID, NZB, remises | conteneurs (manuel) | `lab/rollback_test.sh c3677b4`, 2026-12-29 |
 | Prowlarr, Sonarr, Radarr, RDT Client, AIOStreams avec la 0.4.0 | conteneurs (manuel) | `lab/run_lab.sh`, 2026-12-29 |
+| Pages désignées, attente, clé Turnstile d'essai, vrais widgets toujours refusés | contrat | `test_render_policy.py` |
+| Cinq faux sites : dédoublonnage, raisons d'échec, réponse perdue, redémarrage, quota | contrat, navigateur **simulé** | `test_recette.py` |
+| Même chose avec un vrai FlareSolverr 3.5.2 (29 rendus), RDT **simulé**, Turnstile **simulé** | conteneurs (manuel) | `lab/recette_test.sh`, 2026-12-29 |
+| Widget Turnstile réel à clé d'essai exécuté par FlareSolverr, hors filtre du bridge | navigateur (manuel) | FlareSolverr seul, 2026-12-29 |
+
+La 0.6.0 n'a été essayée ni avec le plugin `recherche_ddl`, ni sur un domaine
+HTTPS public, ni avec le vrai RDT Client ou un débrideur.
 
 L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
 avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de

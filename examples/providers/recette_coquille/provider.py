@@ -14,6 +14,7 @@ Le résultat n'est accepté que s'il décrit la même édition, à la même rév
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -37,6 +38,7 @@ from ddl_bridge.sdk import (
 
 RENDERED = "rendu-js"  # absent du HTML initial, écrit par le script de la page
 TEST_TOKEN = "XXXX.DUMMY.TOKEN.XXXX"  # noqa: S105 - jeton factice public
+VERIFICATION = re.compile(r"cf-turnstile|g-recaptcha|h-captcha", re.IGNORECASE)
 
 
 class Config(BaseModel):
@@ -135,6 +137,10 @@ class RecetteCoquille(Provider):
         source = page.text()
         direct = Page(source)
         if direct.destinations:  # rien à exécuter : pas de navigateur
+            if VERIFICATION.search(source):  # un lien derrière un défi reste un défi
+                raise self._human_verification()
+            if direct.shell not in (None, release.ref):
+                return Resolution(state=ResolutionState.ERROR, detail="contrat_modifie")
             return self._destination(release, direct.destinations)
         if direct.shell != release.ref or urlsplit(page.url).path != urlsplit(candidate.url).path:
             return Resolution(state=ResolutionState.EXTERNAL, detail="signature_absente")
@@ -147,9 +153,7 @@ class RecetteCoquille(Provider):
             raise self._render_failed(capability.reason, page.status)
         rendered = await renderer.render(page)  # l'objet Fetched d'origine
         if rendered.failure == RenderFailure.HUMAN_VERIFICATION:
-            raise InteractionRequired(
-                InteractionSignal(stage="resolve", reason="human_verification", http_status=200)
-            )
+            raise self._human_verification()
         if not rendered.ok:
             raise self._render_failed(rendered.failure, page.status, rendered.retry_after)
         return self._accept(release, source, page.url, rendered.final_url or "", rendered.text())
@@ -190,6 +194,12 @@ class RecetteCoquille(Provider):
         ):
             return Resolution(state=ResolutionState.ERROR, detail="destination_inattendue")
         return Resolution(state=ResolutionState.HOSTER_LINK, url=url, size=release.size)
+
+    @staticmethod
+    def _human_verification() -> InteractionRequired:
+        return InteractionRequired(
+            InteractionSignal(stage="resolve", reason="human_verification", http_status=200)
+        )
 
     @staticmethod
     def _render_failed(failure, status: int, retry_after: float | None = None):

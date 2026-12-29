@@ -1,5 +1,22 @@
 # Journal des versions
 
+## 0.6.0 — 2026-12-29 (image non publiée)
+
+SDK inchangé (`1.1`) : aucun plugin à adapter.
+
+### Ajouté
+- Réglages d'instance facultatifs `render_pages`, `render_wait_seconds`,
+  `render_turnstile_test` ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+- Exemple `examples/providers/recette_coquille` et essai de bout en bout
+  `lab/recette_test.sh` (cinq faux sites, vrai FlareSolverr, double de RDT).
+- Journal corrélé par édition : résolution, rendu et remise.
+
+### Corrigé pendant la revue de sécurité (rien de tout cela n'a été publié)
+- Un widget Turnstile sans clé à côté d'un widget d'essai, un jeton non factice
+  ou un autre captcha ne sont plus tolérés.
+- Les segments `..;` et le double encodage ne sortent plus d'un préfixe.
+- La console compte les pages désignées sans les afficher.
+
 ## 0.5.0 — version de test (2026-12-29)
 
 Image `sha-eae918b`, digest

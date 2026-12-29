@@ -122,9 +122,10 @@ def page_key(url: str) -> tuple[str, str, int, str] | None:
         return None
     path = parts.path or "/"
     lowered = path.lower()
-    if "\\" in path or "%2f" in lowered or "%5c" in lowered:
+    # « %25 » : un double encodage ; « ..;x » : certains serveurs y lisent « .. ».
+    if "\\" in path or "%2f" in lowered or "%5c" in lowered or "%25" in lowered:
         return None
-    if any(segment in (".", "..") for segment in unquote(path).split("/")):
+    if any(part.split(";", 1)[0] in (".", "..") for part in unquote(path).split("/")):
         return None
     return parts.scheme, _host(url), port or (443 if parts.scheme == "https" else 80), path
 
@@ -427,7 +428,7 @@ class RenderService:
                 "allow_render": False,
                 "active": False,
                 "domains": [],
-                "pages": [],
+                "pages": 0,
                 "turnstile_test": False,
                 "requests": 0,
                 "rendered": 0,
@@ -440,7 +441,7 @@ class RenderService:
             "allow_render": scoped.allow_render,
             "active": scoped.available(),
             "domains": self.domains(scoped.policy) if scoped.allow_render else [],
-            "pages": list(scoped.rules.pages),
+            "pages": len(scoped.rules.pages),  # jamais les adresses elles-mêmes
             "turnstile_test": scoped.rules.turnstile_test,
             "requests": usage.requests,
             "rendered": usage.rendered,

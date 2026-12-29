@@ -1,0 +1,15 @@
+# Recette avec un FlareSolverr déjà en service (le vôtre) : il ne reçoit que les
+# demandes du bridge de recette, qui filtre tout le trafic de son navigateur.
+# Il n'est ni reconfiguré ni redémarré.
+services:
+  flaresolverr:
+    profiles: [local]  # pas de FlareSolverr jetable
+  ddl-bridge:
+    environment:
+      FLARESOLVERR_URL: ${RECETTE_FLARESOLVERR_URL:?}
+    networks: [recette, partage]
+
+networks:
+  partage:
+    external: true
+    name: ${RECETTE_FLARESOLVERR_NETWORK:?}

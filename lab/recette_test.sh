@@ -4,6 +4,11 @@
 # livraison unique à un DOUBLE de RDT (réponse perdue, second clic, redémarrage).
 # Le script Turnstile est un substitut : seul le verdict est simulé.
 #   DDL_BRIDGE_IMAGE=… lab/recette_test.sh
+# Avec un FlareSolverr déjà en service, sur son réseau Docker :
+#   RECETTE_FLARESOLVERR_NETWORK=… RECETTE_FLARESOLVERR_CONTAINER=ddlflaresolverr \
+#   DDL_BRIDGE_IMAGE=… lab/recette_test.sh
+# Et avec le vrai widget Cloudflare à clé d'essai (ce réseau doit avoir Internet) :
+#   RECETTE_TURNSTILE=reel …
 set -euo pipefail
 cd "$(dirname "$0")/recette"
 : "${DDL_BRIDGE_IMAGE:?}"
@@ -14,11 +19,26 @@ mkdir -p "$CONFIG_DIR/providers"
 cp config/providers.yaml "$CONFIG_DIR/"
 cp -R ../../examples/providers/recette_coquille "$CONFIG_DIR/providers/"
 chmod -R a+rX "$CONFIG_DIR" sites.py rdt_double.py
-compose=(docker compose -f compose.yaml)
+project="ddl-recette-$$"
+compose=(docker compose -p "$project" -f compose.yaml)
+external="${RECETTE_FLARESOLVERR_NETWORK:-}"
+if [ -n "$external" ]; then
+  : "${RECETTE_FLARESOLVERR_CONTAINER:?nom du conteneur FlareSolverr}"
+  export RECETTE_FLARESOLVERR_URL="${RECETTE_FLARESOLVERR_URL:-http://$RECETTE_FLARESOLVERR_CONTAINER:8191/v1}"
+  compose+=(-f compose.external.yaml)
+fi
+if [ "${RECETTE_TURNSTILE:-}" = reel ]; then
+  export TURNSTILE_SCRIPT=https://challenges.cloudflare.com/turnstile/v0/api.js
+  # Le filtre du navigateur doit laisser passer le script du widget.
+  sed -i 's/^    private_hosts: .*/&\n    domains: [challenges.cloudflare.com]/' "$CONFIG_DIR/providers.yaml"
+fi
+since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 finish() {
   local status=$?
   [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge >&2 || true
-  "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1
+  # Seul le volume de ce projet jetable disparaît ; rien d'autre n'est touché.
+  "${compose[@]}" down --remove-orphans >/dev/null 2>&1
+  docker volume rm "${project}_data" >/dev/null 2>&1 || true
   rm -rf -- "$CONFIG_DIR"
 }
 trap finish EXIT
@@ -53,7 +73,11 @@ grep -q '^ok *javascript' <<<"$report"
 absent -q 'demande navigateur' <<<"$("${compose[@]}" logs sites)"
 step search
 sites="$("${compose[@]}" logs sites)"
-solver="$("${compose[@]}" logs flaresolverr)"
+if [ -n "$external" ]; then
+  solver="$(docker logs --since "$since" "$RECETTE_FLARESOLVERR_CONTAINER" 2>&1)"
+else
+  solver="$("${compose[@]}" logs flaresolverr)"
+fi
 # La page demandée par le bridge ET par Chrome ; FlareSolverr l'a bien reçue.
 grep -q 'demande client /s3/p/stick-s01e02' <<<"$sites"
 grep -q 'demande navigateur /s3/p/stick-s01e02' <<<"$sites"

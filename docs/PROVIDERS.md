@@ -300,6 +300,15 @@ comptée ni gardée comme « aucun résultat ». Les pages qu'un plugin désigne
   pas dans le cache de listes de candidats et les verdicts interactifs de
   résolution ne sont pas persistés. Le code `422` seul ne prouve pas un CAPTCHA.
 
+### Reprise sur une page à coquille JavaScript
+
+`examples/providers/recette_coquille/` montre le chemin complet à reprendre :
+GET anonyme de la page connue, signature positive de la coquille pour cette
+édition, `capability(page.url)` puis `render(page)` avec l'objet reçu, et
+résultat accepté seulement s'il décrit la même édition à la même révision. Un
+seul rendu par tentative. L'instance peut limiter le rendu à ces pages
+(`render_pages`, voir [FLARESOLVERR.md](FLARESOLVERR.md#restreindre-le-rendu-à-des-pages-désignées)).
+
 Voir le plugin exécutable `examples/providers/example_render/` (catalogue
 synthétique, API JSON directe ou HTML avec marqueur JS et repli central).
 La fixture `tests/data/render_sdk/turnstile_422.json` représente le constat
