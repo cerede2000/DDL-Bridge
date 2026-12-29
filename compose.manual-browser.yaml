@@ -1,0 +1,82 @@
+# Optional overlay. No public browser port, no persistence, no RDT connection.
+# docker compose -f compose.yaml -f compose.manual-browser.yaml up -d --build
+services:
+  ddl-bridge:
+    environment:
+      MANUAL_BROWSER_ENABLED: "true"
+      MANUAL_BROWSER_URL: http://manual-browser:8790
+      MANUAL_BROWSER_KEY_FILE: /run/secrets/manual_browser_key
+      MANUAL_EGRESS_KEY_FILE: /run/secrets/manual_egress_key
+    secrets: [manual_browser_key, manual_egress_key]
+    # « default » redit : sans lui, un service qui ne nommait aucun réseau
+    # perdrait son accès au reste de la pile.
+    networks: [default, manual-control]
+
+  manual-browser:
+    image: ${DDL_MANUAL_BROWSER_IMAGE:-ddl-bridge-manual-browser:local}
+    build:
+      context: .
+      target: manual-browser
+      args:
+        REVISION: ${REVISION:-inconnue}
+    init: true
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+      - /data:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    shm_size: 256m
+    mem_limit: 2g
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./contrib/manual-browser/seccomp-profile.json
+    environment:
+      MANUAL_BROWSER_KEY_FILE: /run/secrets/manual_browser_key
+    secrets: [manual_browser_key]
+    networks: [manual-control, manual-egress]
+    depends_on: [manual-egress]
+    healthcheck:
+      test: [CMD, python, -c, "import os, urllib.request; key=open(os.environ['MANUAL_BROWSER_KEY_FILE']).read().strip(); r=urllib.request.Request('http://127.0.0.1:8790/health',headers={'Authorization':'Bearer '+key}); urllib.request.urlopen(r,timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  manual-egress:
+    image: ${DDL_BRIDGE_IMAGE:-ghcr.io/cerede2000/ddl-bridge-fr:test}
+    entrypoint: [python, -m, ddl_bridge.manual_browser.egress]
+    command: []
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      MANUAL_EGRESS_KEY_FILE: /run/secrets/manual_egress_key
+    secrets: [manual_egress_key]
+    networks: [manual-egress, manual-outbound]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1',3129),2).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+secrets:
+  manual_browser_key:
+    file: ${MANUAL_BROWSER_KEY_PATH:-./secrets/manual_browser_key}
+  manual_egress_key:
+    file: ${MANUAL_EGRESS_KEY_PATH:-./secrets/manual_egress_key}
+
+networks:
+  manual-control:
+    internal: true
+  manual-egress:
+    internal: true
+  manual-outbound: {}

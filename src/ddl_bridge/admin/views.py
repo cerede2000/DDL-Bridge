@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections import Counter
@@ -136,6 +137,9 @@ def delivery(services: Services, item) -> dict:
         "task_id": item.torrent_id,
         "attempts": item.attempts,
         "post_attempts": item.post_attempts,
+        "send_state": item.send_state,
+        "attempt_id": item.attempt_id,
+        "selected_sources": json.loads(item.selected_sources),
         "deadline_at": when(item.deadline_at),
         "next_attempt_at": when(item.next_attempt_at),
         "post_attempted_at": when(item.post_attempted_at),

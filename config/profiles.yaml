@@ -3,6 +3,7 @@
 profiles:
   default: {}
   arr:
+    # equivalent_editions: false  # sélection avant publication Newznab
     require_french_audio: false
     resolutions: []
     max_size_gb: 0

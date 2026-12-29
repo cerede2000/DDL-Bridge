@@ -24,7 +24,7 @@ from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
 from ddl_bridge.resolve.pipeline import Qualification
-from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
+from ddl_bridge.sdk import InteractionSignal, Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.search.ranking import Quota
 from ddl_bridge.security import same_secret
@@ -246,7 +246,7 @@ async def usable_groups(
     une version morte laisse sa place, et une version dont la place est prise
     n'est pas vérifiée.
     """
-    cursor = _resume_at(services, pages, offset, quota)
+    cursor = _resume_at(services, pages, offset, quota, groups)
     emitted, dead, previous = cursor if cursor is not None else (set(), set(), 0)
     skip = offset if cursor is None else 0
     needed = skip + limit
@@ -282,6 +282,7 @@ async def usable_groups(
     usable: list[Group] = []
     open_groups: list[Group] = []
     newly_dead: set[str] = set()
+    pending: list[tuple[Group, Stored, InteractionSignal]] = []
     set_aside = 0  # refus peut-être passagers
     progressed = False  # un de ces refus vient d'être constaté
     decided = 0
@@ -292,8 +293,16 @@ async def usable_groups(
             verdicts.setdefault(provider, Counter()).update(counts)
         outcome = walk.outcome(index, result)
         decided += outcome != "open"
-        if outcome != "usable":
+        if outcome == "usable":
+            for member in group.members:
+                services.close_qualification_interaction(services.arr_profile, member)
+        else:
             services.excluded.update(result.excluded)
+            pending += [
+                (group, member, signal)
+                for member in group.members
+                if (signal := result.interactions.get(member.id))
+            ]
         if outcome == "dead":
             # Un refus peut-être passager n'est pas noté : la page suivante la
             # réexamine. Il ne compte pas non plus dans le total.
@@ -307,10 +316,17 @@ async def usable_groups(
             if len(usable) < needed and not quota.full(group):
                 usable.append(group)
                 quota.take(group)
+                for member in group.members:
+                    services.close_qualification_interaction(services.arr_profile, member)
             else:
                 open_groups.append(group)
         else:
             open_groups.append(group)
+    for group, member, signal in pending:  # une équivalente retenue rend la demande vaine
+        if quota.alternate_selected(group):
+            services.close_qualification_interaction(services.arr_profile, member)
+        else:
+            services.record_qualification_interaction(services.arr_profile, member, signal)
     page = usable[skip:]
     remaining = quota.within(open_groups)
     # Le total est un majorant réel des groupes qualifiables, jamais un
@@ -335,6 +351,7 @@ async def usable_groups(
                 "dead": sorted(dead | newly_dead),
                 "returned": returned,
                 "taken": quota.taken,
+                "chosen": list(quota.chosen),
                 "idle": idle,
                 "at": time.time(),
             }
@@ -400,7 +417,7 @@ def _keep(cursor: str, returned: int, asked: float) -> bool:
 
 
 def _resume_at(
-    services: Services, pages: str, offset: int, quota: Quota
+    services: Services, pages: str, offset: int, quota: Quota, groups: list[Group]
 ) -> tuple[set[str], set[str], int] | None:
     """Versions déjà rendues ou constatées mortes avant cette page, et nombre
     de résultats rendus."""
@@ -416,10 +433,16 @@ def _resume_at(
         cursor = json.loads(row["value"])
         emitted, dead = set(cursor["emitted"]), set(cursor["dead"])
         returned, taken = cursor["returned"], cursor["taken"]
+        chosen = cursor.get("chosen", [])
     except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(chosen, list) or not all(isinstance(x, str) for x in chosen):
         return None
     if not isinstance(returned, int) or returned < 0 or not quota.restore(taken):
         return None
+    if quota.equivalent_editions:  # les éditions retenues écartent leurs équivalentes
+        known = {g.primary.id: g.primary.release for g in groups}
+        quota.chosen = {ident: known[ident] for ident in chosen if ident in known}
     return emitted, dead, returned
 
 
@@ -428,7 +451,7 @@ def _pages_key(services: Services, mode: str, params) -> str:
     quelle que soit la taille demandée. La liste des versions n'en fait pas
     partie : la reprise les désigne par leur identifiant."""
     criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
-    raw = json.dumps([4, services.engine.fingerprint(services.arr_profile), mode, *criteria])
+    raw = json.dumps([5, services.engine.fingerprint(services.arr_profile), mode, *criteria])
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -497,7 +520,7 @@ def quota_for(profile: Profile, query: SearchQuery | None) -> Quota:
     if query is None:
         return Quota(Profile(id=profile.id))
     season = query.season is not None and query.episode is None
-    return Quota(profile.for_type(query.media_type), per_episode=season)
+    return Quota(profile.for_type(query.media_type), per_episode=season, select_equivalent=True)
 
 
 async def search(services: Services, mode: str, params) -> Response:
@@ -518,6 +541,7 @@ async def search(services: Services, mode: str, params) -> Response:
             groups = [g for g in groups if g.primary.release.type == MediaType.SERIES]
     else:
         search_result = await services.engine.search(profile, query)
+        services.record_search_interactions(profile, query, search_result)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
     quota = quota_for(profile, query)
@@ -632,7 +656,9 @@ async def nzb(release_id: str, request: Request) -> Response:
     if services.refusal(release_id, profile):  # retirée pendant la vérification
         return error(300, "Release currently unavailable", 410)
     post = services.delivery.post_url(profile, release_id, services.settings.release_base)
-    services.delivery.expect(post, profile, release_id, arr_title(stored))
+    if not services.delivery.expect(post, profile, release_id, arr_title(stored)):
+        # Plutôt un échec visible dans Sonarr ou Radarr qu'une tâche jamais servie.
+        return error(300, "Delivery cancelled from the console, retry later", 410)
     log.info("NZB de liaison émis (release %s)", release_id[:8])
     return Response(build_nzb(stored, post), media_type="application/x-nzb", headers=headers)
 

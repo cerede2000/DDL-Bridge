@@ -11,6 +11,7 @@ from ddl_bridge.parsing.release import RESOLUTION_ORDER, SOURCE_ORDER
 from ddl_bridge.parsing.traits import Traits, traits
 from ddl_bridge.profiles import UNKNOWN, Profile
 from ddl_bridge.sdk import Release
+from ddl_bridge.search.equivalence import equivalent
 
 # Ordres appliqués quand un critère est demandé sans liste de préférence.
 _DEFAULT_ORDERS: dict[str, tuple[str, ...]] = {
@@ -154,10 +155,14 @@ class Quota:
     pack) à part, pour qu'une recherche de saison ne perde pas d'épisodes.
     """
 
-    def __init__(self, profile: Profile, *, per_episode: bool = False) -> None:
+    def __init__(
+        self, profile: Profile, *, per_episode: bool = False, select_equivalent: bool = False
+    ) -> None:
         self.total = profile.max_results
         self.per_resolution = profile.max_per_resolution
         self.per_episode = per_episode
+        self.equivalent_editions = select_equivalent and profile.equivalent_editions
+        self.chosen: dict[str, Release] = {}
         self.taken: dict[str, dict[str, int]] = {}  # lot → résolution → places prises
 
     @property
@@ -169,7 +174,14 @@ class Quota:
         lot = f"{release.season}:{list(release.episodes)}" if self.per_episode else ""
         return lot, release.resolution or ""
 
+    def alternate_selected(self, group) -> bool:
+        return self.equivalent_editions and any(
+            equivalent(edition, group.primary.release) for edition in self.chosen.values()
+        )
+
     def full(self, group) -> bool:
+        if self.alternate_selected(group):
+            return True
         lot, resolution = self._slot(group)
         taken = self.taken.get(lot, {})
         if self.total and sum(taken.values()) >= self.total:
@@ -177,6 +189,8 @@ class Quota:
         return bool(self.per_resolution) and taken.get(resolution, 0) >= self.per_resolution
 
     def take(self, group) -> None:
+        if self.equivalent_editions:
+            self.chosen[group.primary.id] = group.primary.release
         lot, resolution = self._slot(group)
         taken = self.taken.setdefault(lot, {})
         taken[resolution] = taken.get(resolution, 0) + 1
@@ -186,12 +200,14 @@ class Quota:
         retenus : la liste limitée, ou un majorant de ce qui reste à trouver.
         """
         if not self.limited:
-            return groups
+            return [g for g in groups if not self.alternate_selected(g)]
+        # Majorant : une édition non vérifiée ne peut pas masquer ses alternatives.
         trial = self.copy()
         kept = []
         for group in groups:
             if not trial.full(group):
                 trial.take(group)
+                trial.chosen = dict(self.chosen)
                 kept.append(group)
         return kept
 
@@ -199,6 +215,8 @@ class Quota:
         other = Quota.__new__(Quota)
         other.total, other.per_resolution = self.total, self.per_resolution
         other.per_episode = self.per_episode
+        other.equivalent_editions = self.equivalent_editions
+        other.chosen = dict(self.chosen)
         other.taken = {lot: dict(counts) for lot, counts in self.taken.items()}
         return other
 

@@ -106,3 +106,29 @@ Validation locale :
       ([AUDIT-POST-0.2.2.md](AUDIT-POST-0.2.2.md)).
 - [ ] Publication de l'image et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
+
+## Branche isolée feature/interaction-delivery — 2026-12-29
+
+- [x] CAS de remise RDT, tentative persistée et réconciliation sans renvoi aveugle.
+- [x] Sélection stricte, provenance, contrôles des miroirs au dernier instant.
+- [x] Signaux SDK optionnels, attente SQLite après grab, API privée de reprise/annulation.
+- [x] Recette locale ciblée, matrice des références et limites dans INTERACTION-DELIVERY-LAB.md.
+- [ ] Fusion après lot de Claude, image Docker, validation des versions réelles des plugins.
+- [ ] Adaptations autorisées par plugin pour une session reprise et preuve applicative.
+- [ ] Coordination navigateur dédiée, file avant grab, édition équivalente et nouvelle intention explicite.
+
+### Lot isolé — reprises interactives et éditions équivalentes
+
+Voir [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) : console,
+attentes avant/après grab, hooks SDK, sélection prépublication et tests
+synthétiques. Fusion avec Claude, adaptation des plugins réels et recette
+Docker à faire. Aucune publication/deploiement.
+
+### Lot isolé — navigateur embarqué
+
+- [x] Console interactive, contrôleur Chromium, sessions et fermeture isolées.
+- [x] Proxy de sortie HTTPS limité par session, DNS et adresses publiques.
+- [x] Overlay Compose optionnel, deux clés distinctes et sandbox.
+- [x] Tests synthétiques des contrôles et des routes privées.
+- [ ] Construction/recette Docker et Chromium réel (non disponibles localement).
+- [ ] Fusion Claude et adaptation/reprise métier de chaque plugin.

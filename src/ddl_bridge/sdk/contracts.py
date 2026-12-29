@@ -63,6 +63,9 @@ class Release(BaseModel):
     year: int | None = None
     imdb_id: str | None = None
     tmdb_id: int | None = None
+    # Provenance fixée par le moteur avant enrichissement de la requête.
+    imdb_from_source: bool = False
+    tmdb_from_source: bool = False
     season: int | None = None
     episodes: tuple[int, ...] = ()  # vide avec une saison : pack
     languages: tuple[str, ...] = ()  # VFF, VFQ, VFI, VF, TRUEFRENCH, FRENCH, MULTI, VOSTFR, VO
@@ -84,6 +87,26 @@ class Release(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)  # privé au fournisseur
 
 
+class InteractionSignal(BaseModel):
+    """Signal explicite du service, sans URL, jeton ni cookie.
+    Un signal n'est pas une preuve de résolution ni une autorisation de rejouer.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    stage: Literal["search", "login", "links", "resolve"]
+    reason: Literal["human_verification", "session_expired", "authentication_required"]
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    expires_at: float | None = None
+
+
+class InteractionResume(BaseModel):
+    """Demande corrélée, pas une preuve d'authentification ni un jeton de challenge."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str
+    signal: InteractionSignal
+
+
 class SearchOutcome(BaseModel):
     """Bilan facultatif d'une recherche de métadonnées (SDK 1.x).
 
@@ -94,6 +117,7 @@ class SearchOutcome(BaseModel):
 
     status: Literal["complete", "partial", "verification_required"] = "complete"
     releases: list[Release] = Field(default_factory=list)
+    interaction: InteractionSignal | None = None
 
 
 class Candidate(BaseModel):
@@ -159,6 +183,7 @@ class Resolution(BaseModel):
     expires_at: float | None = None
     detail: str = ""  # diagnostic sans URL ni secret
     needs_headers: bool = False
+    interaction: InteractionSignal | None = None
 
 
 class LinkDelivery(BaseModel):

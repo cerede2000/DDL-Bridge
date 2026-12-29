@@ -75,6 +75,32 @@ config_mount="$(mount_of /config)"
 data_mount="$(mount_of /data)"
 [ -n "$config_mount" ] && [ -n "$data_mount" ] || fail "montages /config ou /data introuvables"
 
+# providers.yaml tel qu'il sera après le retour : un champ plus récent y ferait
+# ignorer le fournisseur et retirer ses releases. Seuls les noms des champs
+# refusés sont affichés.
+providers_check='import sys, yaml
+from pydantic import ValidationError
+from ddl_bridge.providers.registry import InstanceConfig
+try:
+    document = yaml.safe_load(sys.stdin.buffer.read()) or {}
+    for entry in document.get("providers") or []:
+        InstanceConfig.model_validate(entry)
+except ValidationError as error:
+    sys.exit("champs refusés : " + ", ".join(str(e["loc"][0]) for e in error.errors() if e["loc"]))
+except Exception as error:
+    sys.exit("providers.yaml illisible : " + type(error).__name__)'
+read_providers() {
+  # Absent de la sauvegarde, le fichier actuel reste en place.
+  if [ -n "$with_config" ] && [ -f "$backup/config/providers.yaml" ]; then
+    cat "$backup/config/providers.yaml"
+  else
+    docker run --rm --network none --user 0 -v "$config_mount:/c:ro" --entrypoint sh "$image" \
+      -c '[ ! -f /c/providers.yaml ] || cat /c/providers.yaml'
+  fi
+}
+read_providers | docker run --rm -i --network none --entrypoint python "$image" -c "$providers_check" ||
+  fail "l'image d'avant ne sait pas lire providers.yaml (interaction_url par exemple) : retirez ces champs, ou relancez avec --with-config ; rien n'a été modifié"
+
 # Dossier de profils dédié : seulement si l'image d'avant sait le lire.
 environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid")"
 profiles_dir="$(sed -n 's/^PROFILES_DIR=//p' <<<"$environment")"

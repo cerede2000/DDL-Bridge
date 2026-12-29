@@ -4,6 +4,8 @@ providers:
     type: json_catalog
     enabled: false
     # allow_http2: false  # option du client SDK propre à l'instance
+    # interaction_url: https://example.test/account  # page officielle statique facultative
+    # interaction_browser_hosts: []  # hôtes HTTPS supplémentaires exacts pour le navigateur manuel
     config:
       path: /config/catalogue.json
 

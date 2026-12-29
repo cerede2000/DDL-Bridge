@@ -74,6 +74,13 @@ laisse sa place à la suivante, dans la limite du budget de vérification.
 
 Les filtres du profil, eux, s'appliquent partout, flux compris.
 
+### Éditions équivalentes (facultatif)
+
+`equivalent_editions: true` sélectionne avant publication Newznab une édition
+compatible selon le classement et les critères stricts décrits dans
+[INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md). Aucun changement
+d'édition après grab ; désactivé par défaut.
+
 ## Vérifier
 
 Le fichier est rechargé à chaud. Un mot inconnu rend le fichier invalide : la

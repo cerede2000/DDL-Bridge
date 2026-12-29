@@ -316,6 +316,7 @@ class Walk:
             merged.excluded.update(member.result.excluded)
             merged.work |= member.result.work
             merged.transient |= member.result.transient
+            merged.interactions.update(member.result.interactions)
             for provider, counts in member.result.verdicts.items():
                 merged.verdicts.setdefault(provider, Counter()).update(counts)
         return merged
