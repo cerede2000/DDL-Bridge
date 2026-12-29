@@ -1,0 +1,52 @@
+# Banc jetable du Stream : image du bridge, faux AllDebrid et son CDN, réseau sans
+# Internet. RDT désactivé. Lancé par lab/stream_test.sh.
+name: ddl-stream
+
+services:
+  debrid:
+    image: ${DDL_BRIDGE_IMAGE:?}
+    entrypoint: [/app/.venv/bin/python, -u, -m, ddl_bridge.testing.debrid_server]
+    command:
+      - --host=0.0.0.0
+      - --port=8099
+      - --file=https://hoster.invalid/stream/${FILM_NAME:?}=${FILM_NAME:?}=${FILM_SIZE:?}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [stream]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=2)"]
+      interval: 2s
+      retries: 15
+
+  ddl-bridge:
+    image: ${DDL_BRIDGE_IMAGE:?}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DEMO: "false"
+      CINEMETA_ENABLED: "false"
+      FLARESOLVERR_ENABLED: "false"
+      STREAM_ALLDEBRID_ENABLED: "true"
+      STREAM_ALLDEBRID_API_KEY_FILE: /run/secrets/stream_alldebrid_api_key
+      ALLDEBRID_API_URL: http://debrid:8099
+      STREAM_CACHE_ENABLED: "true"
+      STREAM_CACHE_MAX_GIB: "2"
+      STREAM_CACHE_SESSION_MAX_GIB: "1"
+      STREAM_CACHE_MIN_FREE_GIB: "1"
+    volumes:
+      - data:/data
+      - cache:/stream-cache
+      - ${CONFIG_DIR:?}:/config:ro
+      - ${CONFIG_DIR:?}/key:/run/secrets/stream_alldebrid_api_key:ro
+    networks: [stream]
+
+volumes:
+  data:
+  cache:
+
+networks:
+  stream:
+    internal: true

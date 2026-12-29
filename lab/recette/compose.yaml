@@ -41,6 +41,19 @@ services:
       interval: 2s
       retries: 15
 
+  debrid:  # listes publiques du débrideur, sans Internet
+    image: ${DDL_BRIDGE_IMAGE:?}
+    entrypoint: [/app/.venv/bin/python, -u, -m, ddl_bridge.testing.debrid_server]
+    command: [--host, 0.0.0.0, --port, "8099"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [recette]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=2)"]
+      interval: 2s
+      retries: 15
+
   ddl-bridge:
     image: ${DDL_BRIDGE_IMAGE:?}
     read_only: true
@@ -60,8 +73,7 @@ services:
       RDT_BASE_URL: http://rdt:6500
       RDT_USERNAME: bridge
       RDT_PASSWORD: ${RDT_PASSWORD:?}
-      RDT_DEBRID_PROVIDER: alldebrid
-      RDT_SUPPORTED_HOSTERS: hoster.invalid
+      ALLDEBRID_API_URL: http://debrid:8099  # débrideur et hébergeurs : découverts
       RDT_CATEGORIES: sonarr
       RDT_POLL_SECONDS: "1"
     volumes:

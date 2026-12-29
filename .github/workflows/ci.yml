@@ -39,7 +39,10 @@ jobs:
       - run: docker compose -f compose.yaml -f compose.test.yaml config -q
       - run: docker compose --profile browser config -q
       - run: docker compose -f compose.yaml -f compose.profiles.yaml config -q
+      - run: docker compose -f compose.yaml -f compose.stream.yaml config -q
       - run: scripts/smoke.sh
       # Recette simulée complète : faux sites, vrai FlareSolverr épinglé, double
       # de RDT, sans Internet ni compte tiers.
       - run: DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke lab/recette_test.sh
+      # Stream et cache disque dans l'image : faux AllDebrid, fichier synthétique.
+      - run: DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke lab/stream_test.sh

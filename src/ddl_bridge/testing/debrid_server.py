@@ -139,7 +139,10 @@ def handler(state: State) -> type[BaseHTTPRequestHandler]:
             if path == "/health":
                 return self._send(200, b"ok", "text/plain")
             if path == "/__stats":
-                return self._json({"served": state.served, "calls": len(state.calls)})
+                unlocks = sum(found == "/v4/link/unlock" for _, found, _ in state.calls)
+                return self._json(
+                    {"served": state.served, "calls": len(state.calls), "unlocks": unlocks}
+                )
             if path == "/v4/hosts":
                 return self._ok({"hosts": state.hosts})
             if path == "/v4/user":

@@ -55,6 +55,22 @@ def rdt() -> dict:
     return json.loads(get(f"{RDT}/_state"))
 
 
+def capabilities() -> dict:
+    view = get(f"{BRIDGE}/admin/api/rdt", headers={"X-Api-Key": os.environ["ADMINKEY"]})
+    return json.loads(view)["capabilities"]
+
+
+def discovered(mode: str) -> None:
+    deadline = time.monotonic() + 60
+    while (found := capabilities()).get("mode") != mode and time.monotonic() < deadline:
+        time.sleep(1)
+    expect(
+        (found.get("mode"), found.get("debrid"), found["policy"]["origin"])
+        == (mode, "alldebrid", "rdt"),
+        f"débrideur découvert, mode {mode}, hébergeurs venus de RDT",
+    )
+
+
 def expect(condition: bool, label: str) -> None:
     print(("ok    " if condition else "ÉCHEC ") + label, flush=True)
     if not condition:
@@ -62,7 +78,14 @@ def expect(condition: bool, label: str) -> None:
 
 
 def main(step: str) -> None:
-    if step == "search":
+    if step == "compatible":
+        discovered("compatible")
+    elif step == "native":
+        get(f"{RDT}/_native", data=b"")
+    elif step == "after-native":
+        discovered("native")
+        expect(set(search()) == USABLE, "même sélection avec l'endpoint natif")
+    elif step == "search":
         before = renderer()["rendered"]
         found = search()
         after = renderer()["rendered"]

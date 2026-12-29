@@ -92,7 +92,10 @@ def manifest_base() -> str:
             "« manifest »).\nPour l'y ajouter sans l'afficher :\n"
             f"  security add-generic-password -s {SERVICE} -a manifest -w"
         )
-    return url.strip().removesuffix("/manifest.json")
+    url = url.strip()
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise SystemExit("L'adresse enregistrée n'est pas une adresse HTTP.")
+    return url.removesuffix("/manifest.json")
 
 
 def admin_counters(base: str) -> dict | None:
@@ -187,6 +190,8 @@ def main(argv: list[str]) -> None:
     if not choice.isdigit() or not 1 <= int(choice) <= len(shown):
         return
     url = shown[int(choice) - 1]["url"]
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise SystemExit("Lien proposé non pris en charge.")
     print(f"Hôte du lien proposé : {urlsplit(url).netloc}")
     action = input("o : ouvrir dans VLC · m : mesurer la lecture · Entrée : quitter : ").strip()
     if action == "m":

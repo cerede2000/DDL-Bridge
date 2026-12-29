@@ -17,6 +17,16 @@ ITEMS: dict[str, dict] = {}  # postUrl → tâche
 POSTS: list[dict] = []
 SESSIONS: set[str] = set()
 DROP = [False]
+NATIVE = [False]  # /_native : RDT Client avec l'endpoint de capacités (PR 1097)
+
+PROFILE = {"provider": "AllDebrid", "userName": "compte-fictif", "currentVersion": "v2.0.150"}
+CAPABILITIES = {
+    "provider": "AllDebrid",
+    "directDownloadsSupported": True,
+    "status": "available",
+    "accountSpecific": False,
+    "hosters": [{"name": "recette", "domains": ["hoster.invalid"], "status": "available"}],
+}
 
 
 def add(nzb: bytes, category: str) -> str:
@@ -61,6 +71,10 @@ class Handler(BaseHTTPRequestHandler):
         print("GET", parts.path, flush=True)
         if not self.authorized():
             return self.reply(403)
+        if parts.path == "/Api/Settings/Profile":
+            return self.reply(200, PROFILE)
+        if parts.path == "/Api/Capabilities/DirectDownloads":
+            return self.reply(200, CAPABILITIES) if NATIVE[0] else self.reply(404, "Not Found")
         item = ITEMS.get(parse_qs(parts.query).get("postUrl", [""])[0])
         if parts.path != "/Api/Torrents/Ddl" or item is None:
             return self.reply(404, "No direct-download item for this post")
@@ -79,6 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path == "/_add":
             category = parse_qs(parts.query).get("category", ["sonarr"])[0]
             return self.reply(200, {"postUrl": add(raw, category)})
+        if parts.path == "/_native":
+            NATIVE[0] = True
+            return self.reply(200)
         if parts.path == "/_drop":
             DROP[0] = True
             return self.reply(200)

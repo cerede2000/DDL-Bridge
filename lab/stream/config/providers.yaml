@@ -1,0 +1,6 @@
+# Un catalogue fictif d'un seul film ; le lien pointe chez « hoster.invalid ».
+providers:
+  - id: catalogue
+    type: json_catalog
+    enabled: true
+    config: {path: /config/catalogue.json, refresh_seconds: 0}

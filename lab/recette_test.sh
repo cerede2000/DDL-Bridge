@@ -71,6 +71,8 @@ grep -q '^ok *javascript' <<<"$report"
 
 # 2. Recherche : le fournisseur appelle le rendu, le rendu appelle FlareSolverr.
 absent -q 'demande navigateur' <<<"$("${compose[@]}" logs sites)"
+# Aucun débrideur ni hébergeur déclaré : tout vient de RDT Client (mode compatible).
+step compatible
 step search
 sites="$("${compose[@]}" logs sites)"
 if [ -n "$external" ]; then
@@ -92,6 +94,11 @@ step deliver
 "${compose[@]}" restart ddl-bridge >/dev/null
 "${compose[@]}" up -d --wait --wait-timeout 120 >/dev/null
 step after-restart
+# Un RDT Client qui expose les capacités : l'endpoint natif prend le relais.
+step native
+"${compose[@]}" restart ddl-bridge >/dev/null
+"${compose[@]}" up -d --wait --wait-timeout 120 >/dev/null
+step after-native
 
 logs="$("${compose[@]}" logs ddl-bridge)"
 # La même édition de bout en bout.
@@ -106,5 +113,6 @@ absent -qF "$APIKEY" <<<"$logs"
 absent -qF "$ADMINKEY" <<<"$logs"
 absent -qF "$RDT_PASSWORD" <<<"$logs"
 absent -qF 'hoster.invalid/' <<<"$logs"
+absent -qF 'compte-fictif' <<<"$logs"
 absent -qE ' (ERROR|Traceback)' <<<"$logs"
 echo "recette : OK"
