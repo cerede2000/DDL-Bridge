@@ -51,8 +51,9 @@
 	],
 	"syscalls": [
 		{
-			"comment": "Allow create user namespaces",
+			"comment": "Allow create user namespaces; chroot, clone and setns are what the Chromium sandbox uses inside them",
 			"names": [
+				"chroot",
 				"clone",
 				"setns",
 				"unshare"
@@ -186,9 +187,6 @@
 				"ioprio_set",
 				"io_setup",
 				"io_submit",
-				"io_uring_enter",
-				"io_uring_register",
-				"io_uring_setup",
 				"ipc",
 				"kill",
 				"lchown",
@@ -348,7 +346,6 @@
 				"signalfd4",
 				"sigprocmask",
 				"sigreturn",
-				"socket",
 				"socketcall",
 				"socketpair",
 				"splice",
@@ -825,6 +822,21 @@
 					"CAP_SYSLOG"
 				]
 			},
+			"excludes": {}
+		},
+		{
+			"names": [
+				"socket"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 40,
+					"op": "SCMP_CMP_NE"
+				}
+			],
+			"includes": {},
 			"excludes": {}
 		}
 	]
