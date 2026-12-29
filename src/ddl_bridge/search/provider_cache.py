@@ -18,7 +18,7 @@ from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.providers.registry import Instance
 from ddl_bridge.sdk import SearchQuery
 
-CACHE_FORMAT = 6  # à incrémenter quand l'identité ou le filtrage changent
+CACHE_FORMAT = 7  # à incrémenter quand l'identité ou le filtrage changent
 STATES = ("positive", "empty", "partial", "error")
 
 
@@ -58,6 +58,7 @@ def provider_key(instance: Instance, query: SearchQuery, secrets: str = "") -> s
             instance.manifest.version,
             instance.fingerprint,
             instance.code_digest,
+            instance.render_cache_key,
             secrets,
             canonical_query(query),
         ],

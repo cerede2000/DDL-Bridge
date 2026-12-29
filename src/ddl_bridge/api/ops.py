@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from ddl_bridge import __revision__, __version__
-from ddl_bridge.sdk import ResolutionState
+from ddl_bridge.sdk import SDK_VERSION, ResolutionState
 from ddl_bridge.services import Services, one_package_per_hoster
 
 router = APIRouter()
@@ -64,6 +64,8 @@ async def _report(services: Services) -> dict:
                 "healthy": instance.healthy,
                 "version": instance.manifest.version,
                 "allow_http2": instance.http.allow_http2,
+                "allow_render": instance.allow_render,
+                "last_operation": services.resolver.last_operation.get(instance.id),
                 "last_http_response": instance.http.last_response,
                 "detail": instance.detail,
                 "last_search": last.public() if last else None,
@@ -86,6 +88,8 @@ async def _report(services: Services) -> dict:
         "link_delivery": services.rdt is not None,
         "grab_supported": services.settings.grab_supported,
         "renderer": services.renderer is not None,
+        "sdk_version": SDK_VERSION,
+        "renderer_egress_verified": bool(services.renderer and services.renderer.egress_verified),
         "deliveries": [
             {
                 "release": d.release_id[:8],

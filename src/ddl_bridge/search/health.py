@@ -21,8 +21,8 @@ from ddl_bridge.net.safety import BlockedDestination
 CLOSED, OPEN, HALF_OPEN = "closed", "open", "half_open"
 # Recommencer avec les mêmes identifiants ne changerait rien et peut faire
 # bloquer le compte : un seul constat suffit à suspendre.
-IMMEDIATE = frozenset({"auth", "forbidden", "verification_required"})
-_ERROR_STATUSES = frozenset({401, 403, 429})
+IMMEDIATE = frozenset({"auth", "forbidden", "verification_required", "session_expired"})
+_ERROR_STATUSES = frozenset({401, 403, 422, 429})
 MIN_RATE_LIMIT_PAUSE = 5.0
 
 
@@ -31,6 +31,8 @@ def kind_of_status(status: int) -> str:
         return "auth"
     if status == 403:
         return "forbidden"
+    if status == 422:
+        return "validation_failed"
     if status == 429:
         return "rate_limited"
     if status >= 500:

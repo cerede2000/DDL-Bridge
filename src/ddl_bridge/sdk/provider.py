@@ -17,6 +17,7 @@ from ddl_bridge.sdk.contracts import (
     Candidate,
     InteractionResume,
     InteractionSignal,
+    OperationSignal,
     Release,
     Resolution,
     SearchOutcome,
@@ -25,6 +26,7 @@ from ddl_bridge.sdk.contracts import (
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
+    from ddl_bridge.sdk.rendering import PageRenderer
 
 
 class ProviderError(Exception):
@@ -35,6 +37,14 @@ class InteractionRequired(ProviderError):
     """À lever au lieu d'une liste vide quand le service exige une action officielle."""
 
     def __init__(self, signal: InteractionSignal) -> None:
+        super().__init__(signal.reason)
+        self.signal = signal
+
+
+class ProviderOperationError(ProviderError):
+    """Raise for a typed non-interactive failure instead of returning an empty list."""
+
+    def __init__(self, signal: OperationSignal) -> None:
         super().__init__(signal.reason)
         self.signal = signal
 
@@ -51,6 +61,7 @@ class ProviderContext:
     config: Any
     http: SafeHttp  # limité aux domaines autorisés, session isolée
     logger: logging.Logger
+    renderer: PageRenderer | None = None  # SDK 1.1; four positional args remain valid
 
 
 class NoConfig(BaseModel):

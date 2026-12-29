@@ -103,9 +103,10 @@ class Settings(BaseModel):
     manual_egress_key: str = ""  # signe les accès du navigateur au proxy de sortie
 
     flaresolverr_enabled: bool = False
+    flaresolverr_egress_verified: bool = False  # explicit deployment attestation, see INTEGRATIONS
     flaresolverr_url: str = "http://flaresolverr:8191/v1"
-    flaresolverr_timeout_ms: int = 20000
-    flaresolverr_max_concurrency: int = 1
+    flaresolverr_timeout_ms: int = Field(20000, ge=1, le=60000)
+    flaresolverr_max_concurrency: int = Field(1, ge=1, le=16)
     flaresolverr_allowed_hosts: tuple[str, ...] = ()
 
     mediaflow_url: str = ""

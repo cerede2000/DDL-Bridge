@@ -21,6 +21,7 @@ from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.sdk import (
     InteractionRequired,
     InteractionResume,
+    ProviderOperationError,
     Release,
     SearchOutcome,
     SearchQuery,
@@ -79,6 +80,7 @@ class ProviderReport:
     error_kind: str = ""  # timeout, network, server, auth, forbidden, rate_limited…
     retry_after: float | None = None
     interaction: dict | None = None
+    operation: dict | None = None
 
     @property
     def status(self) -> str:
@@ -403,6 +405,11 @@ class SearchEngine:
                             report.error_kind = "verification_required"
                             if raw.interaction:
                                 report.interaction = raw.interaction.model_dump()
+                                report.error_kind = {
+                                    "human_verification": "verification_required",
+                                    "session_expired": "session_expired",
+                                    "authentication_required": "auth",
+                                }[raw.interaction.reason]
                             raw = []
                         else:
                             if raw.status == "partial":
@@ -419,8 +426,18 @@ class SearchEngine:
                         log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
                 except InteractionRequired as exc:
                     report.ok, report.error = False, "verification_required"
-                    report.error_kind = "verification_required"
+                    report.error_kind = {
+                        "human_verification": "verification_required",
+                        "session_expired": "session_expired",
+                        "authentication_required": "auth",
+                    }[exc.signal.reason]
                     report.interaction = exc.signal.model_dump()
+                except ProviderOperationError as exc:
+                    signal = exc.signal
+                    report.ok, report.error = False, signal.reason
+                    report.error_kind = "auth" if signal.reason == "unauthorized" else signal.reason
+                    report.retry_after = signal.retry_after
+                    report.operation = signal.model_dump()
                 except TimeoutError as exc:
                     failure = exc
                     report.ok, report.error = False, "delai_depasse"
@@ -556,6 +573,7 @@ class SearchEngine:
                 metrics.cache_misses += 1
             if resume is not None and self.breaker.state(instance.id)["last_failure_kind"] in {
                 "verification_required",
+                "session_expired",
                 "auth",
             }:
                 # L'action explicite permet une seule sonde après validation ;

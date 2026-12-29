@@ -24,7 +24,7 @@ async def resolving(bridge_factory, tmp_path, media):
 
     async def run(path: str, *, settings: dict | None = None, extra: dict | None = None, **link):
         if not hasattr(run, "bridge"):
-            provider = catalog_provider(tmp_path, [], **(extra or {}))
+            provider = catalog_provider(tmp_path, [], domains=["127.0.0.1"], **(extra or {}))
             run.bridge = await bridge_factory([provider], **(settings or {}))
         services = run.bridge.services
         item = services.engine.store(
@@ -127,7 +127,10 @@ class Solver(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).requests.append(body)
         payload = json.dumps(
-            {"status": "ok", "solution": {"url": body["url"], "response": type(self).html}}
+            {
+                "status": "ok",
+                "solution": {"url": body["url"], "status": 200, "response": type(self).html},
+            }
         ).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(payload)))
@@ -136,7 +139,19 @@ class Solver(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def solver():
+def solver(monkeypatch):
+    # Synthetic loopback fixture, not a production private-host exception.
+    async def mock_check(self, url, timeout=5.0):
+        self.check_url(url)
+
+    monkeypatch.setattr("ddl_bridge.net.safety.HostPolicy.check_destination", mock_check)
+
+    def allows(self, url):
+        return any(host_matches(urlsplit(url).hostname or "", h) for h in self.allowed_hosts)
+
+    from urllib.parse import urlsplit
+
+    monkeypatch.setattr("ddl_bridge.resolve.renderer.FlareSolverrRenderer.allows", allows)
     Solver.requests = []
     Solver.html = '<html><a href="/media/demo.mp4">Fichier</a></html>'
     server, url = start_server(Solver)
@@ -148,6 +163,7 @@ def solver():
 def renderer_settings(endpoint: str, hosts: str = "127.0.0.1", enabled: bool = True) -> dict:
     return {
         "flaresolverr_enabled": enabled,
+        "flaresolverr_egress_verified": True,
         "flaresolverr_url": endpoint,
         "flaresolverr_allowed_hosts": hosts,
         "flaresolverr_timeout_ms": 1000,

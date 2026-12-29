@@ -75,30 +75,70 @@ MEDIAFLOW_URL=https://mediaflow.exemple.fr
 MEDIAFLOW_API_PASSWORD=…
 ```
 
-## FlareSolverr (facultatif, désactivé)
+## FlareSolverr (facultatif, désactivé) — SDK 1.1
 
-Sert uniquement à afficher une page qui a besoin de JavaScript. Il n'est jamais
-appelé pour un CAPTCHA, un 403 ou un 429. Il faut l'activer globalement, lister
-les domaines, et mettre `allow_render: true` sur le fournisseur.
+Le noyau offre désormais aux plugins le même renderer central que pour les
+liens. `FLARESOLVERR_ENABLED=true`, une liste `FLARESOLVERR_ALLOWED_HOSTS`
+non vide et `allow_render: true` sont nécessaires mais ne suffisent pas.
+Le renderer est GET public uniquement : pas de POST, de login, de cookies,
+de session privée, de CAPTCHA, de 403/429 ni d'URL signée. Le GET direct doit
+être un HTML 200 anonyme et complet ; le plugin vérifie son marqueur métier.
 
-Mode recommandé, avec filtrage réseau :
+**Sécurité fail-closed** : `FLARESOLVERR_EGRESS_VERIFIED=false` par défaut.
+Un conteneur externe joignable et un HTML 200 ne prouvent pas le confinement
+réseau. `true` est une attestation explicite de l'administrateur, pas une
+preuve générée par le Bridge. Ne l'activer que si des tests indépendants ont
+confirmé que toutes les requêtes Chromium (navigation, redirections, DNS,
+WebSocket, sous-ressources) passent par un contrôle de sortie qui applique la
+même liste globale sans exceptions d'IP privées, ports 80/443 uniquement,
+résolution et connexion à l'IP vérifiée, ni accès direct à la boucle locale,
+au LAN, aux métadonnées cloud, aux autres conteneurs ou au réseau d'administration.
+Le profil compose `browser` fournit un proxy à ACL statique sur un réseau
+interne, mais cette topologie seule ne prouve pas l'absence de contournement
+(par exemple accès aux pairs du réseau interne ou proxy ignoré). Pour un
+service externe, on ne peut pas introspecter son DNS, contrôler chacune de ses
+requêtes ou s'assurer qu'il ne tente pas une vérification automatique. Si ces
+conditions, y compris l'absence d'automatisation d'une vérification humaine,
+ne peuvent être garanties, laisser le flag à `false` ; utiliser HTTP direct.
 
-```ini
-FLARESOLVERR_ENABLED=true
-FLARESOLVERR_ALLOWED_HOSTS=exemple.org
-```
+L'ACL globale doit être **entièrement contenue** dans les domaines déclarés
+par l'instance (manifeste + instance + domaines dérivés), sans héritage d'une
+autre source. Si plusieurs instances ont des ACL différentes et la liste
+commune est trop large, le renderer refuse `unsafe_egress`. Les exceptions
+`private_hosts` HTTP ne sont jamais accordées au navigateur. Les destinations
+initiales/finales sont validées par le moteur, DNS public compris. Le contrôle
+final n'arrête pas rétroactivement une redirection : la protection au proxy et
+au réseau du navigateur doit être effective. Pas de nouveau navigateur pour
+un plugin. Aucun résultat de challenge, cookie de clearance ou jeton n'est
+fourni au SDK. FlareSolverr peut être capable de résoudre des protections :
+ce contrat ne constitue pas un mode "no solve" vérifié de ce logiciel ; ne pas
+activer l'attestation sur les sites pour lesquels ce risque demeure.
+
+La concurrence globale est `FLARESOLVERR_MAX_CONCURRENCY`, le quota domaine
+est partagé avec HTTP. L'attente et le rendu font partie du budget de recherche.
+Une annulation localement interrompt l'attente, mais ne peut pas annuler un
+Chromium distant : le créneau du renderer reste pris jusqu'à la fin bornée de
+la requête API, et aucun résultat tardif n'est réinjecté. Le service distant
+respecte son propre `maxTimeout` ; ce n'est pas une garantie d'arrêt réseau.
+
+Recette **lecture seule** dans le conteneur actif, une fois la révision 1.1
+installée (aucune création de tâche, aucun login, aucun RDT). Utiliser une page
+HTTPS de test contrôlée, autorisée, sans paramètres, dont le JavaScript ajoute
+un marqueur absent du HTML initial :
 
 ```bash
-docker compose --profile browser up -d
+docker exec ddl-bridge ddl-bridge render-check \
+  --provider INSTANCE_DE_TEST \
+  --url https://DOMAINE_DE_TEST_AUTORISE/js-test \
+  --marker BRIDGE_JS_READY
 ```
 
-FlareSolverr est alors sur un réseau sans accès extérieur ; sa seule issue est
-le proxy `egress`, qui n'autorise que ces domaines, sur les ports 80 et 443, et
-refuse les services de CAPTCHA. Les sous-ressources d'autres domaines sont donc
-bloquées : ajoutez-les à la liste si une page en a besoin.
-
-Avec une instance FlareSolverr existante (`FLARESOLVERR_URL`), **ce filtrage ne
-s'applique pas** au navigateur.
+Le nom de conteneur et les valeurs majuscules sont à adapter. La commande
+charge les définitions du registre, sans initialiser les plugins ni ouvrir la
+base du Bridge. Elle affiche version, révision, SDK, autorisation, statuts,
+taille, délai et `marker_added`; jamais le HTML, l'URL finale ni des secrets.
+Code retour 0 seulement si le marqueur est ajouté par le rendu. Sinon, échec
+explicite ; ne pas contourner les refus par un appel direct à FlareSolverr.
 
 ## Notification (facultative)
 

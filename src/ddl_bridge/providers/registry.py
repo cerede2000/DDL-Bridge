@@ -28,11 +28,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
+from ddl_bridge.resolve.renderer import FlareSolverrRenderer, ScopedRenderer
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
 
 log = logging.getLogger("ddl_bridge.providers")
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 BUILTIN_TYPES = ("json_catalog", "http_index", "internet_archive", "remote_http")
+
+
+class RegistryError(ValueError):
+    """Fixed, non-sensitive registry error (not arbitrary plugin text)."""
 
 
 class InstanceConfig(BaseModel):
@@ -99,6 +104,7 @@ class Instance:
     detail: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
     module_name: str | None = None
+    render_cache_key: str = ""  # never change stable release / RDT identity
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -153,8 +159,11 @@ def _secrets_digest(conf: InstanceConfig) -> str:
 
 
 class ProviderRegistry:
-    def __init__(self, limiter: DomainLimiter) -> None:
+    def __init__(
+        self, limiter: DomainLimiter, renderer: FlareSolverrRenderer | None = None
+    ) -> None:
         self.limiter = limiter
+        self.renderer = renderer
         self.instances: dict[str, Instance] = {}
         self.errors: dict[str, str] = {}
 
@@ -193,7 +202,7 @@ class ProviderRegistry:
             try:
                 conf = InstanceConfig.model_validate(raw)
                 if conf.id in seen:
-                    raise ValueError("identifiant en double")
+                    raise RegistryError("identifiant en double")
                 seen.add(conf.id)
                 if not conf.enabled:
                     continue
@@ -205,8 +214,11 @@ class ProviderRegistry:
                 )
                 self.errors[name] = f"ValidationError: {fields}"
                 log.error("fournisseur %s non chargé (configuration)", name)
+            except RegistryError as exc:
+                self.errors[name] = str(exc)
+                log.error("fournisseur %s non chargé (configuration)", name)
             except Exception as exc:
-                self.errors[name] = f"{type(exc).__name__}: {exc}"
+                self.errors[name] = type(exc).__name__
                 log.error("fournisseur %s non chargé (%s)", name, type(exc).__name__)
 
     def _build(self, conf: InstanceConfig, config_dir: Path) -> Instance:
@@ -217,7 +229,7 @@ class ProviderRegistry:
             directory = config_dir / "providers" / conf.type
             module_name = f"ddl_bridge_plugins_{conf.type.replace('-', '_')}_{uuid.uuid4().hex}"
             if not conf.trusted:
-                raise ValueError("plugin externe : « trusted: true » requis après relecture")
+                raise RegistryError("plugin externe : « trusted: true » requis après relecture")
         manifest = ProviderManifest.load(directory / "manifest.yaml")
         missing = [m for m in manifest.dependencies if importlib.util.find_spec(m) is None]
         if missing:
@@ -256,12 +268,21 @@ class ProviderRegistry:
             provider_id=conf.id,
         )
         context = ProviderContext(
-            conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
+            conf.id,
+            config,
+            http,
+            logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
+            ScopedRenderer(self.renderer, policy, conf.allow_render, self.limiter),
         )
         conf_json = conf.model_dump_json(exclude={"interaction_url", "interaction_browser_hosts"})
         fingerprint = hashlib.sha256(
             f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
         ).hexdigest()
+        render_cache_key = repr(
+            (self.renderer.allowed_hosts, self.renderer.egress_verified, self.renderer.timeout_ms)
+            if self.renderer
+            else None
+        )
         return Instance(
             conf.id,
             conf.type,
@@ -276,6 +297,7 @@ class ProviderRegistry:
             module_name=module_name if conf.type not in BUILTIN_TYPES else None,
             secrets=lambda: _secrets_digest(conf),
             declared=conf.model_dump(mode="json"),
+            render_cache_key=render_cache_key,
         )
 
     async def start(self) -> None:

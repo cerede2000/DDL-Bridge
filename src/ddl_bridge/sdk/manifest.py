@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SDK_VERSION = "1.0"
+SDK_VERSION = "1.1"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 CAPABILITIES = frozenset({"search", "recent", "details", "links", "resolve"})

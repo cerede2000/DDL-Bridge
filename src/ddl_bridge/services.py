@@ -55,6 +55,7 @@ def _resolution_settings(settings: Settings) -> str:
     """Réglages globaux qui peuvent changer un verdict de résolution."""
     renderer = (
         settings.flaresolverr_enabled,
+        settings.flaresolverr_egress_verified,
         settings.flaresolverr_url,
         settings.flaresolverr_allowed_hosts,
     )
@@ -100,7 +101,16 @@ class Services:
         }
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
-        self.registry = ProviderRegistry(self.limiter)
+        self.renderer = None
+        if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
+            self.renderer = FlareSolverrRenderer(
+                settings.flaresolverr_url,
+                allowed_hosts=settings.flaresolverr_allowed_hosts,
+                timeout_ms=settings.flaresolverr_timeout_ms,
+                concurrency=settings.flaresolverr_max_concurrency,
+                egress_verified=settings.flaresolverr_egress_verified,
+            )
+        self.registry = ProviderRegistry(self.limiter, self.renderer)
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
@@ -122,14 +132,6 @@ class Services:
         )
         with self.db.transaction():
             self._record_sources(self.registry.instances)
-        self.renderer = None
-        if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
-            self.renderer = FlareSolverrRenderer(
-                settings.flaresolverr_url,
-                allowed_hosts=settings.flaresolverr_allowed_hosts,
-                timeout_ms=settings.flaresolverr_timeout_ms,
-                concurrency=settings.flaresolverr_max_concurrency,
-            )
         self.resolver = Resolver(
             self.db,
             self.registry,
@@ -625,7 +627,7 @@ class Services:
         async with self._reload_lock:
             if observed == self._config_snapshot:
                 return False
-            staged = ProviderRegistry(self.limiter)
+            staged = ProviderRegistry(self.limiter, self.renderer)
             retired: list[Instance] = []
             try:
                 if any(

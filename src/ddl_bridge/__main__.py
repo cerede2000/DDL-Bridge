@@ -61,6 +61,86 @@ async def _check(settings: Settings) -> int:
     return 1 if failures else 0
 
 
+async def _render_check(settings: Settings, provider: str, url: str, marker: str) -> int:
+    """No database, no initialization/healthcheck of plugins, no RDT."""
+    import json
+
+    from ddl_bridge import __revision__, __version__
+    from ddl_bridge.net.http import DomainLimiter
+    from ddl_bridge.providers.registry import ProviderRegistry
+    from ddl_bridge.resolve.renderer import FlareSolverrRenderer
+    from ddl_bridge.sdk import SDK_VERSION
+
+    backend = None
+    limiter = DomainLimiter(settings.domain_concurrency)
+    if settings.flaresolverr_enabled and settings.flaresolverr_allowed_hosts:
+        backend = FlareSolverrRenderer(
+            settings.flaresolverr_url,
+            allowed_hosts=settings.flaresolverr_allowed_hosts,
+            timeout_ms=settings.flaresolverr_timeout_ms,
+            concurrency=settings.flaresolverr_max_concurrency,
+            egress_verified=settings.flaresolverr_egress_verified,
+        )
+    registry = ProviderRegistry(limiter, backend)
+    result = {
+        "bridge": __version__,
+        "revision": __revision__,
+        "sdk_version": SDK_VERSION,
+        "renderer_configured": backend is not None,
+        "public_get_only": True,
+    }
+    try:
+        registry.load(settings.config_dir)
+        instance = registry.get(provider)
+        if instance is None or instance.provider.context.renderer is None:
+            result.update(ok=False, failure="instance_unavailable")
+        else:
+            renderer = instance.provider.context.renderer
+            capability = await renderer.capability(url)
+            result.update(allowed=capability.allowed)
+            if not capability.allowed:
+                result.update(ok=False, failure=str(capability.reason))
+            else:
+                async with asyncio.timeout(instance.timeout):
+                    # No credentials or application client/cookies are passed.
+                    from ddl_bridge.net.http import SafeHttp
+                    from ddl_bridge.net.safety import HostPolicy
+
+                    client = SafeHttp(
+                        HostPolicy(instance.policy.allowed_domains),
+                        limiter,
+                        timeout=instance.timeout,
+                        max_attempts=1,
+                    )
+                    try:
+                        source = await client.get(url, follow_redirects=False)
+                        rendered = await renderer.render(source)
+                    finally:
+                        await client.close()
+                changed = marker not in source.text() and marker in rendered.text()
+                result.update(
+                    ok=rendered.ok and changed,
+                    source_status=rendered.source_status,
+                    status=rendered.status,
+                    content_type=rendered.content_type,
+                    bytes=len(rendered.content),
+                    truncated=rendered.truncated,
+                    duration_ms=rendered.duration_ms,
+                    marker_added=changed,
+                    failure=str(rendered.failure) if rendered.failure else None,
+                )
+    except Exception as exc:
+        result.update(ok=False, failure=type(exc).__name__)
+    finally:
+        # Do not call provider.close() on a plugin that was never initialized.
+        for instance in registry.instances.values():
+            await instance.http.close()
+        if backend is not None:
+            await backend.close()
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in value.split(",") if part.strip())
 
@@ -87,6 +167,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("keys", help="affiche les clés (à ne pas copier dans un journal)")
     commands.add_parser("check", help="vérifie la configuration des fournisseurs")
     commands.add_parser("healthcheck", help="interroge /healthz en local")
+    render_check = commands.add_parser("render-check", help="recette GET JS publique, sans RDT")
+    render_check.add_argument("--provider", required=True)
+    render_check.add_argument("--url", required=True)
+    render_check.add_argument("--marker", required=True)
     commands.add_parser("egress-proxy", help="proxy filtrant du navigateur optionnel")
     token = commands.add_parser("token", help="gère les jetons Stremio")
     token.add_argument("action", choices=("list", "add", "revoke"))
@@ -114,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "check":
         return asyncio.run(_check(settings))
+    if args.command == "render-check":
+        return asyncio.run(_render_check(settings, args.provider, args.url, args.marker))
 
     services = build_services(settings)
     if args.command == "keys":
