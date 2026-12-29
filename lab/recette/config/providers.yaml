@@ -1,0 +1,15 @@
+# Instances de recette : un faux site par instance, données fictives.
+x-site: &site
+  type: recette_coquille
+  enabled: true
+  trusted: true
+  allow_render: true
+  render_wait_seconds: 2          # le widget d'essai répond après le chargement
+  render_turnstile_test: true     # clés d'essai Cloudflare uniquement
+
+providers:
+  - {<<: *site, id: s1, private_hosts: [s1], render_pages: ["http://s1:8000/s1/p/"], config: {base_url: "http://s1:8000/s1"}}
+  - {<<: *site, id: s2, private_hosts: [s2], render_pages: ["http://s2:8000/s2/p/"], config: {base_url: "http://s2:8000/s2"}}
+  - {<<: *site, id: s3, private_hosts: [s3], render_pages: ["http://s3:8000/s3/p/"], config: {base_url: "http://s3:8000/s3"}}
+  - {<<: *site, id: s4, private_hosts: [s4], render_pages: ["http://s4:8000/s4/p/"], config: {base_url: "http://s4:8000/s4"}}
+  - {<<: *site, id: s5, private_hosts: [s5], render_pages: ["http://s5:8000/s5/p/"], config: {base_url: "http://s5:8000/s5"}}
