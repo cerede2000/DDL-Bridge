@@ -123,7 +123,9 @@ docker compose logs --since 5m ddl-bridge
 
 `/version` doit annoncer le commit complet commençant par `XXXXXXX`.
 
-**Retour arrière** : remettre l'image notée à l'étape 1, puis
+**Retour arrière** : remettre l'image notée à l'étape 1. Si elle se terminait par
+`:test`, ce tag a bougé avec la publication : mettre
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-270489f`. Puis
 `docker compose pull ddl-bridge && docker compose up -d --no-deps ddl-bridge`.
 La base migrée reste lisible par `sha-270489f` (vérifié : mêmes releases, GUID,
 NZB et remises) ; la sauvegarde ne sert que si la base est abîmée.
