@@ -22,5 +22,11 @@ Cocher au fur et à mesure.
 10. **Cache** : la même recherche deux fois affiche « Cache : oui » la seconde.
 11. **Rechargement** : modifier `profiles.yaml`, attendre quelques secondes,
     vérifier la génération sur le tableau de bord.
+12. **Diagnostic** : chercher dans la console un titre jamais demandé ; il
+    n'apparaît pas dans le flux (recherche Prowlarr sans critère).
+13. **Limites** : avec `max_results: 1` sur le profil `arr`, une recherche dont
+    la meilleure version est indisponible rend la suivante.
+14. **Profils dédiés** (si `PROFILES_DIR`) : enregistrer depuis la console ;
+    `providers.yaml` et les plugins restent en lecture seule.
 
 En cas d'échec : export de diagnostic (page Maintenance) puis retour arrière.

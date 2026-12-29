@@ -153,9 +153,9 @@ mkdir -p profiles
 chmod 755 profiles
 printf 'profiles:\n  arr:\n    max_results: 5\n    exclude_cam: true\n' >profiles/profiles.yaml
 chmod 644 profiles/profiles.yaml
-sed -i 's|      - ./config:/config:ro|      - ./config:/config:ro\n      - ./profiles:/profiles|; s|      DEMO: "true"|      DEMO: "true"\n      PROFILES_DIR: /profiles|' compose.yml
+cp "$repo/compose.profiles.yaml" .
 printf '# écrit après la mise à jour\nprofiles:\n  arr:\n    max_results: 3\n' >config/profiles.yaml
-docker compose up -d --no-deps ddl-bridge >/dev/null
+docker compose -f compose.yml -f compose.profiles.yaml up -d --no-deps ddl-bridge >/dev/null
 wait_healthy
 second="$(probe grab 1254207)"
 probe state >"$work/etat.nouveau"
@@ -185,4 +185,27 @@ probe state >"$work/etat.base"
 check "$work/etat.avant" "$work/etat.base" "restauration explicite de la base : état de la sauvegarde"
 python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); assert len(b["posts"]) == len(a["posts"])' \
   "$work/etat.avant" "$work/etat.base"
+
+# De nouveau la version courante : les « -f » du conteneur sont repris, et un
+# retour vers elle remet le profil dans le dossier dédié.
+profiles_env() {
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q ddl-bridge)" |
+    grep -qx 'PROFILES_DIR=/profiles'
+}
+sleep 1
+bash "$repo/scripts/stack/update.sh" "$registry/ddl-bridge-fr:apres" "$stack" >/dev/null
+profiles_env
+echo "ok   mise à jour d'une pile lancée avec deux fichiers Compose : PROFILES_DIR conservé"
+cp profiles/profiles.yaml "$work/profiles.dedies"
+sleep 1
+bash "$repo/scripts/stack/backup.sh" "$stack" >/dev/null
+latest="$(find "$stack" -maxdepth 1 -name 'sauvegarde-*' | sort | tail -n1)"
+printf 'profiles:\n  arr:\n    champ_d_une_version_future: 1\n' >profiles/profiles.yaml
+sleep 1
+bash "$repo/scripts/stack/rollback.sh" "$latest" >/dev/null
+wait_healthy
+profiles_env
+cmp profiles/profiles.yaml "$work/profiles.dedies"
+probe nzb "$second" >/dev/null
+echo "ok   retour vers une version à dossier de profils : fichier restauré au bon endroit"
 echo "essai de retour arrière : OK"

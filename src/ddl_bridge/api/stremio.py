@@ -267,29 +267,37 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     status = "complete"
     rules = profile.for_type(media_type)
     per_resolution: Counter[str | None] = Counter()
-    for group in result.groups[:MAX_GROUPS]:
+    seen = 0  # groupes traités, vérifiés ou écartés faute de place
+    for group in result.groups:
         if rules.max_results and len(streams) >= rules.max_results:
             break
         resolution = group.primary.release.resolution
         if rules.max_per_resolution and per_resolution[resolution] >= rules.max_per_resolution:
+            seen += 1
             continue
-        try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
-            found = await asyncio.wait_for(
-                group_streams(services, group, query, access, excluded, verdicts),
-                deadline - time.monotonic(),
-            )
-            if rules.max_per_resolution:
-                found = found[: rules.max_per_resolution - per_resolution[resolution]]
-            per_resolution[resolution] += len(found)
-            streams += found
-        except TimeoutError:
-            status = "timeout"
+        if examined >= MAX_GROUPS:
+            status = "group_limit"
             break
+        remaining_time = deadline - time.monotonic()
+        with services.resolver.waiting() as pending:
+            try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
+                found = await asyncio.wait_for(
+                    group_streams(services, group, query, access, excluded, verdicts),
+                    remaining_time,
+                )
+            except TimeoutError:
+                if remaining_time >= 0.9 * services.settings.qualify_budget_seconds:
+                    services.resolver.stalled(pending)
+                status = "timeout"
+                break
+        if rules.max_per_resolution:
+            found = found[: rules.max_per_resolution - per_resolution[resolution]]
+        per_resolution[resolution] += len(found)
+        streams += found
         examined += 1
+        seen += 1
     if rules.max_results:
         streams = streams[: rules.max_results]
-    if status == "complete" and len(result.groups) > MAX_GROUPS:
-        status = "group_limit"
     services.last_qualification["stremio"] = {
         "status": status,
         "request_id": request_id,
@@ -302,7 +310,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         "excluded_candidates": dict(excluded),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
         "groups_examined": examined,
-        "groups_remaining": len(result.groups) - examined,
+        "groups_remaining": len(result.groups) - seen,
         "streams_returned": len(streams),
         "duration_ms": int((time.monotonic() - started) * 1000),
     }

@@ -10,7 +10,9 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
@@ -166,6 +168,10 @@ def is_complete(candidates: list[Candidate]) -> bool:
     return set(numbers) >= set(range(1, total + 1))
 
 
+# Les sources dont la requête en cours attend une réponse (voir ``waiting``).
+_WAITING: ContextVar[set[str] | None] = ContextVar("waiting", default=None)
+
+
 class ReadOnly:
     """La base, sans les écritures."""
 
@@ -256,6 +262,9 @@ class Resolver:
             return []  # source en panne : ne rien dépenser pour elle
         if work is not None:
             work.add(item.id)
+        pending = _WAITING.get()
+        if pending is not None:
+            pending.add(instance.id)  # y reste si l'appel est annulé
         try:
             current = await asyncio.wait_for(
                 instance.provider.details(item.release), instance.timeout
@@ -265,9 +274,12 @@ class Resolver:
             )
         except Exception as exc:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
-            pause = PAUSE_SECONDS if failures + 1 >= FAILURES_BEFORE_PAUSE else 0
-            self._failures[instance.id] = (failures + 1, time.monotonic() + pause)
+            self._failed(instance.id)
+            if pending is not None:
+                pending.discard(instance.id)
             return []
+        if pending is not None:
+            pending.discard(instance.id)
         self._failures.pop(instance.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
@@ -275,6 +287,29 @@ class Resolver:
         if not item.superseded:  # une liste vide aussi remplace l'ancienne
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), links)
         return links
+
+    def _failed(self, name: str) -> None:
+        failures, _ = self._failures.get(name, (0, 0.0))
+        pause = PAUSE_SECONDS if failures + 1 >= FAILURES_BEFORE_PAUSE else 0
+        self._failures[name] = (failures + 1, time.monotonic() + pause)
+
+    @contextmanager
+    def waiting(self) -> Iterator[set[str]]:
+        """Les sources encore attendues à la sortie : celles dont l'appel a été
+        interrompu."""
+        pending: set[str] = set()
+        token = _WAITING.set(pending)
+        try:
+            yield pending
+        finally:
+            _WAITING.reset(token)
+
+    def stalled(self, names: set[str]) -> None:
+        """Une source qui consomme à elle seule tout un délai de vérification est
+        en panne : sans cela elle masquerait indéfiniment les versions suivantes."""
+        for name in names:
+            log.warning("liens de %s trop lents pour le délai de vérification", name)
+            self._failed(name)
 
     def _retire(self, item: Stored) -> None:
         item.superseded = True
@@ -316,14 +351,18 @@ class Resolver:
         if substituted(item.size_ref, current.size):
             self._retire(item)
             return []
+        ambiguous: set[str] = set()  # le diagnostic ne l'écrit pas en base
         for slot_of in (_link_slot, _probe_slot):
-            self._never_compare(item, _repeated([slot_of(c) for c in links]))
+            repeated = _repeated([slot_of(c) for c in links])
+            self._never_compare(item, repeated)
+            ambiguous |= repeated
         kept: list[Candidate] = []
         dropped = False
         for _name, package in split_packages(links):
             changed = False
             for link in package:
-                if self._changed_size(item, _link_slot(link), link.size):
+                slot = _link_slot(link)
+                if slot not in ambiguous and self._changed_size(item, slot, link.size):
                     changed = True
             sizes = [link.size for link in package]
             if _one_episode(item.release) and all(sizes) and is_complete(package):

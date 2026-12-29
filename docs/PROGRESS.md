@@ -71,3 +71,13 @@ Validation locale :
 - [x] Image `:sha-98e14d6` publiée (GitHub Actions 52495790563).
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
+## Correctifs post-audit 0.2.0 (2026-12-29)
+
+- [x] P1 : limites de profil après vérification (`test_limits.py`).
+- [x] P1 : diagnostic sans publication (`test_diagnostic_isolation.py`).
+- [x] P1 : billets du coupe-circuit périmés (`test_breaker_reset.py`).
+- [x] P1 : sauvegarde, mise à jour, retour arrière (`lab/rollback_test.sh`).
+- [x] P2 : dossier de profils dédié (`PROFILES_DIR`).
+- [x] P2 : publication après validation ; PR vers `main`.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+

@@ -267,14 +267,19 @@ async def usable_groups(
         if remaining_time <= 0:
             stop_reason = "timeout"
             break
-        try:
-            result = await asyncio.wait_for(
-                services.resolver.qualify(group.members, frozenset({ResolutionState.HOSTER_LINK})),
-                remaining_time,
-            )
-        except TimeoutError:
-            stop_reason = "timeout"
-            break
+        with services.resolver.waiting() as pending:
+            try:
+                result = await asyncio.wait_for(
+                    services.resolver.qualify(
+                        group.members, frozenset({ResolutionState.HOSTER_LINK})
+                    ),
+                    remaining_time,
+                )
+            except TimeoutError:
+                if remaining_time >= 0.9 * services.settings.qualify_budget_seconds:
+                    services.resolver.stalled(pending)
+                stop_reason = "timeout"
+                break
         position += 1
         spent += result.fresh
         excluded.update(result.excluded)
@@ -301,6 +306,15 @@ async def usable_groups(
             {"id": groups[position - 1].primary.id, "returned": returned, "taken": quota.taken}
         )
         for following in {next_offset, offset + limit} - {offset}:
+            # La même question posée deux fois peut aller plus ou moins loin :
+            # garder la suite la moins avancée. Un doublon est sans effet, un
+            # résultat sauté est perdu.
+            kept = services.db.fetchone(
+                "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
+                (f"page:{pages}:{following}", time.time()),
+            )
+            if kept and _returned(kept["value"]) < returned:
+                continue
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
                 (
@@ -327,6 +341,13 @@ async def usable_groups(
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
     return page, total, report
+
+
+def _returned(cursor: str) -> int:
+    try:
+        return int(json.loads(cursor)["returned"])
+    except (ValueError, KeyError, TypeError):
+        return MAX_LIMIT * 1000  # illisible : la remplacer
 
 
 def _resume_at(

@@ -103,6 +103,9 @@ done
 bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX /server/stacks/ddlbridge
 ```
 
+Les scripts reprennent les fichiers Compose avec lesquels le conteneur a été
+créé (plusieurs `-f` compris) et ont besoin de `common.sh` à côté d'eux.
+
 `update.sh` tire l'image (rien n'est modifié si elle est introuvable), lance
 `backup.sh`, remplace la ligne `image:` de `ddl-bridge` dans le fichier Compose,
 recrée ce service, attend qu'il soit sain et affiche `/version`.
@@ -129,8 +132,13 @@ bash outils/rollback.sh sauvegarde-AAAAMMJJ-HHMMSS
 Le script remet l'image d'avant **par son digest** (le tag `:test` a pu bouger)
 et le `profiles.yaml` sauvegardé : les anciennes versions refusent les champs
 qu'elles ne connaissent pas, comme `max_results`. Il vérifie d'abord que
-l'ancienne image sait lire ce fichier, sauvegarde l'état actuel, et laisse tels
+l'ancienne image sait lire ce fichier, arrête le service, sauvegarde l'état
+actuel (le service reste arrêté jusqu'à la fin du retour) et laisse tels
 quels `providers.yaml`, les plugins, les secrets, `.env` et la base.
+
+Avec `PROFILES_DIR`, le profil est remis dans le dossier dédié si l'ancienne
+image sait le lire ; sinon dans `/config`. Le fichier écarté est gardé sous le
+nom `profiles.yaml.nouveau`.
 
 | Option | À utiliser seulement si |
 |---|---|

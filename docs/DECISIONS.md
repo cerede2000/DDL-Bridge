@@ -35,4 +35,10 @@
 | D31 | 2026-12-29 | La console écrit `profiles.yaml` en texte, seulement si le montage l'accepte ; jamais `providers.yaml`. | YAML reste la référence, commentaires gardés, pas de contournement de la lecture seule. |
 | D32 | 2026-12-29 | Les corps de requête sont reçus entiers et bornés avant le verrou de configuration. | Relecture : un envoi lent anonyme bloquait tout au rechargement suivant. |
 | D33 | 2026-12-29 | Version 0.2.0 ; le commit de l'image est annoncé par `/version`. | Savoir ce qui tourne. |
-
+| D34 | 2026-12-29 | Les limites d'un profil ne comptent que les versions remettables ; une saison compte par épisode ; le flux des nouveautés n'est pas limité. | Une version morte ne doit pas masquer une version disponible, ni une limite masquer des épisodes. |
+| D35 | 2026-12-29 | Diagnostic : même moteur, aucune écriture, réponses en mémoire ; il informe le coupe-circuit. | Pas de publication indirecte vers les Arr, sans second moteur ni migration ; les appels à la source sont réels. |
+| D36 | 2026-12-29 | Réinitialisation automatique : l'attente `Retry-After` reste. | Respecter la limite annoncée ; le bouton manuel passe outre. |
+| D37 | 2026-12-29 | `PROFILES_DIR` facultatif, prioritaire dès que le fichier existe ; aucun lien sortant du dossier. | Écriture sans toucher aux fournisseurs ni aux plugins ; aucun profil perdu en activant la variable. |
+| D38 | 2026-12-29 | Retour arrière : image par digest et `profiles.yaml` sauvegardé ; base jamais restaurée sans option. | Ne pas perdre les remises créées depuis la sauvegarde. |
+| D39 | 2026-12-29 | Image essayée avant publication et avant `:test` ; plus de `latest`. | Le tag de référence ne désigne qu'une image validée. |
+| D40 | 2026-12-29 | Une source qui consomme seule tout le délai de vérification compte comme un échec. | Sans cela ses versions, classées devant, masquent les autres à chaque demande. |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -482,7 +483,8 @@ class SearchEngine:
         if kept is None or kept[0] <= time.monotonic():
             return None
         report = replace(kept[2], cached=True, rejected=dict(kept[2].rejected))
-        return ProviderResult(list(kept[1]), report, key)
+        # Une copie : la vérification peut marquer une édition comme remplacée.
+        return ProviderResult([copy.copy(item) for item in kept[1]], report, key)
 
     def forget_previews(self) -> None:
         self._previews.clear()

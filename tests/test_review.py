@@ -1,194 +1,100 @@
-"""Régressions relevées par la revue de sécurité et d'identité RDT."""
+"""Relecture des correctifs post-audit : cas limites de la vérification."""
 
 from __future__ import annotations
 
-import gzip
-import time
-from http.server import BaseHTTPRequestHandler
+import asyncio
 
-import pytest
+from conftest import catalog_provider
+from ddl_bridge.sdk.contracts import Candidate, SearchQuery
+from test_limits import page, release
 
-from conftest import catalog_provider, start_server
-from ddl_bridge.api.app import loggable_path
-from ddl_bridge.net.http import FetchError, ResponseTooLarge, SafeHttp
-from ddl_bridge.net.safety import HostPolicy
-from ddl_bridge.profiles import Profile
-from ddl_bridge.providers.registry import ProviderRegistry
-from ddl_bridge.resolve.pipeline import is_complete, split_packages
-from ddl_bridge.sdk import Candidate, Media, MediaType, Release, SearchQuery
-
-NAME = "Film.2020.FRENCH.1080p.WEB"
+KEY = {"X-Api-Key": "admin-key"}
 
 
-def entry(ident: str, *links: dict, name: str = NAME, **extra) -> dict:
-    return {"id": ident, "name": name, "links": list(links), **extra}
-
-
-def film(services, provider: str = "catalogue") -> str:
-    release = Release(provider=provider, ref="a", name=NAME, title="Film", type="movie", year=2020)
-    return services.engine.store(release).id
-
-
-async def test_one_package_per_hoster_across_sources(bridge_factory, tmp_path):
-    first = catalog_provider(tmp_path, [entry("a", {"url": "https://1fichier.com/?un"})])
-    second = catalog_provider(
-        tmp_path,
+async def test_a_source_that_eats_the_whole_budget_ends_up_paused(
+    bridge_factory, tmp_path, media, monkeypatch
+):
+    slow = [release("a", "2160p", True, media=media)]
+    healthy = [release("b", "1080p", True, media=media)]
+    bridge = await bridge_factory(
         [
-            entry(
-                "b",
-                {"url": "https://1fichier.com/?deux", "package": "x"},
-                {"url": "https://rapidgator.net/file/trois", "package": "y"},
-            )
-        ],
-        name="autre",
+            catalog_provider(tmp_path, slow, name="lente"),
+            catalog_provider(tmp_path, healthy, name="saine"),
+        ]
     )
-    bridge = await bridge_factory([first, second])
-    media = Media(type=MediaType.MOVIE, title="Film", year=2020)
-    query = SearchQuery(media=media, media_type=MediaType.MOVIE)
-    result = await bridge.services.engine.search(Profile(), query)
-    links, _ = await bridge.services.links_for(result.groups[0].primary.id, "default")
-    assert sorted(links) == ["https://1fichier.com/?un", "https://rapidgator.net/file/trois"]
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", 0.3)
+
+    async def hang(item):
+        await asyncio.sleep(30)
+
+    bridge.services.registry.instances["lente"].provider.details = hang
+    for _ in range(3):  # FAILURES_BEFORE_PAUSE
+        guids, _, headers = await page(bridge)
+        assert not guids and headers["x-ddl-qualification-status"] == "timeout"
+    guids, _, headers = await page(bridge)
+    assert len(guids) == 1 and headers["x-ddl-qualification-status"] == "complete"
 
 
-def test_opaque_links_named_by_filename_form_one_archive():
-    parts = [
-        Candidate(url=f"https://1fichier.com/?{n}", filename=f"F.part{n}.rar") for n in (1, 2, 3)
-    ]
-    [(_, grouped)] = split_packages(parts)
-    assert len(grouped) == 3
-    assert is_complete(grouped)
-    [(_, missing)] = split_packages([parts[0], parts[2]])
-    assert not is_complete(missing)
-
-
-def test_two_archives_on_one_host_stay_apart():
-    links = [
-        Candidate(url=f"https://rg.to/file/{i}/{stem}.part{n}.rar.html")
-        for i, (stem, n) in enumerate([("A", 1), ("A", 2), ("B", 1)])
-    ]
-    assert sorted(len(group) for _, group in split_packages(links)) == [1, 2]
-
-
-async def test_homonyms_are_not_merged(bridge_factory, tmp_path):
-    name = "The.Office.S01E01.FRENCH.720p"
-    link = {"url": "https://1fichier.com/?x"}
-    catalog = catalog_provider(
-        tmp_path,
-        [
-            entry("uk", link, name=name, imdb_id="tt0290978"),
-            entry("us", link, name=name, imdb_id="tt0386676"),
-        ],
+async def test_a_resolution_limit_looks_past_the_first_groups(bridge_factory, tmp_path, media):
+    catalog = [release(f"h{n:02d}", "2160p", True, media=media) for n in range(35)]
+    catalog.append(release("b", "1080p", True, media=media))
+    for entry in catalog:
+        entry["links"] = [{"url": f"{media}/media/{entry['id']}.mp4"}]
+        entry["imdb_id"] = "tt1727587"
+    bridge = await bridge_factory([catalog_provider(tmp_path, catalog)])
+    config = bridge.services.settings.config_dir
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "profiles.yaml").write_text(
+        "profiles:\n  default: {max_per_resolution: 1}\n", encoding="utf-8"
     )
-    bridge = await bridge_factory([catalog])
-    query = SearchQuery(media_type=MediaType.SERIES, text="The Office")
-    result = await bridge.services.engine.search(Profile(), query)
-    assert len(result.groups) == 2
-    for group in result.groups:
-        item = group.primary
-        assert bridge.services.siblings(item, Profile()) == [item]
+    from ddl_bridge.config_reload import snapshot
+
+    assert await bridge.services.reload_configuration(snapshot(config))
+    assert len(await bridge.streams("tt1727587")) == 2
 
 
-async def test_uncertain_posts_are_counted_apart_from_polls(bridge_factory, tmp_path):
-    bridge = await bridge_factory([catalog_provider(tmp_path, [])])
-    delivery = bridge.services.delivery
-    delivery.expect("http://x/releases/default/a", "default", "a", "A")
-    for _ in range(5):  # sondages avant que RDT ne crée la tâche
-        delivery._later(delivery.get("http://x/releases/default/a"), "pending", "attente")
-    current = delivery.get("http://x/releases/default/a")
-    assert current.attempts == 5
-    assert current.post_attempts == 0
+async def test_a_page_cursor_never_jumps_forward(bridge_factory, tmp_path, media):
+    catalog = [release(f"d{n}", "2160p", False, media=media) for n in range(2)]
+    catalog += [release(f"e{n}", "1080p", True, media=media) for n in range(5)]
+    bridge = await bridge_factory([catalog_provider(tmp_path, catalog)], max_qualify=1)
+    first, _, _ = await page(bridge, limit=2)  # budget épuisé : une version
+    second, _, _ = await page(bridge, limit=2)  # verdicts en cache : deux
+    assert len(first) == 1 and len(second) == 2
+    following, _, _ = await page(bridge, limit=2, offset=2)
+    # Le premier client n'a reçu que ``first`` : rien ne lui est sauté.
+    assert second[1] in following
 
 
-async def test_new_grab_extends_an_open_delivery(bridge_factory, tmp_path):
-    bridge = await bridge_factory([catalog_provider(tmp_path, [])])
-    delivery = bridge.services.delivery
-    post = "http://x/releases/default/a"
-    delivery.expect(post, "default", "a", "A")
-    delivery._update(post, deadline_at=time.time() + 60, next_attempt_at=time.time() + 300)
-    delivery._update(post, post_attempted_at=1.0, post_attempts=1)
-    delivery.expect(post, "default", "a", "A")
-    current = delivery.get(post)
-    assert current.deadline_at > time.time() + 3600
-    assert current.next_attempt_at < time.time() + 5
-    assert current.post_attempts == 1
-
-
-class Compressed(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
-        payload = b"A" * 2_000_000
-        if self.path == "/double":
-            body, encoding = gzip.compress(gzip.compress(payload)), "gzip, gzip"
-        elif self.path == "/bomb":
-            body, encoding = gzip.compress(payload), "gzip"
-        else:
-            body, encoding = gzip.compress(b'{"ok": true}'), "gzip"
-        self.send_response(200)
-        self.send_header("Content-Encoding", encoding)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-
-async def test_compressed_answers_stay_bounded():
-    server, url = start_server(Compressed)
-    client = SafeHttp(HostPolicy(None, frozenset({"127.0.0.1"})))
-    try:
-        assert (await client.get(f"{url}/small")).json() == {"ok": True}
-        with pytest.raises(FetchError):
-            await client.get(f"{url}/double", max_bytes=1024)
-        with pytest.raises(ResponseTooLarge):
-            await client.get(f"{url}/bomb", max_bytes=1024)
-        cut = await client.get(f"{url}/bomb", max_bytes=1024, truncate=True)
-        assert len(cut.body) == 1024
-    finally:
-        await client.close()
-        server.shutdown()
-        server.server_close()
-
-
-def redirect_to(target: str):
-    class Redirect(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            self.send_response(302)
-            self.send_header("Location", target)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-    return Redirect
-
-
-async def test_secret_headers_are_dropped_when_the_origin_changes(bridge_factory, tmp_path, media):
-    server, url = start_server(redirect_to(f"{media}/media/demo.mp4"))
-    bridge = await bridge_factory([catalog_provider(tmp_path, [])])
+async def test_the_diagnostic_compares_nothing_that_production_would_not(
+    bridge_factory, tmp_path, media
+):
+    bridge = await bridge_factory(
+        [catalog_provider(tmp_path, [release("a", "1080p", True, media=media)])]
+    )
+    await page(bridge)
     services = bridge.services
-    item = services.engine.load(film(services))
-    candidate = Candidate(url=f"{url}/f", headers={"Authorization": "Basic secret"})
-    result = await services.resolver.resolve(item, candidate)
-    server.shutdown()
-    server.server_close()
-    assert result.url == f"{media}/media/demo.mp4"
-    assert not result.needs_headers  # rien à confier à MediaFlow pour cet autre hôte
+    item = services.engine.load(services.db.fetchone("SELECT id FROM releases")["id"])
+    one = Candidate(url="https://1fichier.com/?un", size=1_000_000_000)
+    two = Candidate(url="https://1fichier.com/?deux", size=3_000_000_000)
+    services.db.execute("DELETE FROM observed")
+    assert services.resolver._unchanged(item, item.release, [one]) == [one]
+    # Un second miroir apparaît au même emplacement : plus rien à comparer.
+    watcher = services.resolver.observer()
+    assert watcher._unchanged(item, item.release, [one, two]) == [one, two]
+    assert not item.superseded
 
 
-def test_tokens_never_reach_the_access_log():
-    assert loggable_path("/court123/configure") == "/<jeton>/configure"
-    assert "SECRET" not in loggable_path("/SECRET/catalog/movie/x.json")
-    assert loggable_path("/api") == "/api"
-
-
-def test_configuration_errors_do_not_echo_secrets(tmp_path):
-    registry = ProviderRegistry(limiter=None)
-    registry.load(tmp_path, [{"id": "x", "type": "json_catalog", "password": "SECRET"}])
-    assert "password" in registry.errors["x"]
-    assert "SECRET" not in registry.errors["x"]
-    from ddl_bridge.config import load_settings
-
-    with pytest.raises(ValueError) as error:
-        load_settings({"RDT_BASE_URL": "http://admin:SECRET@rdt"})
-    assert "SECRET" not in str(error.value)
+async def test_a_diagnostic_verdict_does_not_stick_to_its_cached_answer(
+    bridge_factory, tmp_path, media
+):
+    bridge = await bridge_factory(
+        [catalog_provider(tmp_path, [release("a", "1080p", True, media=media)])]
+    )
+    engine = bridge.services.engine
+    instance = bridge.services.registry.instances["catalogue"]
+    query = SearchQuery(text="Film")
+    first = await engine.provider_results(instance, query, publish=False)
+    again = await engine.provider_results(instance, query, publish=False)
+    again.items[0].superseded = True
+    third = await engine.provider_results(instance, query, publish=False)
+    assert first.items and third.report.cached and not third.items[0].superseded

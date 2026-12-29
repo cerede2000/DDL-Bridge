@@ -15,11 +15,10 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Évolution « moteur, profils, administration » (demande du 2026-12-29), base
-`270489f` (branche `publish/http2-lab-270489f`, image `:sha-270489f`, 413
-tests), branche `claude/project-thread-k29hp2`. Les trois lots et les
-corrections de relecture sont faits (561 tests, 1 ignoré). Image publiée le
-2026-12-29 : `:sha-98e14d6`, digest
-`sha256:e00aa13932847d4f8f7ba6ac10d1b675873ac25b99a56a62375bdf00bf4d024e`
-(le tag `:test` la désigne aussi). Aucun déploiement chez l'utilisateur.
-Ensuite : attendre sa recette (`RECETTE.md`).
+Correctifs post-audit 0.2.0 (demande du 2026-12-29), version 0.2.1, branche
+`claude/project-thread-k29hp2`, base `98e14d6` (image `:sha-98e14d6`, retour
+arrière possible aussi vers `:sha-270489f`). Détail :
+[AUDIT-POST-0.2.0.md](AUDIT-POST-0.2.0.md). Publication autorisée :
+`git push origin <commit>:publish/<nom>` (le workflow essaie l'image avant de
+déplacer `:test`), jamais `latest`, aucun déploiement chez l'utilisateur.
+L'intégration dans `main` se fait par PR ; la fusion revient à l'utilisateur.

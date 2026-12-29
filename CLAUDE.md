@@ -30,6 +30,10 @@ de développement). Il remplace toute spécification antérieure.
   l'empreinte d'instance est figée par un test (`tests/test_providers.py`).
 - Console : `admin/` sous `/admin` ; `textContent` seulement, aucun lien ni
   secret dans une réponse ; elle n'agit jamais sur RDT.
+- Diagnostic (console) : `publish=False` et `Resolver.observer()` ; il n'écrit
+  rien que les sorties lisent. Limites de profil : après vérification
+  (`ranking.Quota`).
+- Exploitation : `scripts/stack/` (essai : `lab/rollback_test.sh`).
 - Docs : `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
 
 ## Commandes

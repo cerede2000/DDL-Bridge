@@ -15,7 +15,9 @@ image="${1:-}"
 [ -n "$image" ] || fail "usage : bash update.sh <image> [dossier de la pile]"
 stack="${2:-/server/stacks/ddlbridge}"
 docker pull "$image" >/dev/null || fail "image introuvable : $image (rien n'a été modifié)"
-bash "$here/backup.sh" "$stack"
-cd "$stack"
+cd "$stack" || fail "dossier introuvable : $stack"
+use_compose_files
+check_image_line
+SERVICE="$service" bash "$here/backup.sh" "$PWD"
 set_image "$image"
 start_and_check

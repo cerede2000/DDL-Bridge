@@ -23,6 +23,8 @@ ca8ce07 puis 00f212e : corrections et rapports `AUDIT-*.md`.
 Cache par fournisseur, coupe-circuit, métriques ; parseur, profils et
 classement ; console d'administration.
 
+Version 0.2.1 : correctifs de l'audit ([AUDIT-POST-0.2.0.md](AUDIT-POST-0.2.0.md)).
+
 ## Reporté
 - Refonte de la qualification parallèle.
 - Numérotation absolue des anime.

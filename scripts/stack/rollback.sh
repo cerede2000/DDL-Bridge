@@ -52,7 +52,8 @@ if [ -f "$saved/profiles.yaml" ]; then
 fi
 
 cd "$stack"
-bash "$here/backup.sh" "$stack"
+use_compose_files
+check_image_line
 cid="$(docker compose ps -aq "$service" | head -n1)"
 [ -n "$cid" ] || fail "aucun conteneur pour le service « $service »"
 mount_of() {
@@ -63,30 +64,82 @@ mount_of() {
 config_mount="$(mount_of /config)"
 data_mount="$(mount_of /data)"
 [ -n "$config_mount" ] && [ -n "$data_mount" ] || fail "montages /config ou /data introuvables"
+
+# Dossier de profils dédié : seulement si l'image d'avant sait le lire.
+environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid")"
+profiles_dir="$(sed -n 's/^PROFILES_DIR=//p' <<<"$environment")"
+profiles_mount=""
+if [ -n "$profiles_dir" ] &&
+  docker run --rm --network none --entrypoint python "$image" -c \
+    "from ddl_bridge.config import Settings; raise SystemExit('profiles_dir' not in Settings.model_fields)" \
+    >/dev/null 2>&1; then
+  profiles_mount="$(mount_of "${profiles_dir%/}")"
+  [ -n "$profiles_mount" ] || fail "montage $profiles_dir introuvable ; rien n'a été modifié"
+fi
+
+# Le service reste arrêté depuis la sauvegarde jusqu'à la fin : rien ne peut être
+# créé entre les deux.
+options=("${@:2}")
+step=sauvegarde
+resume() {
+  case "$step" in
+    sauvegarde) docker compose start "$service" >/dev/null || true ;;
+    restauration)
+      echo "Retour interrompu : le service est arrêté. Corrigez la cause puis relancez" >&2
+      echo "  bash $here/rollback.sh $backup ${*}" >&2
+      ;;
+  esac
+}
+trap 'resume "${options[@]}"' EXIT
+trap '' HUP
 docker compose stop "$service" >/dev/null
+SERVICE="$service" bash "$here/backup.sh" "$PWD"
+step=restauration
 
 # Un conteneur jetable écrit dans les montages, sans sudo sur l'hôte.
 inside() {
+  local mounts=(-v "$config_mount:/cible-config" -v "$data_mount:/cible-data")
+  [ -z "$profiles_mount" ] || mounts+=(-v "$profiles_mount:/cible-profils")
   docker run --rm --network none --user 0 --entrypoint sh \
-    -v "$config_mount:/cible-config" -v "$data_mount:/cible-data" \
-    -v "$backup:/sauvegarde:ro" "$image" -c "$1"
+    "${mounts[@]}" -v "$backup:/sauvegarde:ro" "$image" -ec "$1"
 }
-# L'ancienne version lit /config : y remettre le fichier qu'elle connaissait.
-if [ -f "$saved/profiles.yaml" ]; then
-  relative="${saved#"$backup"/}"
-  inside "cat /sauvegarde/$relative/profiles.yaml >/cible-config/profiles.yaml"
-else
-  inside "[ ! -f /cible-config/profiles.yaml ] || mv /cible-config/profiles.yaml /cible-config/profiles.yaml.nouveau"
+if [ -n "$with_database" ]; then
+  echo "Restauration de la base : ce qui a été créé depuis la sauvegarde est perdu."
+  # Tout copier à côté avant de remplacer : un disque plein ne laisse pas une
+  # base tronquée.
+  # shellcheck disable=SC2016 # exécuté dans le conteneur
+  inside 'cd /cible-data
+    rm -f restauration.tmp*
+    for suffix in "" -wal; do
+      source="/sauvegarde/data/ddl-bridge.sqlite$suffix"
+      [ ! -f "$source" ] || cp "$source" "restauration.tmp$suffix"
+    done
+    [ -s restauration.tmp ]
+    chown 10001:10001 restauration.tmp*
+    rm -f ddl-bridge.sqlite ddl-bridge.sqlite-wal ddl-bridge.sqlite-shm
+    [ ! -f restauration.tmp-wal ] || mv restauration.tmp-wal ddl-bridge.sqlite-wal
+    mv restauration.tmp ddl-bridge.sqlite'
 fi
 if [ -n "$with_config" ]; then
   inside "cp -R /sauvegarde/config/. /cible-config/"
 fi
-if [ -n "$with_database" ]; then
-  echo "Restauration de la base : ce qui a été créé depuis la sauvegarde est perdu."
-  inside "rm -f /cible-data/ddl-bridge.sqlite /cible-data/ddl-bridge.sqlite-wal /cible-data/ddl-bridge.sqlite-shm
-    cp -p /sauvegarde/data/ddl-bridge.sqlite* /cible-data/
-    chown 10001:10001 /cible-data/ddl-bridge.sqlite*"
+# Le profil en dernier, là où l'ancienne version le lira.
+aside() {
+  inside "[ ! -f $1/profiles.yaml ] || mv $1/profiles.yaml $1/profiles.yaml.nouveau"
+}
+if [ -n "$profiles_mount" ] && [ "$saved" = "$backup/profiles" ]; then
+  inside "cat /sauvegarde/profiles/profiles.yaml >/cible-profils/profiles.yaml
+    chown 10001:10001 /cible-profils/profiles.yaml"
+else
+  # Sinon un profil récent du dossier dédié resterait prioritaire.
+  [ -z "$profiles_mount" ] || aside /cible-profils
+  if [ -f "$saved/profiles.yaml" ]; then
+    inside "cat /sauvegarde/${saved#"$backup"/}/profiles.yaml >/cible-config/profiles.yaml"
+  else
+    aside /cible-config
+  fi
 fi
 set_image "$image"
+step=demarrage
 start_and_check
 echo "Retour effectué. L'état d'avant le retour est dans la dernière « sauvegarde-… »."

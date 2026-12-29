@@ -9,11 +9,12 @@
 set -euo pipefail
 umask 077
 
-fail() { echo "ERREUR : $*" >&2; exit 1; }
+# shellcheck source=common.sh
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
 stack="${1:-/server/stacks/ddlbridge}"
-service="${SERVICE:-ddl-bridge}"
 cd "$stack" || fail "dossier introuvable : $stack"
+use_compose_files
 cid="$(docker compose ps -aq "$service" | head -n1)"
 [ -n "$cid" ] || fail "aucun conteneur pour le service « $service » (docker compose up -d d'abord)"
 
@@ -39,10 +40,10 @@ docker tag "$image_id" "$keep"
   echo "service=$service"
 } >"$out/image.txt"
 
-for file in compose.yml compose.yaml docker-compose.yml docker-compose.yaml \
-  compose.override.yml compose.override.yaml .env; do
-  if [ -f "$file" ]; then cp -a "$file" "$out/"; fi
-done
+while read -r file; do
+  cp -a "$file" "$out/"
+done < <(compose_files)
+if [ -f .env ]; then cp -a .env "$out/"; fi
 
 running="$(inspect '{{.State.Running}}')"
 restart() { if [ "$running" = true ]; then docker compose start "$service" >/dev/null; fi; }

@@ -40,6 +40,11 @@ Trois niveaux, à ne pas confondre :
 | Pages de la console, bureau et mobile | navigateur (manuel) | Chromium, données de démo, 2026-12-29 |
 | Mise à jour depuis `270489f` puis retour arrière : GUID, releases, NZB, remises | local (manuel) | 2026-12-29, base écrite par `270489f` |
 | Console servie par l'image, commit annoncé | conteneurs, CI | `scripts/smoke.sh` |
+| Limites de profil après vérification des liens | contrat | `test_limits.py` |
+| Diagnostic sans publication ni écriture | contrat | `test_diagnostic_isolation.py` |
+| Verdicts antérieurs à une réinitialisation ignorés | contrat | `test_breaker_reset.py` |
+| Sauvegarde, mise à jour, retour arrière (depuis `270489f` et `98e14d6`) | conteneurs (manuel) | `lab/rollback_test.sh`, 2026-12-29 |
+| Image essayée avant publication, `:test` posé après relecture | CI | `publish.yml` |
 
 L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
 avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de
