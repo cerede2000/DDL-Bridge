@@ -292,8 +292,11 @@ async def usable_groups(
         decided += outcome != "open"
         if outcome != "usable":
             services.excluded.update(result.excluded)
-        if outcome == "dead" and not result.transient:
-            newly_dead |= {m.id for m in group.members}
+        if outcome == "dead":
+            # Un refus peut-être passager n'est pas noté : la page suivante la
+            # réexamine. Il ne compte pas non plus dans le total.
+            if not result.transient:
+                newly_dead |= {m.id for m in group.members}
         # Version principale retirée entre-temps : son lien ne serait pas honoré.
         elif outcome == "usable" and not services.resolver.retired(group.primary):
             if len(usable) < needed and not quota.full(group):
