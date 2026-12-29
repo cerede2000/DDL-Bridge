@@ -57,6 +57,12 @@ Les réponses Newznab et stream Stremio indiquent également dans leurs en-tête
   groupes et des fournisseurs a été examinée ; `X-DDL-Next-Offset` indique
   une reprise disponible, quand la qualification a progressé.
 
+Une source hors de sa part de délai figure dans `sources_stalled` du bilan, ses
+versions non vérifiées sous `source_lente` ; une source dont les liens sont en
+échec compte sous `source_en_echec`. Dans les deux cas `X-DDL-Total-Exact` vaut
+`false`, aussi sur les pages suivantes, et la réponse Stremio n'est pas mise en
+cache.
+
 `complete` signifie que la qualification du périmètre a terminé son parcours et
 non que tous les candidats ont été acceptés. En Newznab, le bilan conserve les
 motifs d'exclusion et les nombres de groupes examinés/restants. Une page normale

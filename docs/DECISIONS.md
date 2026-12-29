@@ -42,3 +42,10 @@
 | D38 | 2026-12-29 | Retour arrière : image par digest et `profiles.yaml` sauvegardé ; base jamais restaurée sans option. | Ne pas perdre les remises créées depuis la sauvegarde. |
 | D39 | 2026-12-29 | Image essayée avant publication et avant `:test` ; plus de `latest`. | Le tag de référence ne désigne qu'une image validée. |
 | D40 | 2026-12-29 | Une source qui consomme seule tout le délai de vérification compte comme un échec. | Sans cela ses versions, classées devant, masquent les autres à chaque demande. |
+| D41 | 2026-12-29 | Vérification : une source attendue par d'autres a une part du délai (1/2 ou 1/3, 9/10 si les autres n'ont plus que du connu) pour ses versions sans résultat ; au-delà, écartée de la demande, et pause après trois dépassements. Remplace D40. | Isoler une source à toutes les étapes sans allonger le délai ni paralléliser la qualification. |
+| D42 | 2026-12-29 | Une source en pause sert encore ses verdicts en cache. | Ne pas perdre ce qui est déjà vérifié. |
+| D43 | 2026-12-29 | Les objets `Stored` sont copiés à l'entrée et à la sortie des réponses gardées ou partagées. | `superseded` est marqué en place pendant une vérification. |
+| D44 | 2026-12-29 | Scripts : réécriture de la seule valeur `image:` par position YAML, comparaison de `docker compose config`, retour automatique si non sain. | Fichier personnalisé avec secrets et autres services : rien d'autre ne doit bouger. |
+| D45 | 2026-12-29 | Page Newznab sans progression : suite notée à titre provisoire ; total toujours non gonflé. | Ne rien faire sauter sans annoncer de total artificiel. |
+| D46 | 2026-12-29 | Une remise (`/nzb`, `/play`) ignore la pause pour échecs. | Un appel borné, demandé par l'utilisateur ; un refus 410 ferait écarter la release. |
+| D47 | 2026-12-29 | `update.sh` : tout arrêt avant le constat « sain » lance le retour ; HUP ignoré. | Onglet Cockpit fermé ou Ctrl-C ne doivent pas laisser une version non vérifiée. |

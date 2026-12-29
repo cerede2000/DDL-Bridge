@@ -95,7 +95,7 @@ et un service `ddl-bridge`. Aucun ne supprime de volume ; **ne jamais utiliser
 # Une fois : récupérer les scripts au commit livré (remplacer COMMIT).
 sudo -i
 mkdir -p /server/stacks/ddlbridge/outils && cd /server/stacks/ddlbridge/outils
-for f in common.sh backup.sh update.sh rollback.sh; do
+for f in common.sh compose_image.py backup.sh update.sh rollback.sh; do
   curl -fsSLO https://raw.githubusercontent.com/cerede2000/DDL-Bridge/COMMIT/scripts/stack/$f
 done
 
@@ -104,11 +104,23 @@ bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX /server/stacks/ddlbr
 ```
 
 Les scripts reprennent les fichiers Compose avec lesquels le conteneur a été
-créé (plusieurs `-f` compris) et ont besoin de `common.sh` à côté d'eux.
+créé (plusieurs `-f` compris) et ont besoin de `common.sh` et
+`compose_image.py` à côté d'eux. Pour une autre instance :
+`SERVICE=nom bash update.sh …`.
 
-`update.sh` tire l'image (rien n'est modifié si elle est introuvable), lance
-`backup.sh`, remplace la ligne `image:` de `ddl-bridge` dans le fichier Compose,
-recrée ce service, attend qu'il soit sain et affiche `/version`.
+Seule la valeur `image:` du service visé est réécrite : commentaires, variables,
+secrets, montages et autres services restent à l'octet près. Avant tout arrêt,
+`docker compose config` est comparé avant et après ; la mise à jour s'arrête si
+autre chose changerait, ou si l'image est écrite par une ancre YAML, un alias ou
+une fusion `<<:` (écrivez-la alors directement dans le service).
+
+`update.sh` tire l'image (rien n'est modifié si elle est introuvable), prépare
+et vérifie le fichier Compose, lance `backup.sh`, recrée ce seul service, attend
+qu'il soit sain et affiche `/version`. S'il ne devient pas sain, ou si la mise à
+jour est interrompue avant ce constat, `rollback.sh` rétablit l'image d'avant.
+Fermer l'onglet du terminal n'interrompt rien. Un message `ATTENTION` signale
+que la configuration du service a changé depuis sa création : ces changements
+partent avec la mise à jour.
 
 `backup.sh` seul écrit `/server/stacks/ddlbridge/sauvegarde-AAAAMMJJ-HHMMSS`
 (lisible par root seulement, car elle contient les secrets) :

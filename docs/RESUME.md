@@ -15,10 +15,10 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Correctifs post-audit 0.2.0 (demande du 2026-12-29), version 0.2.1, branche
-`claude/project-thread-k29hp2`, base `98e14d6` (image `:sha-98e14d6`, retour
-arrière possible aussi vers `:sha-270489f`). Détail :
-[AUDIT-POST-0.2.0.md](AUDIT-POST-0.2.0.md). Publication autorisée :
-`git push origin <commit>:publish/<nom>` (le workflow essaie l'image avant de
-déplacer `:test`), jamais `latest`, aucun déploiement chez l'utilisateur.
-L'intégration dans `main` se fait par PR ; la fusion revient à l'utilisateur.
+Stabilisation 0.2.2 (demande du 2026-12-29), branche
+`claude/project-thread-k29hp2`, base `90d7a2c` (image `:sha-90d7a2c`). Les
+quatre corrections sont faites ([CHANGELOG.md](../CHANGELOG.md), D41 à D45) ;
+reste la relecture, les bancs (`lab/rollback_test.sh`, `lab/compose_test.sh`,
+`lab/run_lab.sh`), la publication
+(`git push origin <commit>:publish/<nom>`, jamais `latest`) et la PR 2. La
+fusion dans `main` suit les contrôles ; aucun déploiement chez l'utilisateur.

@@ -83,3 +83,14 @@ Validation locale :
       couverture 90 %.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 
+## Stabilisation 0.2.2 (2026-12-29)
+
+- [x] P1 : part de délai par fournisseur (`test_provider_isolation.py`).
+- [x] P2 : objets des caches isolés (`test_cache_isolation.py`).
+- [x] P2 : scripts Compose limités au service visé (`test_compose_image.py`,
+      `lab/compose_test.sh`).
+- [x] P2 : pagination (`test_pagination_stable.py`).
+- [x] Relecture Opus : dix constats corrigés.
+- [ ] Bancs, image `sha-<commit>`, PR 2.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
+

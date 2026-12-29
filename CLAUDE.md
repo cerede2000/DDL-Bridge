@@ -25,7 +25,10 @@ de développement). Il remplace toute spécification antérieure.
 ## Repères
 
 - Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
-  métriques, classement). Un échec n'est jamais un résultat vide.
+  métriques, classement). Un échec n'est jamais un résultat vide. Ce qui est
+  gardé ou partagé est copié (`_detached`) : `superseded` se marque en place.
+- Vérification : `Resolver.turn()` partage le délai entre sources ; tout appel à
+  une source passe par `candidates()` ou `resolve()`, qui respectent la pause.
 - Identité des releases : ne jamais y faire entrer un détail ajouté au parseur ;
   l'empreinte d'instance est figée par un test (`tests/test_providers.py`).
 - Console : `admin/` sous `/admin` ; `textContent` seulement, aucun lien ni
@@ -33,7 +36,8 @@ de développement). Il remplace toute spécification antérieure.
 - Diagnostic (console) : `publish=False` et `Resolver.observer()` ; il n'écrit
   rien que les sorties lisent. Limites de profil : après vérification
   (`ranking.Quota`).
-- Exploitation : `scripts/stack/` (essai : `lab/rollback_test.sh`).
+- Exploitation : `scripts/stack/` (essais : `lab/rollback_test.sh`,
+  `lab/compose_test.sh`) ; ne réécrire que l'image du service visé.
 - Docs : `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
 
 ## Commandes
