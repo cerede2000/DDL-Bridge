@@ -36,8 +36,11 @@ router = APIRouter()
 NEWZNAB_NS = "http://www.newznab.com/DTD/2010/feeds/attributes/"
 NZB_NS = "http://www.newzbin.com/DTD/2003/nzb"
 ET.register_namespace("newznab", NEWZNAB_NS)
-MAX_LIMIT = 100
-DEFAULT_LIMIT = 50
+MAX_LIMIT = 100  # accepté (l'interface de Prowlarr demande 100)
+# Page annoncée. Sonarr et Radarr cessent de paginer à la première page plus
+# courte : plus elle est petite, plus elle se remplit dans le délai (D49).
+PAGE_SIZE = 50
+DEFAULT_LIMIT = PAGE_SIZE
 CATEGORIES = {
     2000: ("Movies", {2030: "SD", 2040: "HD", 2045: "UHD"}),
     5000: ("TV", {5030: "SD", 5040: "HD", 5045: "UHD"}),
@@ -111,7 +114,7 @@ def caps(services: Services) -> Response:
     tmdb = ",tmdbid" if services.settings.tmdb_api_key else ""
     root = ET.Element("caps")
     ET.SubElement(root, "server", version=__version__, title="DDL Bridge FR")
-    ET.SubElement(root, "limits", max=str(MAX_LIMIT), default=str(DEFAULT_LIMIT))
+    ET.SubElement(root, "limits", max=str(PAGE_SIZE), default=str(DEFAULT_LIMIT))
     searching = ET.SubElement(root, "searching")
     for name, params in (
         ("search", "q"),
@@ -261,7 +264,7 @@ async def usable_groups(
                 count += 1
         return count < needed and not trial.full(group)
 
-    started = time.monotonic()
+    started, asked = time.monotonic(), time.time()
     walk = await schedule.walk(
         services.resolver,
         todo,
@@ -322,6 +325,7 @@ async def usable_groups(
                 "returned": returned,
                 "taken": quota.taken,
                 "idle": idle,
+                "at": time.time(),
             }
         )
         for target in following - {offset}:
@@ -329,13 +333,7 @@ async def usable_groups(
                 "SELECT value FROM kv WHERE key = ? AND expires_at > ?",
                 (f"page:{pages}:{target}", time.time()),
             )
-            # La même question posée deux fois peut aller plus ou moins loin :
-            # garder la suite la moins avancée. Un doublon est sans effet, un
-            # résultat sauté est perdu. Une suite notée sans progression ne
-            # remplace rien et cède la place à toute autre.
-            if kept and (
-                idle or (_returned(kept["value"]) < returned and not _idle(kept["value"]))
-            ):
+            if kept and (idle or _keep(kept["value"], returned, asked)):
                 continue
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
@@ -373,18 +371,21 @@ async def usable_groups(
     return page, total, report
 
 
-def _returned(cursor: str) -> int:
+def _keep(cursor: str, returned: int, asked: float) -> bool:
+    """La suite déjà notée l'emporte-t-elle sur celle d'une demande arrivée à
+    ``asked`` et ayant rendu ``returned`` résultats ?
+
+    Entre demandes qui se chevauchent, la moins avancée : un doublon est sans
+    effet, un résultat sauté est perdu. Sinon la nouvelle : le client qui relance
+    une recherche suit ce qu'il vient de recevoir, et non l'essai précédent.
+    Une suite notée sans progression ne remplace rien et cède la place à toute
+    autre.
+    """
     try:
-        return int(json.loads(cursor)["returned"])
+        kept = json.loads(cursor)
+        return not kept["idle"] and kept["at"] >= asked and kept["returned"] < returned
     except (ValueError, KeyError, TypeError):
-        return MAX_LIMIT * 1000  # illisible : la remplacer
-
-
-def _idle(cursor: str) -> bool:
-    try:
-        return bool(json.loads(cursor).get("idle"))
-    except (ValueError, AttributeError, TypeError):
-        return True
+        return False  # illisible : la remplacer
 
 
 def _resume_at(

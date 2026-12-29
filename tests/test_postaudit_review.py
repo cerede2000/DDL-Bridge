@@ -62,8 +62,10 @@ async def test_a_page_cursor_never_jumps_forward(bridge_factory, tmp_path, media
     second, _, _ = await page(bridge, limit=2)  # verdicts en cache : deux
     assert len(first) == 1 and len(second) == 2
     following, _, _ = await page(bridge, limit=2, offset=2)
-    # Le premier client n'a reçu que ``first`` : rien ne lui est sauté.
-    assert second[1] in following
+    # 0.2.3 : la suite est celle de la dernière page répondue. La 0.2.2 reprenait
+    # après ``first`` et renvoyait ``second[1]`` ; un client avançant de sa taille
+    # de page comptait ce doublon dans le total et manquait la fin (48 sur 60).
+    assert following and not set(following) & set(second)
 
 
 async def test_the_diagnostic_compares_nothing_that_production_would_not(
