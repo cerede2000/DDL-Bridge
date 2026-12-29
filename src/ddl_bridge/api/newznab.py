@@ -249,25 +249,26 @@ async def usable_groups(
     needed = skip + limit
     budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
     started = time.monotonic()
-    deadline = started + services.settings.qualify_budget_seconds
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
     stop_reason = "complete"
     usable: list[Group] = []
     position = start
     spent = 0
-    while position < len(groups) and len(usable) < needed:
-        group = groups[position]
-        if quota.full(group):
-            position += 1
-            continue
-        if spent >= budget:
-            break
-        remaining_time = deadline - time.monotonic()
-        if remaining_time <= 0:
-            stop_reason = "timeout"
-            break
-        with services.resolver.waiting() as pending:
+    budget_seconds = services.settings.qualify_budget_seconds
+    members = [m for group in groups[start:] for m in group.members]
+    with services.resolver.turn(budget_seconds, members) as turn:
+        while position < len(groups) and len(usable) < needed:
+            group = groups[position]
+            if quota.full(group):
+                position += 1
+                continue
+            if spent >= budget:
+                break
+            remaining_time = turn.deadline - time.monotonic()
+            if remaining_time <= 0:
+                stop_reason = "timeout"
+                break
             try:
                 result = await asyncio.wait_for(
                     services.resolver.qualify(
@@ -276,20 +277,19 @@ async def usable_groups(
                     remaining_time,
                 )
             except TimeoutError:
-                if remaining_time >= 0.9 * services.settings.qualify_budget_seconds:
-                    services.resolver.stalled(pending)
+                services.resolver.expired(turn)
                 stop_reason = "timeout"
                 break
-        position += 1
-        spent += result.fresh
-        excluded.update(result.excluded)
-        for provider, counts in result.verdicts.items():
-            verdicts.setdefault(provider, Counter()).update(counts)
-        if result.usable:
-            usable.append(group)
-            quota.take(group)
-        else:
-            services.excluded.update(result.excluded)
+            position += 1
+            spent += result.fresh
+            excluded.update(result.excluded)
+            for provider, counts in result.verdicts.items():
+                verdicts.setdefault(provider, Counter()).update(counts)
+            if result.usable:
+                usable.append(group)
+                quota.take(group)
+            else:
+                services.excluded.update(result.excluded)
     page = usable[skip : skip + limit]
     remaining = len(quota.within(groups[position:]))
     # Le total est un majorant réel des groupes qualifiables, jamais un
@@ -332,7 +332,9 @@ async def usable_groups(
         "offset": previous if cursor is not None else offset,
         "total_upper_bound": total,
         "next_offset": next_offset,
-        "total_exact": remaining == 0,
+        # Des versions d'une source hors délai n'ont pas été vérifiées.
+        "total_exact": remaining == 0 and not excluded["source_lente"],
+        "sources_stalled": sorted(turn.stalled | turn.skipped),
         "groups_remaining": remaining,
         "groups_returned": len(page),
         "fresh_groups": spent,

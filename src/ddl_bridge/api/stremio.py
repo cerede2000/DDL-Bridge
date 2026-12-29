@@ -259,7 +259,6 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     streams: list[dict] = []
     access = (services.tokens.reference(token), profile.id)
     started = time.monotonic()
-    deadline = started + services.settings.qualify_budget_seconds
     examined = 0
     excluded: Counter[str] = Counter()
     verdicts: dict[str, Counter[str]] = {}
@@ -268,34 +267,34 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     rules = profile.for_type(media_type)
     per_resolution: Counter[str | None] = Counter()
     seen = 0  # groupes traités, vérifiés ou écartés faute de place
-    for group in result.groups:
-        if rules.max_results and len(streams) >= rules.max_results:
-            break
-        resolution = group.primary.release.resolution
-        if rules.max_per_resolution and per_resolution[resolution] >= rules.max_per_resolution:
-            seen += 1
-            continue
-        if examined >= MAX_GROUPS:
-            status = "group_limit"
-            break
-        remaining_time = deadline - time.monotonic()
-        with services.resolver.waiting() as pending:
+    members = [m for group in result.groups for m in group.members]
+    with services.resolver.turn(services.settings.qualify_budget_seconds, members) as turn:
+        for group in result.groups:
+            if rules.max_results and len(streams) >= rules.max_results:
+                break
+            resolution = group.primary.release.resolution
+            if rules.max_per_resolution and per_resolution[resolution] >= rules.max_per_resolution:
+                seen += 1
+                continue
+            if examined >= MAX_GROUPS:
+                status = "group_limit"
+                break
+            remaining_time = turn.deadline - time.monotonic()
             try:  # une réponse partielle vaut mieux qu'un lecteur qui abandonne
                 found = await asyncio.wait_for(
                     group_streams(services, group, query, access, excluded, verdicts),
                     remaining_time,
                 )
             except TimeoutError:
-                if remaining_time >= 0.9 * services.settings.qualify_budget_seconds:
-                    services.resolver.stalled(pending)
+                services.resolver.expired(turn)
                 status = "timeout"
                 break
-        if rules.max_per_resolution:
-            found = found[: rules.max_per_resolution - per_resolution[resolution]]
-        per_resolution[resolution] += len(found)
-        streams += found
-        examined += 1
-        seen += 1
+            if rules.max_per_resolution:
+                found = found[: rules.max_per_resolution - per_resolution[resolution]]
+            per_resolution[resolution] += len(found)
+            streams += found
+            examined += 1
+            seen += 1
     if rules.max_results:
         streams = streams[: rules.max_results]
     services.last_qualification["stremio"] = {
@@ -308,6 +307,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         "search_partial": result.partial,
         "provider_reports": [r.public() for r in result.reports],
         "excluded_candidates": dict(excluded),
+        "sources_stalled": sorted(turn.stalled | turn.skipped),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
         "groups_examined": examined,
         "groups_remaining": len(result.groups) - seen,
@@ -317,7 +317,9 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     return JSONResponse(
         {"streams": streams},
         headers={
-            "Cache-Control": "no-store" if result.partial or status == "timeout" else "max-age=60",
+            "Cache-Control": "no-store"
+            if result.partial or status == "timeout" or excluded["source_lente"]
+            else "max-age=60",
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),
             "X-DDL-Qualification-Status": status,

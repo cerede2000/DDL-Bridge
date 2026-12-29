@@ -28,11 +28,12 @@ async def test_a_source_that_eats_the_whole_budget_ends_up_paused(
         await asyncio.sleep(30)
 
     bridge.services.registry.instances["lente"].provider.details = hang
-    for _ in range(3):  # FAILURES_BEFORE_PAUSE
+    # 0.2.2 : la source saine est servie dès la première demande (auparavant à la
+    # quatrième, une fois la source lente mise en pause).
+    for _ in range(4):
         guids, _, headers = await page(bridge)
-        assert not guids and headers["x-ddl-qualification-status"] == "timeout"
-    guids, _, headers = await page(bridge)
-    assert len(guids) == 1 and headers["x-ddl-qualification-status"] == "complete"
+        assert len(guids) == 1 and headers["x-ddl-qualification-status"] == "complete"
+    assert bridge.services.resolver.paused("lente")
 
 
 async def test_a_resolution_limit_looks_past_the_first_groups(bridge_factory, tmp_path, media):

@@ -306,6 +306,7 @@ async def reset_breaker(name: str, request: Request) -> Response:
     if name not in services.registry.instances:
         raise HTTPException(404, "fournisseur_inconnu")
     services.engine.breaker.reset(name)
+    services.resolver.forget_failures(name)
     # Une erreur mémorisée ne doit pas survivre à la réinitialisation.
     services.engine.cache.forget_failures(name)
     services.engine.forget_previews()
