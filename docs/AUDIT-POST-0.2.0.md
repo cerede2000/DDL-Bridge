@@ -117,7 +117,7 @@ Neuf remarques, toutes corrigées avant livraison.
 | Le diagnostic pouvait annoncer à tort un fichier substitué | emplacements ambigus ignorés, réponses copiées |
 | `rollback.sh` ne transmettait pas `SERVICE` ; port 8787 en dur | corrigés |
 
-Tests : `tests/test_review.py` (échouent sans le correctif),
+Tests : `tests/test_postaudit_review.py` (échouent sans le correctif),
 `lab/rollback_test.sh` (deux fichiers Compose, retour vers un dossier de
 profils).
 
