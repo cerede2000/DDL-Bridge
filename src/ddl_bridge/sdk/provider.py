@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from ddl_bridge.sdk.contracts import (
     Candidate,
+    InteractionResume,
     InteractionSignal,
     Release,
     Resolution,
@@ -74,6 +75,12 @@ class Provider(ABC):
         """Métadonnées candidates, ou bilan explicite. Le moteur revérifie
         titre, année, épisode et qualification, indépendamment de la source."""
 
+    async def resume_search(
+        self, query: SearchQuery, request: InteractionResume
+    ) -> list[Release] | SearchOutcome:
+        """Recontrôler la même recherche après validation officielle."""
+        return await self.search(query)
+
     async def recent(self, limit: int) -> list[Release]:
         """Nouveautés pour le flux RSS (capacité ``recent``)."""
         return []
@@ -84,6 +91,17 @@ class Provider(ABC):
     @abstractmethod
     async def get_links(self, release: Release) -> list[Candidate]:
         """Liens de la release, sans résolution coûteuse."""
+
+    async def resume_interaction(
+        self, release: Release, request: InteractionResume
+    ) -> list[Candidate]:
+        """Vérifier la réponse métier dans la session officielle du fournisseur.
+
+        Aucun secret de navigateur n'est transmis. Retourner les candidats de
+        cette seule édition si le service confirme l'accès ; sinon lever
+        InteractionRequired. Le comportement historique recontrôle get_links.
+        """
+        return await self.get_links(release)
 
     async def resolve(self, release: Release, candidate: Candidate) -> Candidate | Resolution:
         """Déballage propre au fournisseur (API officielle). Par défaut : inchangé."""

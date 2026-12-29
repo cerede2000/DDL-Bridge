@@ -20,6 +20,7 @@ from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.sdk import (
     InteractionRequired,
+    InteractionResume,
     Release,
     SearchOutcome,
     SearchQuery,
@@ -516,6 +517,7 @@ class SearchEngine:
         *,
         refresh: bool = False,
         publish: bool = True,
+        resume: InteractionResume | None = None,
     ) -> ProviderResult:
         """Les releases de cette source conformes à la question, depuis son
         cache ou par un appel. Une même question posée plusieurs fois en même
@@ -529,6 +531,10 @@ class SearchEngine:
         # Une recherche opérationnelle ne doit jamais reprendre le résultat, non
         # indexé, d'un diagnostic en cours : les deux ne s'attendent pas.
         lane = key if publish else f"diagnostic:{key}"
+        if resume is not None:
+            if publish:
+                raise ValueError("reprise dans le diagnostic seulement")
+            lane = f"interaction:{resume.id}"
         flight = self._flights.get(lane)
         if flight is None:
             self._flights[lane] = flight = _Flight()
@@ -548,6 +554,13 @@ class SearchEngine:
                 return ProviderResult(_detached(shared.items), report, key)
             if publish:
                 metrics.cache_misses += 1
+            if resume is not None and self.breaker.state(instance.id)["last_failure_kind"] in {
+                "verification_required",
+                "auth",
+            }:
+                # L'action explicite permet une seule sonde après validation ;
+                # un Retry-After ou une panne réseau ne sont jamais neutralisés.
+                self.breaker.reset(instance.id, keep_rate_limit=True)
             ticket = self.breaker.acquire(instance.id)
             if ticket is None:
                 if publish:
@@ -562,7 +575,13 @@ class SearchEngine:
                 )
                 return ProviderResult([], report, key)
             releases, report = await self._ask(
-                instance, lambda i: i.provider.search(query), instance.id, ticket, publish=publish
+                instance,
+                (lambda i: i.provider.resume_search(query, resume))
+                if resume is not None
+                else (lambda i: i.provider.search(query)),
+                instance.id,
+                ticket,
+                publish=publish,
             )
             # Réinitialisé pendant l'appel : cet échec ne vaut plus rien.
             stale = not report.ok and self.breaker.outdated(instance.id, ticket)
@@ -570,7 +589,7 @@ class SearchEngine:
                 items = self._index(releases, query, report, publish=publish)
                 ids = list(dict.fromkeys(item.id for item in items))
                 state, ttl = self._lifetime(report, bool(ids))
-                if not stale:
+                if not stale and resume is None:
                     self._keep(key, instance.id, query, state, items, report, ttl, publish)
             except Exception as exc:  # cette source seule échoue, pas la recherche
                 log.warning("résultats de %s inutilisables (%s)", instance.id, type(exc).__name__)
@@ -622,6 +641,12 @@ class SearchEngine:
             if reason := reject_reason(release, query):
                 rejected[reason] += 1
                 continue
+            release = release.model_copy(
+                update={
+                    "imdb_from_source": bool(release.imdb_id),
+                    "tmdb_from_source": bool(release.tmdb_id),
+                }
+            )
             # La requête par identifiant confirme l'œuvre.
             if query.media and query.media.imdb_id and not release.imdb_id:
                 release = release.model_copy(update={"imdb_id": query.media.imdb_id})

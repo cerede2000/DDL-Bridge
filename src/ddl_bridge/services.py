@@ -23,9 +23,10 @@ from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import host_key
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Qualification, Resolver
 from ddl_bridge.resolve.renderer import FlareSolverrRenderer
-from ddl_bridge.sdk import ResolutionState
-from ddl_bridge.search.engine import SearchEngine, Stored, group_releases
+from ddl_bridge.sdk import InteractionResume, InteractionSignal, ResolutionState, SearchQuery
+from ddl_bridge.search.engine import SearchEngine, SearchResult, Stored, group_releases
 from ddl_bridge.search.health import CircuitBreaker
+from ddl_bridge.search.provider_cache import provider_key
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
 
 log = logging.getLogger("ddl_bridge")
@@ -194,10 +195,160 @@ class Services:
 
     def interaction_fingerprint(self, instance: Instance, profile_id: str) -> str:
         profile = self.profiles.get(profile_id)
-        rules = profile.model_dump_json() if profile else ""
+        rules = self.engine.fingerprint(profile) if profile else ""
         return hashlib.sha256(
-            (self.interactions.fingerprint(instance) + rules).encode()
+            (
+                self.interactions.fingerprint(instance)
+                + rules
+                + str(instance.declared.get("interaction_url") or "")
+            ).encode()
         ).hexdigest()
+
+    def record_search_interactions(
+        self, profile: Profile, query: SearchQuery, result: SearchResult
+    ) -> None:
+        for report in result.reports:
+            instance = self.registry.get(report.provider)
+            if instance and report.ok and report.kept and not report.cached:
+                self.interactions.close_before(
+                    "search",
+                    provider_key(instance, query, instance.secrets()),
+                    profile.id,
+                    instance.id,
+                    self.interaction_fingerprint(instance, profile.id),
+                )
+            if instance and report.interaction:
+                self.interactions.record_before(
+                    kind="search",
+                    member=provider_key(instance, query, instance.secrets()),
+                    profile=profile.id,
+                    provider=instance.id,
+                    fingerprint=self.interaction_fingerprint(instance, profile.id),
+                    account_scope=self.interactions.fingerprint(instance),
+                    signal=InteractionSignal.model_validate(report.interaction),
+                    title=(query.media.title if query.media else query.text) or "Recherche",
+                    payload=query.model_dump_json(),
+                )
+
+    def record_qualification_interaction(
+        self, profile: Profile, member: Stored, signal: InteractionSignal
+    ) -> None:
+        instance = self.registry.get(member.release.provider)
+        if instance and self.engine.admits(profile, member):
+            self.interactions.record_before(
+                kind="qualification",
+                member=member.id,
+                profile=profile.id,
+                provider=instance.id,
+                fingerprint=self.interaction_fingerprint(instance, profile.id),
+                account_scope=self.interactions.fingerprint(instance),
+                signal=signal,
+                title=member.release.name,
+            )
+
+    def close_qualification_interaction(self, profile: Profile, member: Stored) -> None:
+        instance = self.registry.get(member.release.provider)
+        if instance:
+            self.interactions.close_before(
+                "qualification",
+                member.id,
+                profile.id,
+                instance.id,
+                self.interaction_fingerprint(instance, profile.id),
+            )
+
+    def interaction_current(self, row: dict) -> bool:
+        instance = self.registry.get(row["provider"])
+        profile = self.profiles.get(row["profile"])
+        if not instance or not profile:
+            return False
+        if not self.interactions.matches(
+            row["id"], self.interaction_fingerprint(instance, profile.id)
+        ):
+            return False
+        if row["kind"] == "delivery":
+            return not (
+                self.refusal(row["release_id"], profile.id)
+                or self.refusal(row["member_id"], profile.id)
+            )
+        if row["kind"] == "qualification":
+            return not self.refusal(row["member_id"], profile.id)
+        return bool(
+            instance.healthy
+            and instance.id in {inst.id for inst in self.engine.instances_for(profile, None)}
+        )
+
+    async def retry_before(self, ident: str) -> None:
+        """Une vérification autorisée sans création de tâche, après clic administrateur."""
+        async with self.configuration.read():
+            row = self.interactions.before(ident)
+            if not row:
+                return
+            if not self.interaction_current(row):
+                self.interactions.discard_before(ident)
+                return
+            instance = self.registry.get(row["provider"])
+            if instance is None:
+                return
+            fp = self.interaction_fingerprint(instance, row["profile"])
+            request = self.interactions.claim_before(ident, fp)
+            if request is None:
+                return
+            success = False
+            try:
+                if row["kind"] == "search":
+                    query = SearchQuery.model_validate_json(row["payload"])
+                    profile = self.profiles[row["profile"]]
+                    if instance.id in {
+                        i.id for i in self.engine.instances_for(profile, query.media_type)
+                    }:
+                        result = await self.engine.provider_results(
+                            instance, query, publish=False, refresh=True, resume=request
+                        )
+                        success = result.report.ok and bool(result.items)
+                else:
+                    member = self.engine.load(row["member_id"])
+                    if member:
+                        qualified = await self.resolver.qualify(
+                            [member],
+                            frozenset({ResolutionState.HOSTER_LINK}),
+                            fresh=True,
+                            resumes={member.id: request},
+                        )
+                        success = qualified.usable
+            except Exception as exc:
+                log.warning("reprise de %s : %s", instance.id, type(exc).__name__)
+            if (
+                self.interaction_current(row)
+                and self.interaction_fingerprint(instance, row["profile"]) == fp
+                and self.interactions.finish_before(request, success, fp)
+            ):
+                self.db.execute(
+                    "DELETE FROM provider_cache WHERE provider=? "
+                    "AND state IN ('empty','partial','error')",
+                    (instance.id,),
+                )
+                if row["kind"] == "qualification":
+                    self.db.execute(
+                        "DELETE FROM resolutions WHERE release_id=?", (row["member_id"],)
+                    )
+                    self.resolver.forget_member(row["member_id"])
+                self.engine.forget_previews()
+                self.resolver.forget_failures(instance.id)
+                self.engine.breaker.reset(instance.id, keep_rate_limit=True)
+
+    async def _interaction_loop(self) -> None:
+        while not self._stop.is_set():
+            self.interactions.expire()
+            rows = self.db.fetchall(
+                "SELECT id FROM interactions WHERE kind!='delivery' AND state='resume' "
+                "ORDER BY created_at LIMIT 4"
+            )
+            await asyncio.gather(*(self.retry_before(row["id"]) for row in rows))
+            try:
+                await asyncio.wait_for(self._stop.wait(), 1)
+            except TimeoutError:
+                pass
 
     def siblings(self, item: Stored, profile: Profile) -> list[Stored]:
         """La release et ses éditions identiques chez d'autres fournisseurs ;
@@ -246,34 +397,65 @@ class Services:
         members = self.siblings(item, profile)
         eligible = []
         waiting = False
+        resumes: dict[str, InteractionResume] = {}
         for member in members:
             instance = self.registry.get(member.release.provider)
-            if instance and self.interactions.waiting(
-                release_id,
-                profile_id,
-                member.id,
-                self.interaction_fingerprint(instance, profile_id),
-            ):
-                waiting = True
-            else:
-                eligible.append(member)
+            if instance:
+                blocked, resume = self.interactions.decision(
+                    release_id,
+                    profile_id,
+                    member.id,
+                    self.interaction_fingerprint(instance, profile_id),
+                )
+                if blocked:
+                    waiting = True
+                    continue
+                if resume is not None:
+                    resumes[member.id] = resume
+            eligible.append(member)
         result = await self.resolver.qualify(
-            eligible, frozenset({ResolutionState.HOSTER_LINK}), fresh=True
+            eligible,
+            frozenset({ResolutionState.HOSTER_LINK}),
+            fresh=True,
+            **({"resumes": resumes} if resumes else {}),
         )
+        # Une confirmation arrive parfois après l'expiration ou l'annulation.
+        late = {
+            member for member, request in resumes.items() if not self.interactions.checking(request)
+        }
+        waiting |= bool(late)
         if refused := self.refusal(release_id, profile_id):  # apparu pendant la vérification
             return [], refused
         # Un miroir peut être retiré pendant la qualification d'un autre.
         result.packages = [
             package
             for package in result.packages
-            if not self.refusal(package.member.id, profile_id)
+            if package.member.id not in late and not self.refusal(package.member.id, profile_id)
         ]
         links = one_package_per_hoster(result)
         if links:
+            for package in result.packages:
+                if package.member.id not in resumes:
+                    continue
+                provider = package.member.release.provider
+                self.db.execute(
+                    "DELETE FROM provider_cache WHERE provider=? "
+                    "AND state IN ('empty','partial','error')",
+                    (provider,),
+                )
+                self.db.execute("DELETE FROM resolutions WHERE release_id=?", (package.member.id,))
+                self.resolver.forget_failures(provider)
+                self.engine.breaker.reset(provider, keep_rate_limit=True)
             self.interactions.close(release_id, profile_id)
             return links, ""
         for member in eligible:
+            if member.id in late:
+                continue
             signal = result.interactions.get(member.id)
+            # Une réponse vide / en panne après l'action ne valide rien.
+            if signal is None and member.id in resumes:
+                signal = resumes[member.id].signal
+                waiting = True
             instance = self.registry.get(member.release.provider)
             if signal and instance and not self.refusal(member.id, profile_id):
                 self.interactions.record(
@@ -283,6 +465,7 @@ class Services:
                     instance.id,
                     self.interaction_fingerprint(instance, profile_id),
                     signal,
+                    self.interactions.fingerprint(instance),
                 )
         if waiting or result.interactions:
             return [], "interaction_required"
@@ -318,6 +501,7 @@ class Services:
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
+        self._tasks.append(asyncio.create_task(self._interaction_loop()))
         self._tasks.append(asyncio.create_task(self._watch_configuration()))
 
     def _record_sources(self, providers: dict[str, Instance]) -> set[str]:
@@ -420,7 +604,11 @@ class Services:
                     providers = dict(staged.instances)
                     for name, old in self.registry.instances.items():
                         new = providers.get(name)
-                        if new and new.fingerprint == old.fingerprint:
+                        if (
+                            new
+                            and new.fingerprint == old.fingerprint
+                            and new.declared == old.declared
+                        ):
                             await staged.close_instance(new)
                             staged.instances.pop(name)
                             providers[name] = old
@@ -483,6 +671,7 @@ class Services:
         while not self._stop.is_set():
             self.db.purge_expired()
             self.interactions.expire()
+            self.interactions.purge()
             try:
                 await asyncio.wait_for(self._stop.wait(), 600)
             except TimeoutError:

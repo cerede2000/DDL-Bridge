@@ -21,9 +21,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
@@ -47,6 +48,27 @@ class InstanceConfig(BaseModel):
     allow_render: bool = False
     allow_http2: StrictBool = False
     config: dict[str, Any] = Field(default_factory=dict)
+    interaction_url: str = ""
+
+    @field_validator("interaction_url")
+    @classmethod
+    def _interaction_url(cls, value: str) -> str:
+        # Page officielle configurée par l'administrateur, jamais un lien de
+        # téléchargement, un callback, une URL avec secret ou des paramètres.
+        if value:
+            parts = urlsplit(value)
+            if (
+                parts.scheme != "https"
+                or not parts.hostname
+                or parts.username
+                or parts.password
+                or parts.query
+                or parts.fragment
+                or parts.port not in (None, 443)
+                or any(c.isspace() or c in "\\" for c in value)
+            ):
+                raise ValueError("interaction_url doit être une page HTTPS sans paramètres")
+        return value
 
 
 @dataclass
@@ -212,6 +234,9 @@ class ProviderRegistry:
         if callable(derived):
             domains += derived()
         policy = HostPolicy(tuple(dict.fromkeys(domains)), frozenset(private))
+        if conf.interaction_url:
+            # Aucun accès à une exception réseau privée pour l'interface.
+            HostPolicy(policy.allowed_domains).check_url(conf.interaction_url)
         timeout = conf.timeout_seconds or manifest.timeout_seconds
         http = SafeHttp(
             policy,
@@ -223,8 +248,9 @@ class ProviderRegistry:
         context = ProviderContext(
             conf.id, config, http, logging.getLogger(f"ddl_bridge.provider.{conf.id}")
         )
+        conf_json = conf.model_dump_json(exclude={"interaction_url"})
         fingerprint = hashlib.sha256(
-            f"{conf.model_dump_json()}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
+            f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}".encode()
         ).hexdigest()
         return Instance(
             conf.id,

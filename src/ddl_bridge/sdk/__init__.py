@@ -2,6 +2,7 @@
 
 from ddl_bridge.sdk.contracts import (
     Candidate,
+    InteractionResume,
     InteractionSignal,
     LinkDelivery,
     Media,
@@ -33,6 +34,7 @@ __all__ = [
     "Candidate",
     "HealthStatus",
     "InteractionRequired",
+    "InteractionResume",
     "InteractionSignal",
     "LinkDelivery",
     "Media",

@@ -211,6 +211,6 @@ def test_migration_of_uncertain_legacy_delivery(tmp_path):
     try:
         row = db.fetchone("SELECT send_state,post_attempts,post_url FROM deliveries")
         assert tuple(row) == ("uncertain", 1, "http://bridge/release")
-        assert db.count("SELECT COUNT(*) FROM schema_migrations") == 9
+        assert db.count("SELECT COUNT(*) FROM schema_migrations") == 10
     finally:
         db.close()

@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from ddl_bridge.parsing.release import canonical_value, has_french_audio
 from ddl_bridge.parsing.traits import traits
@@ -123,6 +131,7 @@ class Profile(BaseModel):
     unknown: UnknownPolicy = Field(default_factory=UnknownPolicy)
     exclude_packs: bool = False
     exclude_cam: bool = False  # CAM, TS, TC, screener…
+    equivalent_editions: StrictBool = False  # Newznab, avant publication seulement
     # -- classement --------------------------------------------------------
     language_order: tuple[str, ...] = ()
     resolution_order: tuple[str, ...] = ()

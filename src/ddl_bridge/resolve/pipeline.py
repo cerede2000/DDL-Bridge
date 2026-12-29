@@ -35,6 +35,7 @@ from ddl_bridge.resolve.renderer import BrowserRenderer
 from ddl_bridge.sdk import (
     Candidate,
     InteractionRequired,
+    InteractionResume,
     InteractionSignal,
     Release,
     Resolution,
@@ -151,6 +152,7 @@ class Qualification:
     unknown: bool = False  # sans appel, rien ne permet de conclure
     transient: bool = False  # refusée pour une raison peut-être passagère
     interactions: dict[str, InteractionSignal] = field(default_factory=dict)
+    resumes: dict[str, InteractionResume] = field(default_factory=dict)
 
     @property
     def fresh(self) -> bool:
@@ -249,7 +251,7 @@ class Resolver:
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
         self._stall_marks: dict[str, float] = {}  # dernier dépassement compté
         # Un seul appel à la source par version, quel que soit le nombre d'attentes.
-        self._flights: dict[tuple[str, bool], list] = {}
+        self._flights: dict[tuple[str, bool, str], list] = {}
         self._lingering: set[asyncio.Task] = set()  # interrompus, pas encore rendus
         self.stats: dict[str, Counter] = {}
 
@@ -305,12 +307,13 @@ class Resolver:
         work: set[str] | None = None,
         failed: set[str] | None = None,
         interactions: dict[str, InteractionSignal] | None = None,
+        resume: InteractionResume | None = None,
     ) -> list[Candidate]:
         instance = self.registry.get(item.release.provider)
         if instance is None or item.superseded:
             return []
         cached = self._links.get(item.id)
-        if cached and not fresh and cached[0] > time.monotonic():
+        if cached and resume is None and not fresh and cached[0] > time.monotonic():
             return list(cached[1])
         _, resume_at = self._failures.get(instance.id, (0, 0.0))
         # La pause protège les recherches ; une remise essaie quand même.
@@ -319,7 +322,7 @@ class Resolver:
             return []  # source en panne : ne rien dépenser pour elle
         if work is not None:
             work.add(item.id)
-        links, ok, signal = await self._shared(instance, item, fresh)
+        links, ok, signal = await self._shared(instance, item, fresh, resume)
         if not ok and failed is not None:
             failed.add(item.id)  # un échec n'est pas une liste vide
         if signal is not None and interactions is not None:
@@ -327,17 +330,17 @@ class Resolver:
         return list(links)
 
     async def _shared(
-        self, instance: Instance, item: Stored, fresh: bool
+        self, instance: Instance, item: Stored, fresh: bool, resume: InteractionResume | None = None
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Les demandes simultanées d'une même version attendent le même appel ;
         il n'est interrompu que lorsque plus personne ne l'attend."""
-        key = (item.id, fresh)
+        key = (item.id, fresh, resume.id if resume else "")
         flight = self._flights.get(key)
         if flight is None:
             clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
             token = queued_time.set(clock)
             try:
-                task = asyncio.create_task(self._ask(instance, item))
+                task = asyncio.create_task(self._ask(instance, item, resume))
             finally:
                 queued_time.reset(token)
             flight = self._flights[key] = [task, 0, clock]
@@ -390,11 +393,16 @@ class Resolver:
         raise Crowded if waited >= timeout / 2 else TimeoutError
 
     async def _ask(
-        self, instance: Instance, item: Stored
+        self, instance: Instance, item: Stored, resume: InteractionResume | None = None
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         try:
             current = await self._bounded(instance.provider.details(item.release), instance.timeout)
-            links = await self._bounded(instance.provider.get_links(item.release), instance.timeout)
+            links = await self._bounded(
+                instance.provider.resume_interaction(item.release, resume)
+                if resume is not None
+                else instance.provider.get_links(item.release),
+                instance.timeout,
+            )
         except Crowded:
             log.warning("quota réseau occupé pour %s", instance.id)
             return [], False, None
@@ -436,6 +444,9 @@ class Resolver:
         if self._stalls.get(name, (0, 0.0))[1] > now:
             return "pause_delai"
         return "ferme"
+
+    def forget_member(self, ident: str) -> None:
+        self._links.pop(ident, None)
 
     def forget_failures(self, name: str) -> None:
         self._failures.pop(name, None)
@@ -788,16 +799,24 @@ class Resolver:
     # -- versions ---------------------------------------------------------
 
     async def qualify(
-        self, members: list[Stored], states: frozenset[State], *, fresh: bool = False
+        self,
+        members: list[Stored],
+        states: frozenset[State],
+        *,
+        fresh: bool = False,
+        resumes: dict[str, InteractionResume] | None = None,
     ) -> Qualification:
         """Conditionnements complets dont tous les liens sont dans ``states``.
 
         Les miroirs d'une même édition sont essayés l'un après l'autre ; une
         partie manquante écarte le conditionnement entier.
         """
-        result = Qualification()
+        result = Qualification(resumes=resumes or {})
         for member in members:
-            await self.verify(member, states, result, fresh=fresh)
+            # La réponse d'une validation est à usage unique ; elle ne doit pas
+            # devenir un verdict partagé avant le contrôle de génération.
+            worker = self.observer() if member.id in result.resumes else self
+            await worker.verify(member, states, result, fresh=fresh)
         # Retirée pendant la vérification : plus rien d'elle n'est utilisable.
         result.packages = [p for p in result.packages if not self.retired(p.member)]
         return result
@@ -832,7 +851,12 @@ class Resolver:
     ) -> None:
         failed: set[str] = set()
         links = await self.candidates(
-            member, fresh=fresh, work=result.work, failed=failed, interactions=result.interactions
+            member,
+            fresh=fresh,
+            work=result.work,
+            failed=failed,
+            interactions=result.interactions,
+            resume=result.resumes.get(member.id),
         )
         if member.id in result.interactions:
             result.excluded[State.INTERACTION_REQUIRED.value] += 1
@@ -849,7 +873,12 @@ class Resolver:
                 resolution = await self.resolve(member, candidate, fresh=fresh, work=attempt)
                 result.work |= attempt
                 # Un verdict « expiré » déjà en cache ne rappelle pas la source.
-                if resolution.state == State.EXPIRED and attempt and not refreshed:
+                if (
+                    resolution.state == State.EXPIRED
+                    and attempt
+                    and not refreshed
+                    and member.id not in result.resumes
+                ):
                     refreshed = True  # une seule nouvelle tentative auprès de la source
                     renewed = await self.candidates(
                         member,

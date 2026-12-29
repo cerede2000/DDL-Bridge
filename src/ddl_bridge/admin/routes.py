@@ -28,7 +28,7 @@ from ddl_bridge.admin.security import (
 )
 from ddl_bridge.integrations.rdt import RdtError
 from ddl_bridge.net.http import FetchError
-from ddl_bridge.net.safety import BlockedDestination
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy
 from ddl_bridge.sdk import Media, MediaType, Provider, SearchQuery
 from ddl_bridge.services import Services
 
@@ -467,7 +467,61 @@ async def rdt_progress(request: Request) -> Response:
 @router.get("/api/interactions")
 async def interactions(request: Request) -> Response:
     services, _, _ = _guard(request)
-    return JSONResponse({"interactions": services.interactions.list()})
+    rows = services.interactions.list()
+    for row in rows:
+        instance = services.registry.get(row["provider"])
+        row["browser_configured"] = bool(instance and instance.declared.get("interaction_url"))
+        row["title"] = scrub(row["title"])[:300]
+        row["current"] = services.interaction_current(row)
+    return JSONResponse({"interactions": rows})
+
+
+@router.post("/api/interactions/open")
+async def open_interaction(request: Request) -> Response:
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
+    wanted = await _body(request, InteractionAction)
+    async with services.configuration.read():
+        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
+        if not row or not services.interaction_current(row):
+            raise HTTPException(409, "interaction_inactive")
+        instance = services.registry.get(row["provider"])
+        if not instance:
+            raise HTTPException(409, "interaction_inactive")
+        url = instance.declared.get("interaction_url", "")
+        if not url:
+            raise HTTPException(409, "page_officielle_non_configuree")
+        try:
+            # Aucun accès à une exception SSRF privée et aucune requête HTTP ici.
+            await HostPolicy(instance.policy.allowed_domains).check_destination(url)
+        except BlockedDestination:
+            raise HTTPException(409, "destination_interdite") from None
+        if not services.interactions.open(
+            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+        ):
+            raise HTTPException(409, "interaction_inactive_ou_compte_occupe")
+    security.audit("interaction_ouverture", "ok", wanted.id[:8], principal=principal)
+    # Seul l'administrateur obtient la page officielle statique. Jamais de
+    # cookies, paramètres d'authentification, lien intermédiaire ou de média.
+    return JSONResponse({"url": url, "generation": wanted.generation + 1})
+
+
+@router.post("/api/interactions/skip")
+async def skip_interaction(request: Request) -> Response:
+    services, security, principal = _guard(request)
+    security.costly.check(principal.ident)
+    wanted = await _body(request, InteractionAction)
+    async with services.configuration.read():
+        row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
+        if not row:
+            raise HTTPException(409, "interaction_inactive")
+        instance = services.registry.get(row["provider"])
+        if not instance or not services.interactions.skip(
+            wanted.id, wanted.generation, services.interaction_fingerprint(instance, row["profile"])
+        ):
+            raise HTTPException(409, "interaction_inactive")
+    security.audit("interaction_passer", "ok", wanted.id[:8], principal=principal)
+    return JSONResponse({"status": "skipped"})
 
 
 @router.post("/api/interactions/resume")
@@ -477,11 +531,7 @@ async def resume_interaction(request: Request) -> Response:
     wanted = await _body(request, InteractionAction)
     async with services.configuration.read():
         row = next((r for r in services.interactions.list() if r["id"] == wanted.id), None)
-        if (
-            not row
-            or services.refusal(row["release_id"], row["profile"])
-            or services.refusal(row["member_id"], row["profile"])
-        ):
+        if not row or not services.interaction_current(row):
             raise HTTPException(409, "interaction_inactive")
         instance = services.registry.get(row["provider"])
         if not instance or not services.interactions.resume(

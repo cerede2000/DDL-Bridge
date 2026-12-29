@@ -1,9 +1,4 @@
-"""Attentes humaines privées liées à la seule remise existante.
-
-Une demande de reprise n'est jamais une confirmation de session : le fournisseur
-doit rendre des liens de nouveau, via sa propre session autorisée. Ni navigateur
-automatisé, ni transfert de cookies, ni appel direct à RDT.
-"""
+"""Attentes humaines privées, sans solveur ni transfert de session navigateur."""
 
 from __future__ import annotations
 
@@ -12,7 +7,7 @@ import time
 import uuid
 
 from ddl_bridge.db.database import Database
-from ddl_bridge.sdk import InteractionSignal
+from ddl_bridge.sdk import InteractionResume, InteractionSignal
 
 
 class Interactions:
@@ -21,50 +16,78 @@ class Interactions:
 
     @staticmethod
     def fingerprint(instance) -> str:
-        # Relire les secrets désignés : un changement de compte invalide l'attente.
-        return hashlib.sha256((instance.fingerprint + instance.secrets()).encode()).hexdigest()
+        # Inclut la version réelle du plugin et les secrets désignés.
+        return hashlib.sha256(
+            (instance.fingerprint + instance.code_digest + instance.secrets()).encode()
+        ).hexdigest()
 
     def expire(self) -> None:
         self.db.execute(
             "UPDATE interactions SET state='closed', generation=generation+1 "
-            "WHERE state IN ('waiting','resume','checking','expired') AND (NOT EXISTS "
-            "(SELECT 1 FROM deliveries d WHERE d.release_id=interactions.release_id "
+            "WHERE state IN ('waiting','opened','resume','checking','expired','skipped') "
+            "AND kind='delivery' AND NOT EXISTS (SELECT 1 FROM deliveries d "
+            "WHERE d.release_id=interactions.release_id "
             "AND d.profile=interactions.profile AND d.state IN "
-            "('pending','waiting_rdt','waiting_user') AND d.send_state='none'))",
+            "('pending','waiting_rdt','waiting_user') AND d.send_state='none')"
         )
         self.db.execute(
             "UPDATE interactions SET state='expired', generation=generation+1 "
-            "WHERE state IN ('waiting','resume','checking') AND expires_at <= ?",
+            "WHERE state IN ('waiting','opened','resume','checking','skipped') AND expires_at <= ?",
             (time.time(),),
         )
 
-    def waiting(self, release: str, profile: str, member: str, fingerprint: str) -> bool:
-        self.expire()
-        row = self.db.fetchone(
-            "SELECT id, state, generation, fingerprint FROM interactions "
-            "WHERE release_id=? AND profile=? AND member_id=? "
-            "AND state IN ('waiting','resume','checking','expired') "
-            "ORDER BY created_at DESC LIMIT 1",
-            (release, profile, member),
+    def purge(self) -> None:
+        self.db.execute(
+            "DELETE FROM interactions WHERE state IN ('closed','expired') AND expires_at<?",
+            (time.time() - 86400,),
         )
-        if row is None:
-            return False
-        if row["fingerprint"] != fingerprint:
-            self.db.execute(
-                "UPDATE interactions SET state='closed', generation=generation+1 "
-                "WHERE id=? AND generation=?",
-                (row["id"], row["generation"]),
+
+    def decision(
+        self, release: str, profile: str, member: str, fingerprint: str
+    ) -> tuple[bool, InteractionResume | None]:
+        with self.db.transaction():
+            self.expire()
+            row = self.db.fetchone(
+                "SELECT * FROM interactions WHERE release_id=? AND profile=? AND member_id=? "
+                "AND state IN ('waiting','opened','resume','checking','expired','skipped') "
+                "ORDER BY created_at DESC LIMIT 1",
+                (release, profile, member),
             )
-            return False
-        if row["state"] == "resume":
-            # Une seule opération peut consommer la reprise. Un autre worker attend.
-            consumed = self.db.execute(
-                "UPDATE interactions SET state='checking', generation=generation+1 "
-                "WHERE id=? AND generation=? AND state='resume'",
-                (row["id"], row["generation"]),
+            if row is None:
+                return False, None
+            if row["fingerprint"] != fingerprint:
+                self.db.execute(
+                    "UPDATE interactions SET state='closed', generation=generation+1 WHERE id=?",
+                    (row["id"],),
+                )
+                return False, None
+            if row["state"] == "resume":
+                if (
+                    self.db.execute(
+                        "UPDATE interactions SET state='checking', generation=generation+1 "
+                        "WHERE id=? AND generation=? AND state='resume'",
+                        (row["id"], row["generation"]),
+                    )
+                    == 1
+                ):
+                    return False, InteractionResume(
+                        id=row["id"],
+                        signal=InteractionSignal(
+                            stage=row["stage"],
+                            reason=row["reason"],
+                            http_status=row["http_status"],
+                            expires_at=row["expires_at"],
+                        ),
+                    )
+            return True, None
+
+    def checking(self, request: InteractionResume) -> bool:
+        self.expire()
+        return bool(
+            self.db.fetchone(
+                "SELECT 1 FROM interactions WHERE id=? AND state='checking'", (request.id,)
             )
-            return consumed != 1
-        return True
+        )
 
     def record(
         self,
@@ -74,6 +97,7 @@ class Interactions:
         provider: str,
         fingerprint: str,
         signal: InteractionSignal,
+        account_scope: str = "",
     ) -> None:
         now = time.time()
         with self.db.transaction():
@@ -95,14 +119,14 @@ class Interactions:
             )
             if self.db.fetchone(
                 "SELECT 1 FROM interactions WHERE release_id=? AND profile=? AND member_id=? "
-                "AND state IN ('waiting','resume','expired')",
+                "AND state IN ('waiting','opened','resume','checking','expired','skipped')",
                 (release, profile, member),
             ):
                 return
             self.db.execute(
                 "INSERT INTO interactions (id,release_id,profile,member_id,provider,fingerprint,"
-                "stage,reason,http_status,created_at,expires_at,state) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,'waiting')",
+                "stage,reason,http_status,created_at,expires_at,account_scope,state) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'waiting')",
                 (
                     uuid.uuid4().hex,
                     release,
@@ -115,6 +139,7 @@ class Interactions:
                     signal.http_status,
                     now,
                     deadline,
+                    account_scope or fingerprint,
                 ),
             )
 
@@ -122,7 +147,7 @@ class Interactions:
         self.db.execute(
             "UPDATE interactions SET state='closed', generation=generation+1 "
             "WHERE release_id=? AND profile=? "
-            "AND state IN ('waiting','resume','checking','expired')",
+            "AND state IN ('waiting','opened','resume','checking','expired','skipped')",
             (release, profile),
         )
 
@@ -132,27 +157,67 @@ class Interactions:
             dict(row)
             for row in self.db.fetchall(
                 "SELECT i.id,i.release_id,i.member_id,i.profile,i.provider,i.stage,i.reason,"
-                "i.http_status,i.created_at,i.expires_at,i.state,i.generation,d.title "
-                "FROM interactions i JOIN deliveries d ON d.release_id=i.release_id "
+                "i.http_status,i.created_at,i.expires_at,i.state,i.generation,i.kind, "
+                "COALESCE(d.title,i.title) AS title "
+                "FROM interactions i LEFT JOIN deliveries d ON i.kind='delivery' "
+                "AND d.release_id=i.release_id "
                 "AND d.profile=i.profile "
-                "WHERE i.state IN ('waiting','resume','checking','expired') "
-                "ORDER BY i.created_at LIMIT 100"
+                "WHERE i.state IN ('waiting','opened','resume','checking','expired','skipped') "
+                "ORDER BY (i.state='expired'),i.created_at LIMIT 100"
             )
         ]
+
+    def _active_account(self, row) -> bool:
+        return bool(
+            self.db.fetchone(
+                "SELECT 1 FROM interactions WHERE account_scope=? AND id<>? "
+                "AND state IN ('opened','resume','checking')",
+                (row["account_scope"], row["id"]),
+            )
+        )
+
+    def open(self, ident: str, generation: int, fingerprint: str) -> bool:
+        with self.db.transaction():
+            self.expire()
+            row = self.db.fetchone(
+                "SELECT * FROM interactions WHERE id=? AND generation=? "
+                "AND state IN ('waiting','opened') AND fingerprint=?",
+                (ident, generation, fingerprint),
+            )
+            if not row or self._active_account(row):
+                return False
+            return bool(
+                self.db.execute(
+                    "UPDATE interactions SET state='opened',generation=generation+1 WHERE id=?",
+                    (ident,),
+                )
+            )
+
+    def skip(self, ident: str, generation: int, fingerprint: str) -> bool:
+        with self.db.transaction():
+            self.expire()
+            return bool(
+                self.db.execute(
+                    "UPDATE interactions SET state='skipped',generation=generation+1 "
+                    "WHERE id=? AND generation=? AND fingerprint=? "
+                    "AND state IN ('waiting','opened')",
+                    (ident, generation, fingerprint),
+                )
+            )
 
     def resume(self, ident: str, generation: int, fingerprint: str) -> bool:
         with self.db.transaction():
             self.expire()
             row = self.db.fetchone(
-                "SELECT release_id,profile FROM interactions WHERE id=? AND generation=? "
-                "AND state='waiting' AND fingerprint=?",
+                "SELECT * FROM interactions WHERE id=? AND generation=? "
+                "AND state IN ('waiting','opened') AND fingerprint=?",
                 (ident, generation, fingerprint),
             )
-            if not row:
+            if not row or self._active_account(row):
                 return False
             changed = self.db.execute(
                 "UPDATE interactions SET state='resume',generation=generation+1 "
-                "WHERE id=? AND generation=? AND state='waiting'",
+                "WHERE id=? AND generation=? AND state IN ('waiting','opened')",
                 (ident, generation),
             )
             if changed:
@@ -167,12 +232,20 @@ class Interactions:
         with self.db.transaction():
             self.expire()
             row = self.db.fetchone(
-                "SELECT release_id,profile FROM interactions WHERE id=? AND generation=? "
-                "AND state IN ('waiting','resume','checking','expired') AND fingerprint=?",
+                "SELECT release_id,profile,kind FROM interactions WHERE id=? AND generation=? "
+                "AND state IN ('waiting','opened','resume','checking','expired','skipped') "
+                "AND fingerprint=?",
                 (ident, generation, fingerprint),
             )
             if not row:
                 return False
+            if row["kind"] != "delivery":
+                return bool(
+                    self.db.execute(
+                        "UPDATE interactions SET state='closed',generation=generation+1 WHERE id=?",
+                        (ident,),
+                    )
+                )
             changed = self.db.execute(
                 "UPDATE deliveries SET state='failed',detail='annulation_admin',"
                 "generation=generation+1,updated_at=? WHERE release_id=? AND profile=? "
@@ -182,3 +255,123 @@ class Interactions:
             if changed:
                 self.close(row["release_id"], row["profile"])
             return bool(changed)
+
+    def record_before(
+        self,
+        *,
+        kind: str,
+        member: str,
+        profile: str,
+        provider: str,
+        fingerprint: str,
+        account_scope: str,
+        signal: InteractionSignal,
+        title: str,
+        payload: str = "",
+    ) -> None:
+        """Une demande avant publication : aucun NZB, aucune remise RDT."""
+        if kind not in {"search", "qualification"}:
+            raise ValueError("type d'interaction")
+        now = time.time()
+        deadline = min(now + 900, signal.expires_at or now + 900)
+        if deadline <= now:
+            return
+        with self.db.transaction():
+            self.expire()
+            if self.db.fetchone(
+                "SELECT 1 FROM interactions WHERE kind=? AND member_id=? AND profile=? "
+                "AND provider=? AND fingerprint=? "
+                "AND state IN ('waiting','opened','resume','checking','skipped')",
+                (kind, member, profile, provider, fingerprint),
+            ):
+                return
+            if (
+                self.db.count(
+                    "SELECT COUNT(*) FROM interactions WHERE kind!='delivery' "
+                    "AND state IN ('waiting','opened','resume','checking','skipped')"
+                )
+                >= 100
+            ):
+                return
+            self.db.execute(
+                "INSERT INTO interactions (id,kind,release_id,member_id,profile,provider,"
+                "fingerprint,account_scope,stage,reason,http_status,created_at,expires_at,"
+                "state,title,payload) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?)",
+                (
+                    uuid.uuid4().hex,
+                    kind,
+                    "",
+                    member,
+                    profile,
+                    provider,
+                    fingerprint,
+                    account_scope,
+                    signal.stage,
+                    signal.reason,
+                    signal.http_status,
+                    now,
+                    deadline,
+                    title[:300],
+                    payload,
+                ),
+            )
+
+    def matches(self, ident: str, fingerprint: str) -> bool:
+        return bool(
+            self.db.fetchone(
+                "SELECT 1 FROM interactions WHERE id=? AND fingerprint=?", (ident, fingerprint)
+            )
+        )
+
+    def discard_before(self, ident: str) -> None:
+        self.db.execute(
+            "UPDATE interactions SET state='closed',generation=generation+1 "
+            "WHERE id=? AND kind!='delivery' AND state='resume'",
+            (ident,),
+        )
+
+    def before(self, ident: str) -> dict | None:
+        row = self.db.fetchone(
+            "SELECT * FROM interactions WHERE id=? AND kind!='delivery'", (ident,)
+        )
+        return dict(row) if row else None
+
+    def claim_before(self, ident: str, fingerprint: str) -> InteractionResume | None:
+        with self.db.transaction():
+            self.expire()
+            row = self.before(ident)
+            if not row or row["fingerprint"] != fingerprint or row["state"] != "resume":
+                return None
+            self.db.execute(
+                "UPDATE interactions SET state='checking',generation=generation+1 WHERE id=?",
+                (ident,),
+            )
+            return InteractionResume(
+                id=ident,
+                signal=InteractionSignal(
+                    stage=row["stage"],
+                    reason=row["reason"],
+                    http_status=row["http_status"],
+                    expires_at=row["expires_at"],
+                ),
+            )
+
+    def finish_before(self, request: InteractionResume, success: bool, fingerprint: str) -> bool:
+        with self.db.transaction():
+            self.expire()
+            changed = self.db.execute(
+                "UPDATE interactions SET state=?,generation=generation+1 "
+                "WHERE id=? AND fingerprint=? AND state='checking' AND kind!='delivery'",
+                ("closed" if success else "waiting", request.id, fingerprint),
+            )
+            return bool(changed and success)
+
+    def close_before(
+        self, kind: str, member: str, profile: str, provider: str, fingerprint: str
+    ) -> None:
+        self.db.execute(
+            "UPDATE interactions SET state='closed',generation=generation+1 WHERE "
+            "kind=? AND member_id=? AND profile=? AND provider=? AND fingerprint=? "
+            "AND state IN ('waiting','opened','resume','checking','expired','skipped')",
+            (kind, member, profile, provider, fingerprint),
+        )

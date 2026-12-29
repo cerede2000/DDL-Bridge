@@ -63,6 +63,9 @@ class Release(BaseModel):
     year: int | None = None
     imdb_id: str | None = None
     tmdb_id: int | None = None
+    # Provenance fixée par le moteur avant enrichissement de la requête.
+    imdb_from_source: bool = False
+    tmdb_from_source: bool = False
     season: int | None = None
     episodes: tuple[int, ...] = ()  # vide avec une saison : pack
     languages: tuple[str, ...] = ()  # VFF, VFQ, VFI, VF, TRUEFRENCH, FRENCH, MULTI, VOSTFR, VO
@@ -94,6 +97,14 @@ class InteractionSignal(BaseModel):
     reason: Literal["human_verification", "session_expired", "authentication_required"]
     http_status: int | None = Field(default=None, ge=100, le=599)
     expires_at: float | None = None
+
+
+class InteractionResume(BaseModel):
+    """Demande corrélée, pas une preuve d'authentification ni un jeton de challenge."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str
+    signal: InteractionSignal
 
 
 class SearchOutcome(BaseModel):

@@ -196,7 +196,7 @@ async def test_dashboard_providers_and_masked_configuration(bridge_factory, tmp_
     )
     dashboard = (await bridge.client.get("/admin/api/dashboard", headers=KEY)).json()
     assert dashboard["providers"] == {"loaded": 1, "available": 1, "load_errors": 0}
-    assert dashboard["database"]["ok"] and dashboard["database"]["schema"] == 9
+    assert dashboard["database"]["ok"] and dashboard["database"]["schema"] == 10
     assert dashboard["search"]["requests"] == 1
     for path in READS:
         response = await bridge.client.get(f"/admin/api/{path}", headers=KEY)

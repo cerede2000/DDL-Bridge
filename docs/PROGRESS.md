@@ -114,3 +114,10 @@ Validation locale :
 - [ ] Fusion après lot de Claude, image Docker, validation des versions réelles des plugins.
 - [ ] Adaptations autorisées par plugin pour une session reprise et preuve applicative.
 - [ ] Coordination navigateur dédiée, file avant grab, édition équivalente et nouvelle intention explicite.
+
+### Lot isolé — reprises interactives et éditions équivalentes
+
+Voir [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md) : console,
+attentes avant/après grab, hooks SDK, sélection prépublication et tests
+synthétiques. Fusion avec Claude, adaptation des plugins réels et recette
+Docker à faire. Aucune publication/deploiement.

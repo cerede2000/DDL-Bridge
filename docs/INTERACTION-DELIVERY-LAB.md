@@ -1,5 +1,7 @@
 # Remise unique et attente d'une validation — branche d'intégration
 
+Le lot suivant étend cet état historique : [INTERACTION-SESSIONS-LAB.md](INTERACTION-SESSIONS-LAB.md).
+
 Base de travail : c31dc19 (0.2.2), branche `feature/interaction-delivery`.
 La branche main observée dans le clone local est 7cea58c. La version **effectivement
 en service sur le NAS** reste à confirmer ; ces deux références ne prouvent pas
@@ -57,9 +59,13 @@ applicatif explicite, à l'endroit où il le connaît :
 from ddl_bridge.sdk import InteractionRequired, InteractionSignal
 
 # uniquement après une réponse officielle indiquant réellement une validation
-raise InteractionRequired(InteractionSignal(
-    stage="login", reason="human_verification", http_status=422,
-))
+raise InteractionRequired(
+    InteractionSignal(
+        stage="login",
+        reason="human_verification",
+        http_status=422,
+    )
+)
 ```
 
 Le plugin doit conserver son parcours d'authentification autorisé. Une validation

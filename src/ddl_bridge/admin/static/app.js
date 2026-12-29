@@ -432,6 +432,56 @@ async function rdt() {
   ];
 }
 
+// -- Validations officielles -------------------------------------------------
+
+async function interactions() {
+  const data = await api("interactions");
+  const rows = data.interactions;
+  const labels = { waiting: "En attente", opened: "Page préparée", resume: "Reprise demandée",
+    checking: "Contrôle de la source", expired: "Expirée", skipped: "Source passée" };
+  const action = (r, endpoint, label, confirmation = "") =>
+    h("button", {type: "button", onclick: run(async () => {
+      if (confirmation && !confirm(confirmation)) return;
+      await api("interactions/" + endpoint, {id: r.id, generation: r.generation});
+      notice(endpoint === "resume" ? "Reprise demandée. La source doit confirmer le résultat." : "Action enregistrée.", "good");
+      await render();
+    })}, label);
+  return [
+    h("h1", null, "Validations"),
+    h("p", null, "Les validations sont réalisées sur le site officiel dans votre navigateur. La fermeture d’un onglet ne confirme rien. Le fournisseur doit confirmer l’accès dans sa propre session."),
+    h("button", {type: "button", class: "ghost", onclick: run(render)}, "Actualiser"),
+    ...rows.map(r => {
+      const area = h("div", {class: "actions"});
+      if (r.current && ["waiting", "opened"].includes(r.state) && r.browser_configured) {
+        area.append(h("button", {type: "button", onclick: run(async () => {
+          const result = await api("interactions/open", {id: r.id, generation: r.generation});
+          const url = new URL(result.url);
+          if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+            throw new Error("Page officielle invalide.");
+          r.generation = result.generation;
+          area.replaceChildren(
+            h("a", {href: url.href, target: "_blank", rel: "noopener noreferrer"}, "Ouvrir la page officielle"),
+            action(r, "resume", "Vérifier et reprendre"),
+            action(r, "skip", "Passer cette source"),
+            action(r, "cancel", r.kind === "delivery" ? "Annuler la remise" : "Annuler", "Annuler cette demande ?"));
+        })}, "Préparer la page officielle"));
+      }
+      if (r.current && ["waiting", "opened"].includes(r.state)) {
+        area.append(action(r, "resume", "Vérifier et reprendre"),
+          action(r, "skip", "Passer cette source"));
+      }
+      if (r.current) area.append(action(r, "cancel", r.kind === "delivery" ? "Annuler la remise" : "Annuler", "Annuler cette demande ?"));
+      return card(r.title, pairs([
+        ["Fournisseur", r.provider], ["Profil", r.profile], ["Étape", r.stage], ["Contexte", r.kind === "delivery" ? "Remise RDT" : "Avant publication"],
+        ["Motif", r.reason], ["HTTP", r.http_status], ["État", labels[r.state] || r.state],
+        ["Échéance", stamp(r.expires_at)], ["Identifiant", r.id.slice(0, 8)],
+      ]), !r.current ? h("p", {class:"warn"}, "Configuration ou édition devenue inactive.") : null,
+      !r.browser_configured ? h("p", {class:"dim"}, "Page officielle non configurée : consulter le site dans votre navigateur.") : null, area);
+    }),
+    rows.length ? null : h("p", {class: "dim"}, "Aucune validation en attente."),
+  ];
+}
+
 // -- Maintenance -------------------------------------------------------------
 
 async function maintenance() {
@@ -450,7 +500,7 @@ async function maintenance() {
 
 // -- Navigation --------------------------------------------------------------
 
-const pages = { tableau: dashboard, fournisseurs: providers, recherche: search, cache, profils: profiles, rdt, maintenance };
+const pages = { tableau: dashboard, fournisseurs: providers, recherche: search, cache, profils: profiles, interactions, rdt, maintenance };
 let rendering = 0;
 
 async function render() {
