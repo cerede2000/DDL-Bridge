@@ -15,6 +15,7 @@ import pytest
 
 from conftest import catalog_provider, start_server
 from ddl_bridge.resolve import pipeline
+from ddl_bridge.sdk import Resolution, ResolutionState
 
 BUDGET = 2.0
 FILM = {"t": "movie", "q": "Film"}
@@ -275,3 +276,158 @@ async def test_stremio_serves_the_healthy_source(
         names = [s["name"] for s in response.json()["streams"]]
         assert len(names) == 1 and "1080p" in names[0]
         assert response.headers["Cache-Control"] == "no-store"
+
+
+# -- relecture : miroirs, versions multiples, pages suivantes, échecs ----------
+
+
+def same_release(source: str, url=None) -> list[dict]:
+    """La même release chez deux sources : deux miroirs d'un même groupe."""
+    hoster = url or f"https://1fichier.com/?{source}"
+    return [entry(source, "Film.2020.FRENCH.1080p.WEB-DL.x264-SAME", hoster, imdb_id="tt1727587")]
+
+
+@pytest.mark.parametrize("blocked", ["lente", "saine"])
+async def test_a_blocked_mirror_does_not_lose_the_healthy_one(
+    bridge_factory, tmp_path, monkeypatch, blocked
+):
+    bridge = await bridge_factory(
+        [catalog_provider(tmp_path, same_release(n), name=n) for n in ("lente", "saine")]
+    )
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", BUDGET)
+    provider = bridge.services.registry.instances[blocked].provider
+
+    async def hang(*args):
+        await asyncio.sleep(30)
+
+    provider.details = hang
+    for _ in range(4):
+        titles, _, elapsed = await search(bridge, FILM)
+        assert len(titles) == 1 and elapsed < BUDGET + 1
+
+
+async def test_a_mirror_blocked_after_the_healthy_one_is_bounded(
+    bridge_factory, tmp_path, monkeypatch
+):
+    """Plus personne d'autre n'attend : ce qui est acquis est tout de même rendu."""
+    bridge = await bridge_factory(
+        [catalog_provider(tmp_path, same_release(n), name=n) for n in ("lente", "saine")]
+    )
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", BUDGET)
+    order: list = []
+    for name in ("lente", "saine"):
+        provider = bridge.services.registry.instances[name].provider
+
+        async def first_answers(release, name=name, original=provider.get_links):
+            order.append(name)
+            if len(order) > 1:  # le second miroir interrogé ne répond pas
+                await asyncio.sleep(30)
+            return await original(release)
+
+        provider.get_links = first_answers
+    titles, _, elapsed = await search(bridge, FILM)
+    assert len(order) == 2 and len(titles) == 1 and elapsed < BUDGET + 1
+
+
+def versions(source: str, resolution: str, count: int) -> list[dict]:
+    return [
+        entry(
+            f"{source}{n}",
+            f"Film.2020.FRENCH.{resolution}.WEB-DL.x264-{source.upper()}{n}",
+            f"https://1fichier.com/?{source}{n}",
+        )
+        for n in range(1, count + 1)
+    ]
+
+
+async def many(bridge_factory, tmp_path, monkeypatch, *, slow=5, healthy=1):
+    bridge = await bridge_factory(
+        [
+            catalog_provider(tmp_path, versions("lente", "2160p", slow), name="lente"),
+            catalog_provider(tmp_path, versions("saine", "1080p", healthy), name="saine"),
+        ]
+    )
+    monkeypatch.setattr(bridge.services.settings, "qualify_budget_seconds", BUDGET)
+    return bridge
+
+
+@pytest.mark.parametrize("stage", ["details", "resolve"])
+async def test_the_share_is_for_the_source_not_for_each_version(
+    bridge_factory, tmp_path, monkeypatch, stage
+):
+    """Cinq versions qui échouent chacune en moins d'une part."""
+    bridge = await many(bridge_factory, tmp_path, monkeypatch)
+    provider = bridge.services.registry.instances["lente"].provider
+
+    async def fails_slowly(*args):
+        # Moins que la part (1 s) ; trois pannes avant pause dépasseraient le délai.
+        await asyncio.sleep(0.9 if stage == "details" else 0.45)
+        if stage == "details":
+            raise OSError("injoignable")
+        return Resolution(state=ResolutionState.UNAVAILABLE, detail="erreur_reseau")
+
+    setattr(provider, stage, fails_slowly)
+    titles, headers, elapsed = await search(bridge, FILM)
+    assert sources(titles) == ["saine1"] and elapsed < BUDGET
+    assert headers["x-ddl-total-exact"] == "false"
+
+
+async def test_a_slow_source_gets_more_once_the_others_are_known(
+    bridge_factory, tmp_path, monkeypatch
+):
+    bridge = await build(bridge_factory, tmp_path, monkeypatch)
+    provider = bridge.services.registry.instances["lente"].provider
+    original = provider.details
+
+    async def slow(release):
+        await asyncio.sleep(0.65)  # deux appels : 1,3 s, plus que la moitié de 2 s
+        return await original(release)
+
+    provider.details = slow
+    titles, _, _ = await search(bridge, FILM)
+    assert sources(titles) == ["saine"]
+    titles, headers, _ = await search(bridge, FILM)
+    assert sources(titles) == ["lente", "saine"]
+    assert headers["x-ddl-total-exact"] == "true"
+
+
+async def test_later_pages_remember_what_was_not_verified(bridge_factory, tmp_path, monkeypatch):
+    bridge = await many(bridge_factory, tmp_path, monkeypatch, slow=1, healthy=3)
+    block(bridge, "details", [])
+    offset, exact, names = 0, [], []
+    for _ in range(3):
+        titles, headers, _ = await search(bridge, {**FILM, "limit": "1", "offset": str(offset)})
+        names += sources(titles)
+        exact.append(headers["x-ddl-total-exact"])
+        offset = int(headers.get("x-ddl-next-offset", offset + 1))
+    assert sorted(names) == ["saine1", "saine2", "saine3"]
+    assert exact == ["false"] * 3
+
+
+@pytest.mark.parametrize("stage", ["details", "get_links"])
+async def test_a_failing_source_is_not_an_empty_one(bridge_factory, tmp_path, monkeypatch, stage):
+    bridge = await build(bridge_factory, tmp_path, monkeypatch)
+
+    async def down(release):
+        raise OSError("503")
+
+    setattr(bridge.services.registry.instances["lente"].provider, stage, down)
+    titles, headers, _ = await search(bridge, FILM)
+    assert sources(titles) == ["saine"]
+    assert headers["x-ddl-total-exact"] == "false"
+    report = bridge.services.last_qualification["newznab"]
+    assert report["excluded_candidates"]["source_en_echec"] == 1
+
+
+async def test_a_grab_still_tries_a_source_paused_for_failures(
+    bridge_factory, tmp_path, monkeypatch
+):
+    bridge = await build(bridge_factory, tmp_path, monkeypatch)
+    items = await bridge.items(**FILM)
+    url = items[0].find("enclosure").get("url")
+    resolver = bridge.services.resolver
+    resolver._failures["lente"] = (3, time.monotonic() + 30)
+    resolver._links.clear()
+    bridge.services.db.execute("DELETE FROM resolutions")
+    response = await bridge.client.get("/" + url.split("://", 1)[1].split("/", 1)[1])
+    assert response.status_code == 200, response.text

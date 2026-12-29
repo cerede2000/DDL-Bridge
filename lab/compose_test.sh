@@ -32,9 +32,12 @@ build HEAD sha-apres
 # Une version qui démarre mais ne devient jamais saine.
 printf 'FROM %s\nHEALTHCHECK --interval=2s --retries=2 CMD ["false"]\n' "$registry/$name:sha-apres" |
   docker build -q -t "$registry/$name:sha-malade" - >/dev/null
+# Une version qui reste longtemps « en démarrage », pour l'interrompre.
+printf 'FROM %s\nHEALTHCHECK --start-period=300s --interval=60s CMD ["false"]\n' "$registry/$name:sha-apres" |
+  docker build -q -t "$registry/$name:sha-lente" - >/dev/null
 docker run -d --name ddl-compose-registry -p 127.0.0.1:5055:5000 registry:2 >/dev/null
 sleep 2
-for tag in sha-avant sha-apres sha-malade; do
+for tag in sha-avant sha-apres sha-malade sha-lente; do
   docker push -q "$registry/$name:$tag" >/dev/null
 done
 
@@ -101,6 +104,10 @@ bash "$repo/scripts/stack/update.sh" "$registry/$name:sha-apres" "$stack" >"$wor
 [ "$(changed_lines | wc -l)" = 2 ]
 grep -qF "    image: $registry/$name:sha-apres   # version en service" compose.yml
 cmp compose.override.yml "$work/original.override.yml"
+if grep -q ATTENTION "$work/update.log"; then
+  echo "avertissement à tort : rien n'avait changé" >&2
+  exit 1
+fi
 [ "$(stat -c %a compose.yml)" = 600 ]
 [ "$(others)" = "$neighbours" ]
 [ "$(image_of ddl-bridge)" = "$registry/$name:sha-apres" ]
@@ -142,6 +149,60 @@ SERVICE=ddl-bridge-essai bash "$repo/scripts/stack/update.sh" "$registry/$name:s
 [ "$(image_of ddl-bridge-essai)" = "$registry/$name:sha-apres" ]
 [ "$(changed_lines | wc -l)" = 4 ]
 ok "second exemplaire (SERVICE) mis à jour seul"
+
+# Interrompue avant de savoir si la nouvelle version est saine : retour.
+sleep 1
+cp -p compose.yml "$work/courant.yml"
+running="$(image_of ddl-bridge)"
+neighbours="$(others)"
+wait_for() { # commande, qui doit réussir avant trois minutes
+  for _ in $(seq 180); do
+    if eval "$1"; then return 0; fi
+    sleep 1
+  done
+  echo "jamais obtenu : $1" >&2
+  return 1
+}
+restored() {
+  cmp -s compose.yml "$work/courant.yml" && [ "$(image_of ddl-bridge 2>/dev/null)" = "$running" ] &&
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$(container ddl-bridge)" 2>/dev/null)" = healthy ]
+}
+setsid bash "$repo/scripts/stack/update.sh" "$registry/$name:sha-lente" "$stack" >"$work/lente.log" 2>&1 &
+group=$!
+# shellcheck disable=SC2016 # évalué par wait_for
+wait_for '[ "$(image_of ddl-bridge 2>/dev/null)" = "$registry/$name:sha-lente" ]'
+kill -TERM -- "-$group"
+wait "$group" || true
+restored || { cat "$work/lente.log"; exit 1; }
+[ "$(others)" = "$neighbours" ]
+ok "interruption pendant le démarrage : image d'avant rétablie"
+
+# Terminal fermé (onglet Cockpit) : la mise à jour va au bout, ici jusqu'au retour.
+sleep 1
+setsid script -qfec "bash '$repo/scripts/stack/update.sh' '$registry/$name:sha-malade' '$stack'" \
+  /dev/null >/dev/null 2>&1 </dev/null &
+terminal=$!
+# shellcheck disable=SC2016 # évalué par wait_for
+wait_for '! cmp -s compose.yml "$work/courant.yml"'
+kill -KILL "$terminal"
+wait "$terminal" 2>/dev/null || true
+wait_for '! pgrep -f "scripts/stack/.*sha-malade|scripts/stack/rollback.sh" >/dev/null'
+restored
+[ "$(others)" = "$neighbours" ]
+ok "terminal fermé : mise à jour menée à son terme, image d'avant rétablie"
+
+# Modifiée sans avoir été déployée : prévenir que cela partira avec l'image.
+sleep 1
+cp compose.override.yml "$work/override.courant.yml"
+printf '      essai.ajout: "oui"\n' >>compose.override.yml
+bash "$repo/scripts/stack/update.sh" "$registry/$name:sha-apres" "$stack" >"$work/ajout.log" 2>&1 ||
+  { cat "$work/ajout.log"; exit 1; }
+grep -q ATTENTION "$work/ajout.log" || { cat "$work/ajout.log"; exit 1; }
+cp "$work/override.courant.yml" compose.override.yml
+docker compose up -d --no-deps ddl-bridge >/dev/null 2>&1
+healthy ddl-bridge
+neighbours="$(others)"
+ok "configuration non déployée : signalée avant la mise à jour"
 
 # Une image partagée par ancre : refus avant toute sauvegarde ou recréation.
 cp -p compose.yml "$work/courant.yml"

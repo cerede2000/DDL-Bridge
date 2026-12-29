@@ -318,7 +318,10 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         {"streams": streams},
         headers={
             "Cache-Control": "no-store"
-            if result.partial or status == "timeout" or excluded["source_lente"]
+            if result.partial
+            or status == "timeout"
+            or excluded["source_lente"]
+            or excluded["source_en_echec"]
             else "max-age=60",
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),

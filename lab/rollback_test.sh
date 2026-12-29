@@ -197,6 +197,9 @@ sleep 1
 bash "$repo/scripts/stack/update.sh" "$registry/ddl-bridge-fr:apres" "$stack" >/dev/null
 profiles_env
 echo "ok   mise à jour d'une pile lancée avec deux fichiers Compose : PROFILES_DIR conservé"
+# Une ancienne image qui connaît PROFILES_DIR a vu, au premier retour, le profil
+# récent du dossier dédié mis de côté : le remettre pour la suite.
+[ -f profiles/profiles.yaml ] || cp profiles/profiles.yaml.nouveau profiles/profiles.yaml
 cp profiles/profiles.yaml "$work/profiles.dedies"
 sleep 1
 bash "$repo/scripts/stack/backup.sh" "$stack" >/dev/null

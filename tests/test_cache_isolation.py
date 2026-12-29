@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 
 from conftest import catalog_provider
+from ddl_bridge.sdk import ResolutionState
 from ddl_bridge.sdk.contracts import SearchQuery
+from ddl_bridge.search.engine import supersede
 
 KEY = {"X-Api-Key": "admin-key"}
 
@@ -142,3 +144,17 @@ async def test_diagnostic_and_search_at_the_same_time(bridge_factory, tmp_path):
     assert [tuple(r) for r in bridge.services.db.fetchall("SELECT * FROM releases")] == before
     instance.provider.get_links = original
     assert len(await bridge.items(t="search")) == 1
+
+
+async def test_a_retirement_is_seen_by_the_other_copies(bridge_factory, tmp_path):
+    """Chaque demande a son objet : le retrait se lit alors en base."""
+    bridge, instance = await build(bridge_factory, tmp_path)
+    engine, query = bridge.services.engine, SearchQuery(text="Film")
+    first = await engine.provider_results(instance, query)
+    second = await engine.provider_results(instance, query)
+    supersede(bridge.services.db, first.items[0].id)
+    assert not second.items[0].superseded
+    result = await bridge.services.resolver.qualify(
+        second.items, frozenset({ResolutionState.HOSTER_LINK})
+    )
+    assert not result.usable

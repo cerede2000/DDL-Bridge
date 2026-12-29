@@ -244,7 +244,7 @@ async def usable_groups(
     n'est pas vérifiée.
     """
     cursor = _resume_at(services, groups, pages, offset, quota)
-    start, previous = cursor if cursor is not None else (0, 0)
+    start, previous, unverified = cursor if cursor is not None else (0, 0, False)
     skip = offset if cursor is None else 0
     needed = skip + limit
     budget = services.settings.max_qualify + min(needed, 2 * MAX_LIMIT)
@@ -292,6 +292,9 @@ async def usable_groups(
                 services.excluded.update(result.excluded)
     page = usable[skip : skip + limit]
     remaining = len(quota.within(groups[position:]))
+    # Des versions d'une source hors délai ou en échec, sur cette page ou une
+    # précédente, n'ont pas été vérifiées.
+    unverified = unverified or bool(excluded["source_lente"] or excluded["source_en_echec"])
     # Le total est un majorant réel des groupes qualifiables, jamais un
     # nombre de places de pagination. Un curseur conserve le nombre réellement
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
@@ -310,7 +313,13 @@ async def usable_groups(
         # « offset » ferait sauter autant de versions jamais rendues.
         identity = groups[position - 1].primary.id if position else None
         value = json.dumps(
-            {"id": identity, "returned": returned, "taken": quota.taken, "idle": idle}
+            {
+                "id": identity,
+                "returned": returned,
+                "taken": quota.taken,
+                "idle": idle,
+                "partial": unverified,
+            }
         )
         for target in following - {offset}:
             kept = services.db.fetchone(
@@ -342,8 +351,7 @@ async def usable_groups(
         "offset": previous if cursor is not None else offset,
         "total_upper_bound": total,
         "next_offset": next_offset,
-        # Des versions d'une source hors délai n'ont pas été vérifiées.
-        "total_exact": remaining == 0 and not excluded["source_lente"],
+        "total_exact": remaining == 0 and not unverified,
         "sources_stalled": sorted(turn.stalled | turn.skipped),
         "groups_remaining": remaining,
         "groups_returned": len(page),
@@ -371,8 +379,9 @@ def _idle(cursor: str) -> bool:
 
 def _resume_at(
     services: Services, groups: list[Group], pages: str, offset: int, quota: Quota
-) -> tuple[int, int] | None:
-    """Position suivant la dernière version examinée pour la page précédente."""
+) -> tuple[int, int, bool] | None:
+    """Position suivant la dernière version examinée pour la page précédente,
+    nombre déjà rendu, et si des versions ont été laissées sans vérification."""
     if not offset:
         return None
     row = services.db.fetchone(
@@ -385,15 +394,16 @@ def _resume_at(
         cursor = json.loads(row["value"])
         identity, returned = cursor["id"], cursor["returned"]
         taken = cursor["taken"]
+        unverified = bool(cursor.get("partial"))
         if not isinstance(returned, int) or returned < 0:
             return None
     except (ValueError, KeyError, TypeError):
         return None
     if identity is None:
-        return (0, 0) if returned == 0 and quota.restore(taken) else None
+        return (0, 0, unverified) if returned == 0 and quota.restore(taken) else None
     for i, group in enumerate(groups):
         if group.primary.id == identity and returned <= i + 1:
-            return (i + 1, returned) if quota.restore(taken) else None
+            return (i + 1, returned, unverified) if quota.restore(taken) else None
     return None
 
 

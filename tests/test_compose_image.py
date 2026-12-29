@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -110,3 +112,12 @@ def test_the_rendered_configuration_may_only_differ_by_that_image():
     ):
         with pytest.raises(compose.Refused):
             compose.check(config(), after, "ddl-bridge", NEW)
+
+
+def test_the_scripts_refuse_to_run_without_the_rewriting_tool(tmp_path):
+    """Sans lui, Python recevait un programme vide, et le fichier un contenu vide."""
+    shutil.copy(_PATH.parent / "common.sh", tmp_path)
+    run = subprocess.run(
+        ["bash", "-c", f". '{tmp_path}/common.sh'"], capture_output=True, text=True
+    )
+    assert run.returncode == 1 and "compose_image.py" in run.stderr

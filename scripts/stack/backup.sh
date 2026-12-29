@@ -48,8 +48,8 @@ if [ -f .env ]; then cp -a .env "$out/"; fi
 
 running="$(inspect '{{.State.Running}}')"
 restart() { if [ "$running" = true ]; then docker compose start "$service" >/dev/null; fi; }
+trap restart EXIT # avant l'arrêt : une interruption pendant celui-ci relance aussi
 docker compose stop "$service" >/dev/null
-trap restart EXIT
 
 docker cp -a "$cid:/data" "$out/data"
 docker cp "$cid:/config" "$out/config"
@@ -65,7 +65,7 @@ while IFS='=' read -r name path; do
       if [ -n "$path" ]; then
         mkdir -p "$out/secrets-fichiers"
         docker cp "$cid:$path" "$out/secrets-fichiers/$name" ||
-          echo "attention : $name ($path) non copié" >&2
+          say "attention : $name ($path) non copié" >&2
       fi
       ;;
   esac
@@ -73,6 +73,6 @@ done <<<"$environment"
 
 [ -f "$out/data/ddl-bridge.sqlite" ] || fail "base absente de la sauvegarde"
 [ -z "${BACKUP_RECORD:-}" ] || echo "$(pwd)/$out" >"$BACKUP_RECORD"
-echo "Sauvegarde : $(pwd)/$out"
-echo "Image en service : $image_ref"
-echo "Digest : ${digest:-aucun (image locale)} ; copie locale : $keep"
+say "Sauvegarde : $(pwd)/$out"
+say "Image en service : $image_ref"
+say "Digest : ${digest:-aucun (image locale)} ; copie locale : $keep"

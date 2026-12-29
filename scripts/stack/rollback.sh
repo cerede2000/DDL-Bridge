@@ -96,13 +96,13 @@ resume() {
   case "$step" in
     sauvegarde) docker compose start "$service" >/dev/null || true ;;
     restauration)
-      echo "Retour interrompu : le service est arrêté. Corrigez la cause puis relancez" >&2
-      echo "  bash $here/rollback.sh $backup ${*}" >&2
+      say "Retour interrompu : le service est arrêté. Corrigez la cause puis relancez" >&2
+      say "  bash $here/rollback.sh $backup ${*}" >&2
       ;;
   esac
 }
 trap 'resume "${options[@]}"' EXIT
-trap '' HUP
+trap '' HUP PIPE
 docker compose stop "$service" >/dev/null
 SERVICE="$service" bash "$here/backup.sh" "$PWD"
 step=restauration
@@ -115,7 +115,7 @@ inside() {
     "${mounts[@]}" -v "$backup:/sauvegarde:ro" "$image" -ec "$1"
 }
 if [ -n "$with_database" ]; then
-  echo "Restauration de la base : ce qui a été créé depuis la sauvegarde est perdu."
+  say "Restauration de la base : ce qui a été créé depuis la sauvegarde est perdu."
   # Tout copier à côté avant de remplacer : un disque plein ne laisse pas une
   # base tronquée.
   # shellcheck disable=SC2016 # exécuté dans le conteneur
@@ -153,4 +153,4 @@ fi
 apply_image "$image"
 step=demarrage
 start_and_check "$image" || fail "le service d'avant n'est pas sain : « docker compose logs $service »"
-echo "Retour effectué. L'état d'avant le retour est dans la dernière « sauvegarde-… »."
+say "Retour effectué. L'état d'avant le retour est dans la dernière « sauvegarde-… »."
