@@ -65,23 +65,68 @@ redirige) : `ddl-bridge:8787` doit donc être joignable par les trois.
 
 Par défaut le port n'est publié que sur `127.0.0.1`. Derrière un reverse proxy,
 `PUBLIC_URL` peut contenir un préfixe (`https://exemple.fr/ddl`). N'exposez que
-ce qu'il faut pour Stremio : `/<jeton>/…` et `/play/…`.
+ce qu'il faut pour Stremio : `/<jeton>/…` et `/play/…` — jamais `/admin` ni
+`/diagnostics`.
 
 ## Volumes
 
 | Chemin | Contenu | Accès |
 |---|---|---|
 | `/data` | base SQLite, clés générées | lecture et écriture, utilisateur 10001 |
-| `/config` | `providers.yaml`, `profiles.yaml`, plugins | lecture seule |
+| `/config` | `providers.yaml`, `profiles.yaml`, plugins | lecture seule (voir [ADMIN.md](ADMIN.md)) |
 
 Le conteneur tourne sans root, sans capacité, avec un système de fichiers en
 lecture seule. Il ne monte ni bibliothèque, ni socket Docker.
 
 ## Mettre à jour
 
-Fixez une version (`DDL_BRIDGE_IMAGE=…:0.1.0` ou `…:sha-xxxxxxx`), sauvegardez
-`/data` (voir [EXPLOITATION.md](EXPLOITATION.md)), puis
-`docker compose pull && docker compose up -d`. Rien ne se met à jour tout seul.
+Fixez une version (`DDL_BRIDGE_IMAGE=…:sha-xxxxxxx`), sauvegardez `/data`
+(voir ci-dessous ou [EXPLOITATION.md](EXPLOITATION.md)), puis
+`docker compose pull && docker compose up -d`.
+
+### Mise à jour et retour arrière depuis Cockpit
+
+Dans le terminal de Cockpit, pour une pile `/server/stacks/ddlbridge/compose.yml`
+et un service `ddl-bridge`. Aucune commande ci-dessous ne supprime de volume :
+**ne jamais utiliser `down -v`**.
+
+```bash
+cd /server/stacks/ddlbridge
+
+# 1. Noter l'image actuelle (elle sert au retour arrière).
+grep -nE 'image:|DDL_BRIDGE_IMAGE' compose.yml .env 2>/dev/null
+docker compose images ddl-bridge
+
+# 2. Sauvegarder base, secrets, configuration et fichiers de la pile.
+S=sauvegarde-$(date +%Y%m%d-%H%M)
+mkdir -m 700 "$S"
+docker compose stop ddl-bridge
+docker compose cp ddl-bridge:/data "$S/data"
+docker compose cp ddl-bridge:/config "$S/config"
+cp -a compose.yml "$S/"; cp -a .env "$S/" 2>/dev/null || true
+docker compose start ddl-bridge
+```
+
+3. Dans `compose.yml` (ou `.env` si l'image y est définie), remplacer l'image par
+   `ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX`.
+
+```bash
+# 4. Tirer et redémarrer ce seul service.
+docker compose pull ddl-bridge
+docker compose up -d --no-deps ddl-bridge
+
+# 5. Vérifier.
+docker compose ps ddl-bridge
+docker compose exec ddl-bridge python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8787/version').read())"
+docker compose logs --since 5m ddl-bridge
+```
+
+`/version` doit annoncer le commit complet commençant par `XXXXXXX`.
+
+**Retour arrière** : remettre l'image notée à l'étape 1, puis
+`docker compose pull ddl-bridge && docker compose up -d --no-deps ddl-bridge`.
+La base migrée reste lisible par `sha-270489f` (vérifié : mêmes releases, GUID,
+NZB et remises) ; la sauvegarde ne sert que si la base est abîmée.
 
 ### Passer à la version de l'audit de 00f212e
 

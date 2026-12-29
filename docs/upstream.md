@@ -19,10 +19,20 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | Mathr81/movix-nuvio-addon | 4261f4e | **aucune** | identifiants de contenu | **Écarté** (aucune licence). |
 | newman2x/WebStreamrMBG | 89dae08 | MIT | modèles de résultat | **Référence**. |
 | Thenewchicken55/nodebrid | a0c975f | MIT | modèles de résultat | **Référence**. |
-| vatax3/ranger | 9885d8a | MIT | `core/netsafety.py`, `core/search.py` | **Référence** : liste de plages bloquées ; réécrit plus strict (IP épinglée, RFC1918 bloqué par défaut). Verrou par clé de recherche repris dans son principe. |
+| vatax3/ranger | 9885d8a (encore la dernière le 2026-12-29) | MIT | `core/{netsafety,search,cache,source_health,ranking,parsing,metadata,formatting}.py`, `main.py`, `templates/{admin,configure}.html`, `tests/test_providers.py` | **Adapté dans le principe, réécrit** : voir « Ranger » ci-dessous. Aucune couche réseau, cache, authentification ni interface reprise. |
 | genevieveringot/darkiarr | 6188abd | MIT | README | **Référence** (séparation indexeur/client). Émulation **écartée**. |
 | cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Image officielle essayée sur le banc, épinglée dans `lab/compose.yaml`, non redistribuée. |
 | FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
+
+## Ranger
+
+| Ranger | Ici | Pourquoi pas une copie |
+|---|---|---|
+| `source_health.py` (suspension après échecs) | `search/health.py` : trois états, sonde unique, nature des échecs, `Retry-After`, billets contre les verdicts tardifs | Besoin plus strict (accès refusés, vérification humaine, flux séparé). |
+| `cache.py` | `search/provider_cache.py` | Cache par fournisseur, lié à la version, à la configuration et aux secrets. |
+| `ranking.py` (critères ordonnés) | `search/ranking.py` | Critères du bridge, ordre historique conservé par défaut. |
+| `parsing.py` (HDR, audio, basse qualité) | `parsing/release.py`, `parsing/traits.py` | Notre parseur reste la référence : `1080p.UHD` reste 1080p, langue inconnue reste inconnue. |
+| `admin.html`, `configure.html` | `admin/` | Aucun code repris ; même idée d'un bilan par source. |
 
 ## RDT déployé
 

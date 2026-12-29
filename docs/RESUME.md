@@ -17,11 +17,8 @@ Créer le bundle : `scripts/bundle.sh`.
 
 Évolution « moteur, profils, administration » (demande du 2026-12-29), base
 `270489f` (branche `publish/http2-lab-270489f`, image `:sha-270489f`, 413
-tests), branche `claude/project-thread-k29hp2`.
-
-- Lot 1 (cache par fournisseur, coupe-circuit, métriques) : fait et relu.
-- Lot 2 (parseur, profils, classement) : fait.
-- Lot 3 (console d'administration) : à faire.
-- Ensuite : relecture de sécurité, recette complète, image `:sha-<commit>`
-  (publication autorisée pour cette livraison, jamais `latest`, aucun
-  déploiement chez l'utilisateur).
+tests), branche `claude/project-thread-k29hp2`. Les trois lots et les
+corrections de relecture sont faits (562 tests). Publication de l'image
+`:sha-<commit>` autorisée pour cette livraison (`git push origin
+<commit>:publish/<nom>`), jamais `latest`, aucun déploiement chez
+l'utilisateur. Ensuite : attendre sa recette (`RECETTE.md`).

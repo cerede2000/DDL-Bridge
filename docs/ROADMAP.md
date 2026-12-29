@@ -19,6 +19,17 @@ Prowlarr, Sonarr, Radarr, RDT Client et AIOStreams jetables en conteneurs.
 ## Audits externes
 ca8ce07 puis 00f212e : corrections et rapports `AUDIT-*.md`.
 
+## Évolution 2026-12-29
+Cache par fournisseur, coupe-circuit, métriques ; parseur, profils et
+classement ; console d'administration.
+
+## Reporté
+- Refonte de la qualification parallèle.
+- Numérotation absolue des anime.
+- Refonte des sorties Stremio / AIOStreams.
+- Nouveaux systèmes de téléchargement.
+- Nouveaux fournisseurs externes.
+
 ## Hors V1
 Grabs manuels depuis Prowlarr, torrents, adaptateurs de sites DDL dont le droit
 d'accès n'est pas établi (voir `upstream.md`).

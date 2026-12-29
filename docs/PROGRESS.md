@@ -61,6 +61,12 @@ Validation locale :
       clé de cache, appels identiques partagés…).
 - [x] Lot 2 : détails HDR/audio/sous-titres/édition, filtres et classement de
       profils (`PROFILES.md`), limites. 526 tests, Ruff et Mypy au vert.
-- [ ] Lot 3 : console d'administration.
-- [ ] Recette, image et livrables.
+- [x] Lot 3 : console d'administration (`ADMIN.md`), essayée dans Chromium
+      (bureau et mobile).
+- [x] Relecture de sécurité : un défaut grave et cinq moyens corrigés.
+- [x] Mise à jour et retour arrière sur une base écrite par 270489f : GUID,
+      releases, NZB, remises et empreintes identiques.
+- [x] Image locale et banc Prowlarr / Sonarr / Radarr / RDT / AIOStreams /
+      MediaFlow.
+- [ ] Recette par l'utilisateur (`RECETTE.md`).
 

@@ -32,6 +32,18 @@ Trois niveaux, à ne pas confondre :
 | Expiration d'un verdict en cache ; fichier et épisode signés dans `/play` | contrat | `test_audit_bd8ec77.py` |
 | Image étiquetée par son commit, labels OCI vérifiés | conteneurs | `scripts/image.sh` |
 | Retour à `ca8ce07` sur une base migrée, puis nouvelle mise à jour | conteneurs (manuel) | 2026-12-28 |
+| Cache par fournisseur, un seul appel simultané, migration depuis l'ancienne base | contrat | `test_provider_cache.py`, `test_resilience.py` |
+| Coupe-circuit, `Retry-After`, métriques bornées | contrat | `test_resilience.py` |
+| Parseur enrichi sans changer les identités | contrat | `test_parsing_details.py`, `parser_baseline.json` |
+| Filtres et classement des profils, anciens profils inchangés | contrat | `test_profiles_advanced.py` |
+| Console : authentification, CSRF, limites, masquage, profils | contrat | `test_admin.py` |
+| Pages de la console, bureau et mobile | navigateur (manuel) | Chromium, données de démo, 2026-12-29 |
+| Mise à jour depuis `270489f` puis retour arrière : GUID, releases, NZB, remises | local (manuel) | 2026-12-29, base écrite par `270489f` |
+| Console servie par l'image, commit annoncé | conteneurs, CI | `scripts/smoke.sh` |
+
+L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
+avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de
+l'utilisateur.
 
 ## Limites restantes par intégration
 

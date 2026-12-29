@@ -22,6 +22,16 @@ de développement). Il remplace toute spécification antérieure.
 8. Rien n'est publié (GitHub, GHCR) et aucun service existant n'est touché sans
    autorisation explicite.
 
+## Repères
+
+- Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
+  métriques, classement). Un échec n'est jamais un résultat vide.
+- Identité des releases : ne jamais y faire entrer un détail ajouté au parseur ;
+  l'empreinte d'instance est figée par un test (`tests/test_providers.py`).
+- Console : `admin/` sous `/admin` ; `textContent` seulement, aucun lien ni
+  secret dans une réponse ; elle n'agit jamais sur RDT.
+- Docs : `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
+
 ## Commandes
 
 ```bash

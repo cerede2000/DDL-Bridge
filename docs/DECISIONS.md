@@ -30,3 +30,9 @@
 | D26 | 2026-12-29 | Tout nouveau filtre est opt-in ; une information absente n'écarte que si le profil le demande (résolution et langue : comme avant). | Aucune disparition de résultats à la mise à jour. |
 | D27 | 2026-12-29 | Variantes par type par convention de nom (`<profil>-movie`, `<profil>-series`). | Les identifiants de profil portés par les jetons et les liens signés ne changent pas. |
 | D28 | 2026-12-29 | Classement : liste ordonnée de critères (idée de `ranking.py` de Ranger), départagée par l'ordre historique. | Déterministe, stable entre les pages, sans doubler les Custom Formats. |
+| D29 | 2026-12-29 | Console dans l'application existante, HTML/CSS/JS sans dépendance, activée par défaut. | Aucun service de plus ; la demande est d'administrer le bridge. `ADMIN_UI_ENABLED=false` la retire. |
+| D30 | 2026-12-29 | Sessions en mémoire ; pas de Basic sur la console. | Déconnexion réelle ; le navigateur ne renvoie pas d'identifiants de lui-même. |
+| D31 | 2026-12-29 | La console écrit `profiles.yaml` en texte, seulement si le montage l'accepte ; jamais `providers.yaml`. | YAML reste la référence, commentaires gardés, pas de contournement de la lecture seule. |
+| D32 | 2026-12-29 | Les corps de requête sont reçus entiers et bornés avant le verrou de configuration. | Relecture : un envoi lent anonyme bloquait tout au rechargement suivant. |
+| D33 | 2026-12-29 | Version 0.2.0 ; le commit de l'image est annoncé par `/version`. | Savoir ce qui tourne. |
+

@@ -31,6 +31,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Ranger (MIT)
+
+Le coupe-circuit par source, le classement par critères ordonnés et une partie
+des marqueurs de formats (`search/health.py`, `search/ranking.py`,
+`parsing/release.py`) s'inspirent de
+[vatax3/ranger](https://github.com/vatax3/ranger) (commit 9885d8a) et ont été
+réécrits pour le bridge.
+
+```
+Copyright (c) 2026 vatax3
+Copyright (c) 2025 spel
+Copyright (c) 2025 10ho
+```
+
+Licence MIT, dont le texte figure à la section précédente.
+
 ## Dépendances Python distribuées dans l'image
 
 Versions verrouillées dans `uv.lock`, non modifiées. Le texte complet de chaque
