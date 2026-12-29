@@ -91,6 +91,7 @@ Validation locale :
       `lab/compose_test.sh`).
 - [x] P2 : pagination (`test_pagination_stable.py`).
 - [x] Relecture Opus : dix constats corrigés.
-- [ ] Bancs, image `sha-<commit>`, PR 2.
+- [x] Bancs et essais de l'image ([AUDIT-POST-0.2.1.md](AUDIT-POST-0.2.1.md#validation-commit-f79b626-code-identique-à-la-livraison)).
+- [ ] Image publiée `sha-<commit>` et PR 2.
 - [ ] Recette par l'utilisateur (`RECETTE.md`).
 

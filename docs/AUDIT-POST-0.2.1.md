@@ -71,3 +71,24 @@ Dix constats, tous corrigés, avec leurs essais :
 9. Configuration non déployée appliquée sans le dire (avertissement ; les
    `--env-file` du conteneur sont repris).
 10. Retrait d'une release invisible des demandes simultanées.
+
+Une seconde lecture de ces correctifs a trouvé un onzième défaut : la part,
+calculée sur le délai total, pouvait dépasser le temps restant et masquer la
+source saine placée derrière deux sources bloquées. Corrigé et testé.
+
+## Validation (commit `f79b626`, code identique à la livraison)
+
+- Suite complète avec couverture, trois fois : 674 réussis, 0 échec, 1 ignoré
+  (droits en lecture seule, exécution en root) ; couverture 90 %.
+- Nouveaux essais rejoués sur le code de la 0.2.1 : 36 échecs, 15 réussites
+  (une partie échoue parce que la fonction n'existait pas).
+- `uv lock --check`, Ruff, Mypy, ShellCheck, validation Compose.
+- Image : versions `h2`/`httpx`/`httpcore`, démarrage et santé, `caps`,
+  recherche et flux synthétiques, plugin externe, rechargement à chaud,
+  recréation du conteneur (clés, GUID et NZB conservés).
+- `lab/rollback_test.sh` depuis `90d7a2c` (0.2.1), `98e14d6` et `270489f` ;
+  `lab/compose_test.sh` ; `lab/run_lab.sh` (Prowlarr, Sonarr, Radarr, RDT
+  Client, AIOStreams, MediaFlow, médias synthétiques).
+
+Non essayé : le serveur réel, les vrais fournisseurs et débrideur, Dockman,
+Cockpit, une machine arm64.
