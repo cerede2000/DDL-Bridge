@@ -1,5 +1,33 @@
 # Journal des versions
 
+## 0.3.0 — 2026-12-29
+
+### Ajouté
+- **Demandes d'action humaine** : une source qui réclame une connexion ou une
+  vérification le signale ; la console la liste et permet d'ouvrir la page,
+  passer, annuler ou faire revérifier.
+- **Navigateur Chromium manuel** (facultatif, image séparée
+  `sha-<commit>-browser`, `compose.manual-browser.yaml`) : affiché dans la
+  console, derrière un proxy limité aux hôtes déclarés.
+- **Éditions équivalentes** (option de profil `equivalent_editions`) : une seule
+  édition publiée quand plusieurs sont identiques.
+
+### Changé
+- **Remise à RDT Client** : une tâche ne reçoit jamais deux envois, même après
+  une réponse perdue, un redémarrage ou un retour arrière. Un nouveau grab qui
+  crée une autre tâche la sert.
+- Nouvelles migrations de base 0008 à 0010.
+
+### Corrigé à l'intégration
+- Remise bloquée après une demande expirée ou un envoi ancien ; console figée si
+  la configuration était rechargée pendant une action ; retour arrière qui
+  ignorait des champs de `providers.yaml` ; clé du proxy lisible par le
+  navigateur.
+
+### Limite
+- Valider un CAPTCHA dans ce navigateur ne débloque pas, en général, la source :
+  ses cookies ne sont pas transmis au plugin.
+
 ## 0.2.3 — 2026-12-29
 
 ### Corrigé
