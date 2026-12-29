@@ -15,12 +15,11 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-0.4.0 publiée : commit `f00a590`, `ghcr.io/cerede2000/ddl-bridge-fr:sha-f00a590`
-(`sha256:3c05d9f0c0ab…`), PR 2 à jour, non fusionnée.
-0.5.0 (demandée le 2026-12-29 à 21:11) : navigateur manuel retiré, essais en
-parallèle. Poussée sur la branche, **image non publiée** : l'autorisation de
-publication couvrait la 0.4.0, demander avant `publish/…`.
-Ensuite : la recette de l'utilisateur ([RECETTE.md](RECETTE.md)), puis
+0.5.0 et SDK 1.1 intégrés dans `main` par la PR 2 : merge `59820f5`,
+avec le même arbre que la candidate `eae918b`. Publication de test réussie
+(`sha-eae918b`, digest `sha256:7b696b4330d3ef5485ce04cc5f9a4df8d2230894204d6ec61e2c18600ef65796`).
+La version stable et le déploiement serveur restent hors périmètre.
+Ensuite : la recette de l'utilisateur ([RECETTE-0.5.0.md](RECETTE-0.5.0.md)), puis
 l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
 Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
 Plugins non modifiés, rien n'est déployé par la session.
@@ -32,10 +31,8 @@ la remise unique. Rebaser après la livraison Claude, résoudre les migrations
 et les conflits de qualification, obtenir les sources exactes des plugins et
 valider en lab avant toute publication.
 
-### Navigateur embarqué
+### Navigateur embarqué (historique)
 
-Voir [MANUAL-BROWSER-LAB.md](MANUAL-BROWSER-LAB.md). Branche isolée, pas de
-publication. Valider les deux images et la recette Chromium dans le lab.
-Fusionner ensuite le dernier travail de Claude ; vérifier les signaux et
-les hooks de reprise par plugin. Ne transférer aucun état navigateur
-ou jeton de vérification au SDK.
+Retiré en 0.5.0 ; ne pas le réintroduire pour la recette. Voir
+[CHANGELOG.md](../CHANGELOG.md). La validation humaine reste explicite ;
+aucun état navigateur ni jeton de vérification ne doit être transmis au SDK.

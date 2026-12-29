@@ -1,5 +1,10 @@
 # Contrat à transmettre à l'agent Loadix
 
+**Mise à jour 0.5.0** : la version de test intégrée à `main` conserve le SDK
+1.1. La candidate vérifiée est `sha-eae918b` ; choisir l’image immuable
+indiquée dans la [recette 0.5.0](RECETTE-0.5.0.md). La référence 0.4.0
+ci-dessous documente le contrat d’origine.
+
 Le noyau est DDL Bridge 0.4.0, SDK `1.1`. L'image 0.3.0 (`c3677b4`) n'inclut
 pas cette interface : vérifier le commit effectif, pas seulement le numéro.
 

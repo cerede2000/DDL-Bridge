@@ -115,7 +115,10 @@ Validation locale :
 - [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
 - [ ] Recette par l'utilisateur.
 - [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
-- [ ] Publication de la 0.5.0, sur accord.
+- [x] Publication de la candidate 0.5.0 `sha-eae918b` et `test` (Actions
+      52611726023, digest relu). PR 2 fusionnée sur `main` avec accord
+      pour une version de test uniquement.
+- [ ] Recette avec les fournisseurs et plugins réels de l’utilisateur.
 
 ## Stabilisation 0.2.3 (2026-12-29)
 
@@ -165,4 +168,7 @@ Docker à faire. Aucune publication/deploiement.
 - [x] Image publiée : `sha-f00a590` (CI verte, digest relu).
 - [ ] Recette par l'utilisateur.
 - [x] 0.5.0 : navigateur manuel et ancien proxy retirés, essais en parallèle.
-- [ ] Publication de la 0.5.0, sur accord.
+- [x] Publication de la candidate 0.5.0 `sha-eae918b` et `test` (Actions
+      52611726023, digest relu). PR 2 fusionnée sur `main` avec accord
+      pour une version de test uniquement.
+- [ ] Recette avec les fournisseurs et plugins réels de l’utilisateur.

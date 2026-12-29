@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 0.5.0 — non publiée
+## 0.5.0 — version de test (2026-12-29)
 
 ### Retiré
 - **Navigateur manuel embarqué** : image `-browser`, `manual-browser` et

@@ -1,4 +1,7 @@
-# Recette 0.4.0 depuis Cockpit
+# Recette historique 0.4.0 depuis Cockpit
+
+Pour la version actuelle, voir [Recette 0.5.0](RECETTE-0.5.0.md).
+Cette procédure est conservée pour l’image 0.4.0 et le retour arrière.
 
 Pile `/server/stacks/ddlbridge/compose.yml`, service `ddl-bridge`, sans `.env`.
 Un bloc à la fois ; **s'arrêter à la première erreur**. Rien ici ne supprime de

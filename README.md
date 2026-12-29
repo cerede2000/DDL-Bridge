@@ -25,6 +25,13 @@ flowchart LR
   S -- lecture directe --> H[(Hébergeur ou serveur de fichiers)]
 ```
 
+## Version de test
+
+La branche `main` contient DDL Bridge 0.5.0 et le SDK 1.1. Le tag GHCR
+`:test` est une version de recette, pas une version stable. Pour un
+déploiement reproductible, privilégier un tag `sha-…` ou le digest vérifié,
+et suivre la [recette 0.5.0](docs/RECETTE-0.5.0.md).
+
 ## Essai rapide, sans aucun secret tiers
 
 ```bash
@@ -47,7 +54,7 @@ série Pioneer One (`tt1748166`).
 | Fournisseurs : catalogue JSON, HTTP/WebDAV, Internet Archive, plugins | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
 | Rendu JavaScript avec un FlareSolverr existant | [docs/FLARESOLVERR.md](docs/FLARESOLVERR.md) |
 | Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
-| Recette de mise à jour et retour arrière | [docs/RECETTE.md](docs/RECETTE.md) |
+| Recette de mise à jour et retour arrière | [docs/RECETTE-0.5.0.md](docs/RECETTE-0.5.0.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
 | Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |
