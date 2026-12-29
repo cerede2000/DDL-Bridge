@@ -163,7 +163,10 @@ echo "ok   nouveaux profils (dossier dédié) et second NZB"
 sleep 1
 
 bash "$repo/scripts/stack/rollback.sh" "$backup" | tee "$work/rollback.log"
-grep -q "$(git -C "$repo" rev-parse "$old_commit")" "$work/rollback.log"
+# L'ancienne version n'annonce pas son commit : lire le label de l'image en service.
+running="$(docker inspect -f '{{.Image}}' "$(docker compose ps -q ddl-bridge)")"
+[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$running")" \
+  = "$(git -C "$repo" rev-parse "$old_commit")" ]
 grep -q "image: $registry/ddl-bridge-fr@sha256:" compose.yml
 cmp config/profiles.yaml "$work/profiles.historiques"
 wait_healthy
