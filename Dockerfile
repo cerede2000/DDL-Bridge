@@ -22,7 +22,8 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN groupadd --system --gid 10001 bridge \
  && useradd --system --uid 10001 --gid bridge --home-dir /data --shell /usr/sbin/nologin bridge \
  && install -d -o bridge -g bridge -m 0700 /data \
- && install -d -m 0755 /config
+ && install -d -m 0755 /config \
+ && install -d -o bridge -g bridge -m 0755 /profiles
 COPY --from=build /app/.venv /app/.venv
 # Mention de droits et notices des composants tiers, livrées avec le programme.
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/

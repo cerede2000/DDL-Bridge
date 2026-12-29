@@ -74,7 +74,7 @@ class Services:
         )
         self.configuration = ConfigGate()
         self._extra_providers = list(extra_providers or [])
-        self._config_snapshot = snapshot(settings.config_dir)
+        self._config_snapshot = snapshot(settings.config_dir, settings.profiles_dir)
         self._reload_lock = asyncio.Lock()
         self.config_reload: dict[str, object] = {
             "generation": 1,
@@ -302,6 +302,9 @@ class Services:
         )
         return changed
 
+    def _observe_configuration(self) -> Snapshot:
+        return snapshot(self.settings.config_dir, self.settings.profiles_dir)
+
     async def _watch_configuration(self) -> None:
         # Deux observations identiques évitent de charger un fichier en cours
         # d'écriture. Une sauvegarde invalide n'écrase jamais le dernier état valide.
@@ -315,7 +318,7 @@ class Services:
             except TimeoutError:
                 pass
             try:
-                observed = snapshot(self.settings.config_dir)
+                observed = self._observe_configuration()
                 if (
                     observed == previous
                     and observed != self._config_snapshot
@@ -378,7 +381,7 @@ class Services:
                         raise RuntimeError("initialisation fournisseur")
 
                 async with self.configuration.write():
-                    if self._stop.is_set() or snapshot(self.settings.config_dir) != observed:
+                    if self._stop.is_set() or self._observe_configuration() != observed:
                         return False
                     with self.db.transaction():
                         # Les filtres s'appliquent à la lecture : un profil modifié

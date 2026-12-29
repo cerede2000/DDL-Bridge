@@ -551,19 +551,75 @@ async def test_a_test_without_real_check_is_not_a_success(bridge_factory, tmp_pa
     assert found["check"]["ok"] is True and found["search"]["status"] == "ok"
 
 
-async def test_a_linked_profiles_file_stays_a_link(bridge_factory, tmp_path):
+async def save(bridge, content: str):
+    seen = (await bridge.client.get("/admin/api/profiles", headers=KEY)).json()
+    body = {"content": content, "base_hash": seen["hash"], "confirm": True}
+    return seen, await bridge.client.post("/admin/api/profiles/apply", json=body, headers=KEY)
+
+
+NEW = "# nouveau\nprofiles: {}\n"
+
+
+async def test_a_link_inside_the_profiles_directory_stays_a_link(bridge_factory, tmp_path):
     bridge = await build(bridge_factory, tmp_path)
     directory = bridge.services.settings.config_dir
-    directory.mkdir(parents=True, exist_ok=True)
-    target = tmp_path / "ailleurs.yaml"
+    (directory / "versions").mkdir(parents=True)
+    target = directory / "versions" / "v2.yaml"
     target.write_text("profiles: {}\n", encoding="utf-8")
     (directory / "profiles.yaml").symlink_to(target)
-    seen = (await bridge.client.get("/admin/api/profiles", headers=KEY)).json()
-    body = {"content": "# nouveau\nprofiles: {}\n", "base_hash": seen["hash"], "confirm": True}
-    saved = await bridge.client.post("/admin/api/profiles/apply", json=body, headers=KEY)
+    _, saved = await save(bridge, NEW)
     assert saved.status_code == 200, saved.text
-    assert (directory / "profiles.yaml").is_symlink()
-    assert target.read_text(encoding="utf-8").startswith("# nouveau")
+    assert (directory / "profiles.yaml").is_symlink() and target.read_text() == NEW
+
+
+@pytest.mark.parametrize("to", ["../ailleurs.yaml", "providers.yaml", "providers/x/conf.yaml"])
+async def test_an_unexpected_link_is_never_written_through(bridge_factory, tmp_path, to):
+    bridge = await build(bridge_factory, tmp_path)
+    directory = bridge.services.settings.config_dir
+    target = directory / to
+    target.parent.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
+    target.write_text("profiles: {}\n", encoding="utf-8")
+    (directory / "profiles.yaml").symlink_to(target)
+    seen, saved = await save(bridge, NEW)
+    assert seen["writable"] is False and seen["write_blocked"] == "lien_inattendu"
+    assert saved.status_code == 409 and target.read_text() == "profiles: {}\n"
+
+
+async def test_a_dedicated_profiles_directory_leaves_config_untouched(bridge_factory, tmp_path):
+    dedicated = tmp_path / "profils"
+    dedicated.mkdir()
+    bridge = await build(bridge_factory, tmp_path, profiles_dir=dedicated)
+    settings = bridge.services.settings
+    historic = config_file(bridge, "# historique\nprofiles:\n  arr: {max_results: 1}\n")
+    services = bridge.services
+    assert await services.reload_configuration(services._observe_configuration())
+    assert services.arr_profile.max_results == 1  # tant que le dossier dédié est vide
+    before = historic.read_bytes()
+    historic.chmod(0o444)
+    seen, saved = await save(bridge, "# dédié\nprofiles:\n  arr: {max_results: 2}\n")
+    assert saved.status_code == 200, saved.text
+    assert seen["path"] == str(historic) and seen["saved_to"] == str(dedicated / "profiles.yaml")
+    assert (dedicated / "profiles.yaml").read_text().startswith("# dédié")
+    assert historic.read_bytes() == before
+    assert next((settings.data_dir / "backups").iterdir()).read_bytes() == before
+    assert await services.reload_configuration(services._observe_configuration())
+    assert services.arr_profile.max_results == 2
+    again, _ = await save(bridge, "profiles: {}\n")
+    assert again["path"] == again["saved_to"]
+    # Retirer le fichier dédié rend la main à /config.
+    (dedicated / "profiles.yaml").unlink()
+    assert await services.reload_configuration(services._observe_configuration())
+    assert services.arr_profile.max_results == 1
+
+
+def test_an_empty_profiles_dir_variable_is_ignored():
+    from ddl_bridge.config import load_settings
+
+    assert load_settings({"PROFILES_DIR": ""}).profiles_dir is None
+    assert str(load_settings({"PROFILES_DIR": "/profiles"}).profiles_target).endswith(
+        "profiles/profiles.yaml"
+    )
 
 
 def test_addresses_are_removed_from_free_text():

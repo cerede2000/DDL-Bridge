@@ -46,19 +46,43 @@ constatés suspendent la source comme pour toute recherche.
 
 ## Modifier les profils depuis la console
 
-Le montage `/config` est en lecture seule par défaut : la console permet alors
-de préparer, vérifier et exporter le fichier. Pour enregistrer directement :
+`/config` reste en lecture seule : sans dossier dédié, la console permet de
+préparer, vérifier et exporter le fichier. Pour enregistrer directement, donnez
+au bridge un dossier **réservé aux profils** :
 
-1. retirer `:ro` du montage `/config` dans `compose.yml` ;
-2. donner le dossier à l'utilisateur du conteneur :
-   `sudo chown -R 10001 <dossier de configuration>` ;
-3. `docker compose up -d ddl-bridge`.
+```yaml
+services:
+  ddl-bridge:
+    environment:
+      PROFILES_DIR: /profiles
+    volumes:
+      - data:/data                    # inchangé
+      - ./config:/config:ro           # inchangé : reste en lecture seule
+      - ./profiles:/profiles
+```
 
-Le conteneur peut alors aussi écrire les autres fichiers de ce dossier (dont
-`providers.yaml` et les plugins) : ne le faire que si l'édition en ligne est
-vraiment utile. L'ancien fichier est sauvegardé dans `/data/backups` (20
-versions), le remplacement est atomique, les commentaires sont conservés. La
-console refuse les alias YAML et les fichiers de plus de 128 Kio.
+```bash
+mkdir -p profiles && sudo chown 10001:10001 profiles
+docker compose up -d ddl-bridge
+```
+
+Avec le `compose.yaml` du dépôt : `docker compose -f compose.yaml -f
+compose.profiles.yaml up -d`.
+
+- Tant que `/profiles/profiles.yaml` n'existe pas, `/config/profiles.yaml` reste
+  en vigueur. Le premier enregistrement crée le fichier dédié, qui devient
+  prioritaire ; `/config` n'est jamais modifié.
+- Montez un **dossier**, pas le seul fichier : un fichier monté seul ne peut pas
+  être remplacé de façon atomique.
+- L'ancien contenu est sauvegardé dans `/data/backups` (20 versions), les
+  commentaires sont conservés, le rechargement à chaud applique le changement.
+- La console n'écrit pas à travers un lien symbolique qui sort de son dossier ou
+  qui désigne `providers.yaml` ou un plugin. Elle refuse les alias YAML et les
+  fichiers de plus de 128 Kio.
+
+Sans `PROFILES_DIR`, rendre tout `/config` accessible en écriture fonctionne
+encore, mais donne aussi au conteneur le droit de modifier `providers.yaml` et
+les plugins Python : préférez le dossier dédié.
 
 ## Sécurité
 

@@ -376,7 +376,10 @@ async function profiles() {
     }) }, h("label", null, "Premier", first), h("label", null, "Second", second), h("button", { type: "submit" }, "Comparer")), differences),
     h("h2", null, "Modifier"),
     card(null,
-      data.writable ? null : h("p", { class: "warn" }, "La configuration est montée en lecture seule : préparer le texte ici, le vérifier, puis l'exporter et remplacer le fichier sur l'hôte."),
+      h("p", { class: "dim" }, data.path === data.saved_to ? `Fichier en vigueur : ${data.path}` : `Fichier en vigueur : ${data.path}. L'enregistrement créera ${data.saved_to}, qui sera alors prioritaire.`),
+      data.writable ? null : h("p", { class: "warn" }, data.write_blocked === "lien_inattendu"
+        ? "profiles.yaml est un lien vers un autre dossier ou un autre fichier de configuration : la console ne l'écrit pas. Préparer le texte ici, le vérifier, puis l'exporter."
+        : "Le dossier des profils n'accepte pas l'écriture : préparer le texte ici, le vérifier, puis l'exporter et remplacer le fichier sur l'hôte."),
       editor,
       h("div", { class: "actions" },
         h("button", { type: "button", onclick: run(async () => show(await api("profiles/validate", { content: editor.value }))) }, "Vérifier"),

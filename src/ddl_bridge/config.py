@@ -38,6 +38,9 @@ class Settings(BaseModel):
 
     data_dir: Path = Path("/data")
     config_dir: Path = Path("/config")
+    # Dossier facultatif où la console écrit profiles.yaml ; /config peut alors
+    # rester en lecture seule.
+    profiles_dir: Path | None = None
     bind_host: str = "0.0.0.0"  # noqa: S104 - dans le conteneur ; l'hôte limite l'exposition
     port: int = 8787
 
@@ -116,6 +119,11 @@ class Settings(BaseModel):
         if parts.query or parts.fragment or parts.username:
             raise ValueError("URL sans identifiants ni paramètres attendue")
         return value.rstrip("/")
+
+    @property
+    def profiles_target(self) -> Path:
+        """Là où la console écrit."""
+        return (self.profiles_dir or self.config_dir) / "profiles.yaml"
 
     @property
     def release_base(self) -> str:

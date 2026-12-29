@@ -31,4 +31,5 @@ jobs:
       - run: docker compose config -q
       - run: docker compose -f compose.yaml -f compose.test.yaml config -q
       - run: docker compose --profile browser config -q
+      - run: docker compose -f compose.yaml -f compose.profiles.yaml config -q
       - run: scripts/smoke.sh

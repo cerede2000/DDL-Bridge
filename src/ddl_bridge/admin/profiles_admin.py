@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+from ddl_bridge.config_reload import profiles_file
 from ddl_bridge.profiles import Profile, parse_profiles
 from ddl_bridge.services import Services
 
@@ -32,8 +33,8 @@ class Conflict(Exception):
 
 
 def path_of(services: Services) -> Path:
-    # Un lien symbolique reste un lien : c'est sa cible qui est remplacée.
-    return (services.settings.config_dir / "profiles.yaml").resolve()
+    """Le fichier en vigueur."""
+    return profiles_file(services.settings.config_dir, services.settings.profiles_dir)
 
 
 def read(services: Services) -> str:
@@ -47,11 +48,28 @@ def digest(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
-def writable(services: Services) -> bool:
-    path = path_of(services)
-    if not os.access(path.parent, os.W_OK):
-        return False
-    return not path.exists() or os.access(path, os.W_OK)
+def destination(services: Services) -> tuple[Path | None, str]:
+    """(fichier à remplacer, "") ou (None, pourquoi la console n'écrit pas).
+
+    Un lien symbolique n'est suivi que s'il reste dans son dossier et ne désigne
+    ni les fournisseurs ni un plugin : sinon la console écrirait, avec des
+    profils, un fichier qu'elle n'a pas à toucher.
+    """
+    path = services.settings.profiles_target
+    target = path.resolve()
+    if path.is_symlink():
+        folder = path.parent.resolve()
+        inside = target.is_relative_to(folder)
+        protected = inside and (
+            target.name == "providers.yaml" or target.relative_to(folder).parts[0] == "providers"
+        )
+        if not inside or protected:
+            return None, "lien_inattendu"
+    if target.is_dir() or not os.access(target.parent, os.W_OK):
+        return None, "lecture_seule"
+    if target.exists() and not os.access(target, os.W_OK):
+        return None, "lecture_seule"
+    return target, ""
 
 
 def describe(profile: Profile) -> dict:
@@ -60,10 +78,14 @@ def describe(profile: Profile) -> dict:
 
 def effective(services: Services) -> dict:
     content = read(services)
+    target, blocked = destination(services)
     return {
         "content": content,
         "hash": digest(content),
-        "writable": writable(services),
+        "writable": target is not None,
+        "write_blocked": blocked,
+        "path": str(path_of(services)),
+        "saved_to": str(services.settings.profiles_target),
         "newznab_profile": services.arr_profile.id,
         "profiles": {
             name: {
@@ -179,10 +201,11 @@ def apply(services: Services, content: str, base_hash: str) -> dict:
     de version et le remplacement."""
     if digest(read(services)) != base_hash:
         raise Conflict
-    if not writable(services):
+    path, _ = destination(services)
+    if path is None:
         raise ReadOnly
-    path = path_of(services)
-    backup = _backup(services, path.read_bytes()) if path.is_file() else ""
+    previous = path_of(services)
+    backup = _backup(services, previous.read_bytes()) if previous.is_file() else ""
     temporary = ""
     try:
         mode = path.stat().st_mode & 0o777 if path.is_file() else 0o644
