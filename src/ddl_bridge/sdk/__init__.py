@@ -1,5 +1,6 @@
 """SDK fournisseur versionné. Seul ce module est à importer par un plugin."""
 
+from ddl_bridge.net.http import Fetched, RateLimited, SafeHttp, parse_retry_after
 from ddl_bridge.sdk.contracts import (
     Candidate,
     InteractionResume,
@@ -7,6 +8,7 @@ from ddl_bridge.sdk.contracts import (
     LinkDelivery,
     Media,
     MediaType,
+    OperationSignal,
     Release,
     Resolution,
     ResolutionState,
@@ -27,12 +29,14 @@ from ddl_bridge.sdk.provider import (
     Provider,
     ProviderContext,
     ProviderError,
+    ProviderOperationError,
 )
-from ddl_bridge.sdk.render import Renderer, RenderResult, RenderStatus
+from ddl_bridge.sdk.rendering import PageRenderer, RenderCapability, RenderFailure, RenderResult
 
 __all__ = [
     "SDK_VERSION",
     "Candidate",
+    "Fetched",
     "HealthStatus",
     "InteractionRequired",
     "InteractionResume",
@@ -40,20 +44,26 @@ __all__ = [
     "LinkDelivery",
     "Media",
     "MediaType",
+    "OperationSignal",
+    "PageRenderer",
     "Provider",
     "ProviderContext",
     "ProviderError",
     "ProviderManifest",
+    "ProviderOperationError",
+    "RateLimited",
     "Release",
+    "RenderCapability",
+    "RenderFailure",
     "RenderResult",
-    "RenderStatus",
-    "Renderer",
     "Resolution",
     "ResolutionState",
+    "SafeHttp",
     "SearchOutcome",
     "SearchQuery",
     "contradiction",
     "edition_key",
+    "parse_retry_after",
     "release_identity",
     "substituted",
     "valid_candidates",

@@ -65,6 +65,7 @@ def provider_key(instance: Instance, query: SearchQuery, secrets: str = "") -> s
             instance.manifest.version,
             instance.fingerprint,
             instance.code_digest,
+            instance.render_cache_key,
             secrets,
             canonical_query(query),
         ],

@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ddl_bridge.parsing.text import clean_url, normalize_title
+from ddl_bridge.sdk.rendering import RenderFailure
 
 
 class MediaType(StrEnum):
@@ -132,13 +133,34 @@ class Release(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)  # privé au fournisseur
 
 
+class OperationSignal(BaseModel):
+    """Typed non-interactive failure; never put service bodies or secrets here."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    stage: Literal["search", "login", "details", "links", "resolve"]
+    reason: Literal[
+        "validation_failed",
+        "forbidden",
+        "unauthorized",
+        "rate_limited",
+        "invalid_json",
+        "http_error",
+        "render_failed",
+        "network",
+        "timeout",
+    ]
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    retry_after: float | None = Field(default=None, ge=0, le=86400)
+    render_failure: RenderFailure | None = None
+
+
 class InteractionSignal(BaseModel):
     """Signal explicite du service, sans URL, jeton ni cookie.
     Un signal n'est pas une preuve de résolution ni une autorisation de rejouer.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    stage: Literal["search", "login", "links", "resolve"]
+    stage: Literal["search", "login", "details", "links", "resolve"]
     reason: Literal["human_verification", "session_expired", "authentication_required"]
     http_status: int | None = Field(default=None, ge=100, le=599)
     expires_at: float | None = None
@@ -229,6 +251,7 @@ class Resolution(BaseModel):
     detail: str = ""  # diagnostic sans URL ni secret
     needs_headers: bool = False
     interaction: InteractionSignal | None = None
+    operation: OperationSignal | None = None
 
 
 class LinkDelivery(BaseModel):

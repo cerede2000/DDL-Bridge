@@ -1,4 +1,4 @@
-"""Plugin d'essai : lit par ``self.renderer`` une page écrite en JavaScript."""
+"""Plugin d'essai : lit par ``context.renderer`` une page écrite en JavaScript."""
 
 from __future__ import annotations
 
@@ -22,10 +22,11 @@ class LabJsProvider(Provider):
 
     async def search(self, query: SearchQuery) -> list[Release]:
         # La requête directe d'abord ; la page ne contient rien sans JavaScript.
+        self.http.clear_cookies()  # le rendu n'accepte qu'un GET anonyme
         direct = await self.http.get(self.config.url)
         if "data-release=" in direct.text():
             raise ProviderError("la page d'essai devrait exiger JavaScript")
-        page = await self.renderer.render(self.config.url)
+        page = await self.context.renderer.render(direct)
         if not page.ok:
             return []  # le bridge a déjà retenu la cause
         wanted = list(query.media.all_titles()) if query.media else []
@@ -34,7 +35,7 @@ class LabJsProvider(Provider):
         titles = {normalize_title(t) for t in wanted if t}
         releases = [
             release_from_name(name, name)
-            for name in re.findall(r'data-release="([^"]+)"', page.html)
+            for name in re.findall(r'data-release="([^"]+)"', page.text())
         ]
         return [r for r in releases if normalize_title(r.title) in titles]
 

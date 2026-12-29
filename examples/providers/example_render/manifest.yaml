@@ -1,0 +1,7 @@
+sdk_version: "1.1"
+id: example_render
+name: Exemple de recherche publique avec rendu
+version: 1.0.0
+entrypoint: provider:ExampleRender
+capabilities: [search, details, links]
+timeout_seconds: 10

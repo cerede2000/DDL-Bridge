@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # L'image du bridge face à un vrai FlareSolverr, sur un réseau sans Internet :
-# auto-essai, rendu par le SDK jusque dans Newznab, domaine refusé, arrêt puis
-# retour du service.
+# auto-essai à travers le filtre, rendu par le SDK jusque dans Newznab, domaine
+# refusé, page qui tente de sortir de ses domaines, arrêt puis retour du service.
 #   DDL_BRIDGE_IMAGE=… lab/flaresolverr_test.sh
 set -euo pipefail
 cd "$(dirname "$0")/flaresolverr"
@@ -51,14 +51,29 @@ for _ in $(seq 60); do
   sleep 2
 done
 echo "$report"
-[ "$(grep -c '^ok ' <<<"$report")" = 5 ]
+[ "$(grep -c '^ok ' <<<"$report")" = 6 ]
+grep -q '^ok *filtre' <<<"$report"
 grep -q '^rendu autorisé *rendu-lab : pages$' <<<"$report"
 
 # 2. Le rendu par le SDK, et un domaine que le fournisseur n'a pas.
 allowed="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/catalogue)"
 grep -q '^ok *rendu-lab' <<<"$allowed"
 refused="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://flaresolverr:8191/ || true)"
-grep -q 'not_allowed' <<<"$refused"
+grep -q 'destination_denied' <<<"$refused"
+checked="$(bridge ddl-bridge render-check --provider rendu-lab \
+  --url http://pages:8000/catalogue --marker 'data-release="Atelier')"
+grep -q '"ok": true' <<<"$checked"
+
+# 2 bis. Une page qui tente d'aller ailleurs, avec le vrai Chromium : le filtre
+# refuse, et le voisin ne reçoit rien.
+evasion="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/evasion)"
+echo "$evasion"
+grep -q 'refusé par le filtre : intrus' <<<"$evasion"
+grep -q 'refusé par le filtre : flaresolverr' <<<"$evasion"
+redirected="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/redirige || true)"
+echo "$redirected"
+grep -q 'destination_denied' <<<"$redirected"
+absent -q 'demande' <<<"$("${compose[@]}" logs intrus)"
 
 # 3. FlareSolverr arrêté : le bridge reste sain, les autres sources répondent et
 # la page non rendue ne donne aucune release.

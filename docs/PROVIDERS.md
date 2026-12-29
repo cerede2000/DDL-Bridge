@@ -231,3 +231,96 @@ gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
 
 Filtres, classement et limites de `config/profiles.yaml` : voir
 [PROFILES.md](PROFILES.md).
+
+## SDK 1.1 — rendu public avant la création d'un candidat
+
+`ProviderContext(provider_id, config, http, logger, renderer=None)` reste
+compatible avec les quatre arguments du SDK 1.0. Le registre (y compris lors
+du rechargement) fournit un `PageRenderer` limité aux droits de l'instance.
+`Candidate.needs_render` est uniquement un indice pour la résolution des liens :
+il ne sert pas au catalogue, aux détails ni aux métadonnées.
+
+Imports publics :
+
+```python
+from ddl_bridge.sdk import (
+    SDK_VERSION,
+    Fetched,
+    PageRenderer,
+    RenderCapability,
+    RenderFailure,
+    RenderResult,
+    InteractionRequired,
+    InteractionSignal,
+    OperationSignal,
+    ProviderOperationError,
+    SafeHttp,
+    RateLimited,
+    parse_retry_after,
+)
+```
+
+Signatures (asynchrones) :
+
+- `PageRenderer.capability(url: str) -> RenderCapability` : vérifie configuration,
+  politique et résolution DNS actuelle ; `allowed` ne prouve pas que le service
+  est joignable. `reason` est un `RenderFailure` en cas de refus.
+- `PageRenderer.render(source: Fetched) -> RenderResult` : GET anonyme, public,
+  sans paramètres dans l'URL ni fragment ; le `source` doit être la réponse du
+  GET initial reçu avec `self.http`. Le plugin ne transmet ni identifiant,
+  jeton, cookie, URL signée, ni valeur confidentielle dans le chemin. Il doit
+  connaître le marqueur JavaScript métier, distinct d'une vérification humaine.
+- `RenderResult` : `source_status: int`, `status: int | None` (site après rendu,
+  si le service le fournit), `final_url: str | None` (contrôlée, absente en cas de
+  refus), `content: bytes`, `content_type: str | None` (HTML, pas un MIME média),
+  `truncated: bool`, `duration_ms: int`, `failure: RenderFailure | None`,
+  `retry_after: float | None`; `ok` et `text()` (UTF-8). Limite DOM 512 Kio,
+  enveloppe API 2 Mio. Un résultat tronqué ou en échec ne contient pas de HTML
+  exploitable. Ne jamais journaliser la réponse, le chemin ni le contenu.
+  Les erreurs attendues sont retournées, `asyncio.CancelledError` se propage.
+- `InteractionRequired(InteractionSignal(stage=..., reason=..., http_status=...))`
+  avant tout `Candidate`, pendant `search`, `details`, `get_links` et `resolve`.
+  `stage` vaut `search`, `login`, `details`, `links` ou `resolve` ; `reason` vaut
+  `human_verification`, `session_expired`, `authentication_required`.
+- `ProviderOperationError(OperationSignal(stage=..., reason=..., http_status=...,
+  retry_after=..., render_failure=...))` pour un échec non interactif. Les motifs
+  sont `validation_failed`, `forbidden`, `unauthorized`, `rate_limited`,
+  `invalid_json`, `http_error`, `render_failed`, `network`, `timeout`.
+  Un blocage n'est pas un catalogue vide. Le rapport de recherche garde le
+  signal et le cache d'erreur est temporaire ; les erreurs de liens n'entrent
+  pas dans le cache de listes de candidats et les verdicts interactifs de
+  résolution ne sont pas persistés. Le code `422` seul ne prouve pas un CAPTCHA.
+
+Voir le plugin exécutable `examples/providers/example_render/` (catalogue
+synthétique, API JSON directe ou HTML avec marqueur JS et repli central).
+La fixture `tests/data/render_sdk/turnstile_422.json` représente le constat
+`validation_failed` + champ `turnstileToken`, pas une capture du corps réel.
+Le plugin réel doit confirmer la structure exacte du JSON officiel.
+
+### Sessions applicatives officielles
+
+Une instance par compte ; pour une session dédiée à une origine :
+`client = self.http.session_for_origin("https://catalog.example")`.
+Il s'agit d'un nouveau `SafeHttp` avec sa propre jar HTTPX et les mêmes quotas,
+DNS vérifié et règles réseau. Le schéma, hôte et port sont verrouillés, même
+lors d'une redirection. Le cookie jar applique domaine, chemin, Secure et
+expiration. Ne créer qu'une session par couple compte/origine et la réutiliser ;
+le registre ferme les enfants au rechargement d'une configuration remplacée.
+Ne pas utiliser les cookies du navigateur ou en exporter/importer. Si l'API
+fournit officiellement un bearer, le garder en mémoire dans l'instance, jamais
+sur le renderer, dans `Release.data`, dans un diagnostic ou une exception.
+
+Le plugin reste responsable du protocole applicatif : durée de vie fournie par
+l'API, empreinte non publique de ses identifiants relus, `asyncio.Lock` par
+session et double contrôle de validité sous verrou avant renouvellement.
+Si fichier secret/compte/configuration change : effacer cookies et bearer et
+invalider la session avant tout appel. En cas de 401 attestant une session
+expirée, invalider seulement la génération qui a échoué et au plus une tentative
+sur demande officielle. Respecter `Retry-After` (`parse_retry_after` et
+`RateLimited`), ne pas tourner en boucle, et retenir un blocage de vérification
+jusqu'à une reprise officielle ou un changement d'identifiants. Le moteur
+change les clés de cache de recherche et de résolution et écarte les listes de
+candidats de l'ancien état lorsque les secrets désignés changent ; il ne valide pas
+l'authentification applicative à la place du plugin. Les méthodes de reprise
+recontrôlent le service, sans secret navigateur, et ne déclenchent pas une
+nouvelle remise si la tâche initiale est déjà terminée/annulée/expirée.

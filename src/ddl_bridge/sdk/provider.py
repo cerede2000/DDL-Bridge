@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
@@ -17,15 +17,16 @@ from ddl_bridge.sdk.contracts import (
     Candidate,
     InteractionResume,
     InteractionSignal,
+    OperationSignal,
     Release,
     Resolution,
     SearchOutcome,
     SearchQuery,
 )
-from ddl_bridge.sdk.render import NoRenderer, Renderer
 
 if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
+    from ddl_bridge.sdk.rendering import PageRenderer
 
 
 class ProviderError(Exception):
@@ -36,6 +37,14 @@ class InteractionRequired(ProviderError):
     """À lever au lieu d'une liste vide quand le service exige une action officielle."""
 
     def __init__(self, signal: InteractionSignal) -> None:
+        super().__init__(signal.reason)
+        self.signal = signal
+
+
+class ProviderOperationError(ProviderError):
+    """Raise for a typed non-interactive failure instead of returning an empty list."""
+
+    def __init__(self, signal: OperationSignal) -> None:
         super().__init__(signal.reason)
         self.signal = signal
 
@@ -52,7 +61,7 @@ class ProviderContext:
     config: Any
     http: SafeHttp  # limité aux domaines autorisés, session isolée
     logger: logging.Logger
-    renderer: Renderer = field(default_factory=NoRenderer)  # SDK 1.1
+    renderer: PageRenderer | None = None  # SDK 1.1; four positional args remain valid
 
 
 class NoConfig(BaseModel):

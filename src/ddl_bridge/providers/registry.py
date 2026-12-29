@@ -37,6 +37,10 @@ BUILTIN_DIR = Path(__file__).parent / "builtin"
 BUILTIN_TYPES = ("json_catalog", "http_index", "internet_archive", "remote_http")
 
 
+class RegistryError(ValueError):
+    """Fixed, non-sensitive registry error (not arbitrary plugin text)."""
+
+
 class InstanceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -170,6 +174,7 @@ class Instance:
     search_titles: bool = False  # sait chercher le titre demandé, avec replis
     source_fingerprint: str = ""  # ce que les images précédentes comparent
     source_variants: frozenset[str] = frozenset()  # la même source, rendu ou non
+    render_cache_key: str = ""  # réglages du rendu : hors de l'identité des releases
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -279,7 +284,7 @@ class ProviderRegistry:
             try:
                 conf = InstanceConfig.model_validate(raw)
                 if conf.id in seen:
-                    raise ValueError("identifiant en double")
+                    raise RegistryError("identifiant en double")
                 seen.add(conf.id)
                 if not conf.enabled:
                     continue
@@ -294,8 +299,11 @@ class ProviderRegistry:
                 )
                 self.errors[name] = f"ValidationError: {fields}"
                 log.error("fournisseur %s non chargé (configuration)", name)
+            except RegistryError as exc:
+                self.errors[name] = str(exc)
+                log.error("fournisseur %s non chargé (configuration)", name)
             except Exception as exc:
-                self.errors[name] = f"{type(exc).__name__}: {exc}"
+                self.errors[name] = type(exc).__name__
                 log.error("fournisseur %s non chargé (%s)", name, type(exc).__name__)
 
     def _build(self, conf: InstanceConfig, config_dir: Path) -> Instance:
@@ -306,7 +314,7 @@ class ProviderRegistry:
             directory = config_dir / "providers" / conf.type
             module_name = f"ddl_bridge_plugins_{conf.type.replace('-', '_')}_{uuid.uuid4().hex}"
             if not conf.trusted:
-                raise ValueError("plugin externe : « trusted: true » requis après relecture")
+                raise RegistryError("plugin externe : « trusted: true » requis après relecture")
         manifest = ProviderManifest.load(directory / "manifest.yaml")
         missing = [m for m in manifest.dependencies if importlib.util.find_spec(m) is None]
         if missing:
@@ -344,7 +352,7 @@ class ProviderRegistry:
             allow_http2=conf.allow_http2,
             provider_id=conf.id,
         )
-        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, http)
+        renderer = self.renderer.scoped(conf.id, policy, conf.allow_render)
         context = ProviderContext(
             conf.id,
             config,
@@ -373,6 +381,12 @@ class ProviderRegistry:
         source_variants = frozenset(
             digest(stable.model_copy(update={"allow_render": flag})) for flag in (False, True)
         )
+        service = self.renderer
+        render_cache_key = repr(
+            (service.enabled, service.allowed_hosts, service.backend.timeout_ms)
+            if service.backend
+            else None
+        )
         return Instance(
             conf.id,
             conf.type,
@@ -392,6 +406,7 @@ class ProviderRegistry:
             or bool(getattr(config, "search_titles", False)),
             source_fingerprint=source_fingerprint,
             source_variants=source_variants,
+            render_cache_key=render_cache_key,
         )
 
     async def start(self) -> None:

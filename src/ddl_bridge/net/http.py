@@ -56,6 +56,7 @@ class Fetched:
     body: bytes
     truncated: bool = False
     http_version: str | None = None  # protocole de la réponse, non celui demandé
+    anonymous_get: bool = False  # no cookies, credentials, or custom request headers
 
     @property
     def content_type(self) -> str:
@@ -195,8 +196,12 @@ class SafeHttp:
         max_attempts: int = 2,
         allow_http2: bool = False,
         provider_id: str | None = None,
+        allowed_origin: tuple[str, str, int | None] | None = None,
     ) -> None:
         self.policy = policy
+        self.allowed_origin = allowed_origin
+        self._sessions: list[SafeHttp] = []
+        self._timeout = timeout
         self.limiter = limiter or DomainLimiter()
         self.max_redirects = max_redirects
         self.max_attempts = max_attempts
@@ -224,7 +229,26 @@ class SafeHttp:
         )
 
     async def close(self) -> None:
+        for session in self._sessions:
+            await session.close()
+        self._sessions.clear()
         await self._client.aclose()
+
+    def session_for_origin(self, url: str) -> SafeHttp:
+        """New isolated cookie jar locked to one official origin (one per account)."""
+        self.policy.check_url(url)
+        if self.allowed_origin is not None:
+            raise ValueError("session already scoped")
+        session = SafeHttp(
+            self.policy,
+            self.limiter,
+            timeout=self._timeout,
+            allow_http2=self.allow_http2,
+            provider_id=self.provider_id,
+            allowed_origin=origin(url),
+        )
+        self._sessions.append(session)
+        return session
 
     def clear_cookies(self) -> None:
         self._client.cookies.clear()
@@ -282,6 +306,8 @@ class SafeHttp:
         self, method, url, headers, json_body, data, content, max_bytes, truncate
     ) -> Fetched:
         host = self.policy.check_url(url)
+        if self.allowed_origin is not None and origin(url) != self.allowed_origin:
+            raise BlockedDestination("origine de session interdite")
         idempotent = method in ("GET", "HEAD", "PROPFIND")
         attempts = self.max_attempts if idempotent else 1
         for attempt in range(1, attempts + 1):
@@ -346,6 +372,19 @@ class SafeHttp:
                 bytes(body),
                 truncated,
                 http_version=response.http_version,
+                anonymous_get=(
+                    method == "GET"
+                    and set(request.headers)
+                    <= {
+                        "host",
+                        "connection",
+                        "accept",
+                        "accept-encoding",
+                        "user-agent",
+                        "accept-language",
+                        "range",
+                    }
+                ),
             )
         finally:
             await response.aclose()

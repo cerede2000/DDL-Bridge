@@ -75,11 +75,13 @@ MEDIAFLOW_URL=https://mediaflow.exemple.fr
 MEDIAFLOW_API_PASSWORD=…
 ```
 
-## FlareSolverr (facultatif, désactivé)
+## FlareSolverr (facultatif, désactivé) — SDK 1.1
 
-Sert uniquement à afficher une page qui a besoin de JavaScript, pour les
-fournisseurs qui ont `allow_render: true`, sur leurs propres domaines. Jamais
-pour un CAPTCHA, un 403 ou un 429. Une instance existante convient.
+Sert uniquement à afficher une page HTML publique qui a besoin de JavaScript,
+pour les fournisseurs qui ont `allow_render: true`, sur leurs propres domaines.
+Jamais pour un CAPTCHA, un 403 ou un 429, et jamais avec une session. Une
+instance FlareSolverr existante convient : le bridge lui impose son filtre
+réseau à chaque rendu.
 
 ```ini
 FLARESOLVERR_ENABLED=true
@@ -87,6 +89,14 @@ FLARESOLVERR_URL=http://flaresolverr:8191/v1
 ```
 
 Domaines, réseau, essai, pannes et limites : [FLARESOLVERR.md](FLARESOLVERR.md).
+Recette en une commande, sans RDT ni secret, depuis le conteneur actif :
+
+```bash
+docker exec ddl-bridge ddl-bridge render-check \
+  --provider INSTANCE_DE_TEST \
+  --url https://DOMAINE_DE_TEST_AUTORISE/js-test \
+  --marker BRIDGE_JS_READY
+```
 
 ## Notification (facultative)
 

@@ -56,7 +56,8 @@ services:
     mem_limit: 1g
     shm_size: 256m
     environment:
-      # Seule issue du navigateur : le proxy filtrant.
+      # Le bridge impose son propre filtre à chaque rendu. Ce proxy reste le
+      # réglage par défaut du navigateur pour toute autre demande.
       PROXY_URL: http://egress:3128
       LOG_LEVEL: info
     depends_on: [egress]

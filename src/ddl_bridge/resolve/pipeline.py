@@ -31,14 +31,16 @@ from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
-from ddl_bridge.resolve.renderer import RenderTrace, rendering
+from ddl_bridge.resolve.renderer import MAX_HTML, RenderTrace, Verdict, rendering
 from ddl_bridge.sdk import (
     Candidate,
     InteractionRequired,
     InteractionResume,
     InteractionSignal,
+    OperationSignal,
+    ProviderOperationError,
     Release,
-    RenderStatus,
+    RenderFailure,
     Resolution,
     contradiction,
     substituted,
@@ -54,7 +56,7 @@ MAX_PACKAGES = 6
 EXPIRY_MARGIN = 60
 FAILURES_BEFORE_PAUSE = 3  # échecs de suite d'une source avant de la laisser
 PAUSE_SECONDS = 30
-RESOLUTION_FORMAT = 3  # à incrémenter quand les contrôles d'une résolution changent
+RESOLUTION_FORMAT = 4  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
 CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
 # Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
@@ -62,18 +64,12 @@ RENDER_DOWN = "rendu_indisponible"
 TRANSIENT = frozenset(
     {"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504", RENDER_DOWN}
 )
-RENDER_REFUSALS = {
-    RenderStatus.INTERACTION_REQUIRED: (State.INTERACTION_REQUIRED, "verification_humaine"),
-    RenderStatus.AUTH_REQUIRED: (State.AUTH_REQUIRED, "http_401"),
-    RenderStatus.FORBIDDEN: (State.AUTH_REQUIRED, "acces_refuse"),
-    RenderStatus.RATE_LIMITED: (State.RATE_LIMITED, "limite_de_debit"),
-}
 RENDER_OUTAGES = frozenset(
     {
-        RenderStatus.UNAVAILABLE,
-        RenderStatus.TIMEOUT,
-        RenderStatus.INVALID_RESPONSE,
-        RenderStatus.ERROR,  # page non chargée : rien de définitif
+        Verdict.UNAVAILABLE,
+        Verdict.TIMEOUT,
+        Verdict.INVALID_RESPONSE,
+        Verdict.ERROR,  # page non chargée : rien de définitif
     }
 )
 CANCEL_GRACE = 0.25  # attente maximale d'un appel interrompu qui tarde à rendre la main
@@ -269,17 +265,19 @@ class Resolver:
         self.settings_key = settings_key  # réglages globaux qui changent un verdict
         self.titles = titles  # titres connus d'une œuvre, demandés au besoin
         self._probes: dict[str, SafeHttp] = {}
-        self._links: dict[str, tuple[float, list[Candidate]]] = {}
+        self._links: dict[str, tuple[float, list[Candidate], str]] = {}
+        self._credentials: dict[str, str] = {}
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
         self._stall_marks: dict[str, float] = {}  # dernier dépassement compté
         # Action humaine demandée, par source ou par version : ne pas la
         # redemander à chaque recherche.
-        self._awaiting: dict[str, tuple[float, InteractionSignal]] = {}
+        self._awaiting: dict[str, tuple[float, InteractionSignal, str]] = {}
         # Un seul appel à la source par version, quel que soit le nombre d'attentes.
-        self._flights: dict[tuple[str, bool, str], list] = {}
+        self._flights: dict[tuple[str, bool, str, str], list] = {}
         self._lingering: set[asyncio.Task] = set()  # interrompus, pas encore rendus
         self.stats: dict[str, Counter] = {}
+        self.last_operation: dict[str, dict] = {}
 
     def observer(self) -> Resolver:
         """Les mêmes vérifications sans trace : ni verdict mémorisé, ni taille de
@@ -288,6 +286,7 @@ class Resolver:
         view = copy.copy(self)
         view.db = ReadOnly(self.db)  # type: ignore[assignment]
         view._links = {}
+        view._credentials = dict(self._credentials)
         view._failures = dict(self._failures)
         view._stalls = dict(self._stalls)
         view._stall_marks = dict(self._stall_marks)
@@ -295,6 +294,7 @@ class Resolver:
         view._flights = {}
         view._lingering = set()
         view.stats = {}
+        view.last_operation = {}
         return view
 
     async def close(self) -> None:
@@ -307,7 +307,9 @@ class Resolver:
         self._flights.clear()  # les attentes en cours finissent sur l'ancien appel
         for name in changed:
             self.forget_failures(name)
+            self._credentials.pop(name, None)
             self.stats.pop(name, None)
+            self.last_operation.pop(name, None)
             client = self._probes.pop(name, None)
             if client is not None:
                 try:
@@ -339,8 +341,22 @@ class Resolver:
         instance = self.registry.get(item.release.provider)
         if instance is None or item.superseded:
             return []
+        epoch = instance.secrets()
+        if self._credentials.setdefault(instance.id, epoch) != epoch:
+            self._credentials[instance.id] = epoch
+            self.forget_failures(instance.id)
+        for ident in (instance.id, item.id):
+            pending = self._awaiting.get(ident)
+            if pending is not None and pending[2] != epoch:
+                self._awaiting.pop(ident, None)
         cached = self._links.get(item.id)
-        if cached and resume is None and not fresh and cached[0] > time.monotonic():
+        if (
+            cached
+            and cached[2] == epoch
+            and resume is None
+            and not fresh
+            and cached[0] > time.monotonic()
+        ):
             return list(cached[1])
         _, resume_at = self._failures.get(instance.id, (0, 0.0))
         # La pause protège les recherches ; une remise essaie quand même. Une
@@ -348,16 +364,19 @@ class Resolver:
         resume_at = max(resume_at, self._awaiting.get(instance.id, (0.0, None))[0])
         paused = not fresh and _SEARCH.get() and resume_at > time.monotonic()
         if _OFFLINE.get() or paused:
+            until, waiting, _ = self._awaiting.get(instance.id, (0.0, None, ""))
+            if waiting is not None and until > time.monotonic() and interactions is not None:
+                interactions[item.id] = waiting
             return []  # source en panne : ne rien dépenser pour elle
         if not fresh and resume is None and _SEARCH.get():
-            until, waiting = self._awaiting.get(item.id, (0.0, None))
+            until, waiting, _ = self._awaiting.get(item.id, (0.0, None, ""))
             if waiting is not None and until > time.monotonic():
                 if interactions is not None:
                     interactions[item.id] = waiting
                 return []
         if work is not None:
             work.add(item.id)
-        links, ok, signal = await self._shared(instance, item, fresh, resume)
+        links, ok, signal = await self._shared(instance, item, fresh, resume, epoch)
         if not ok and failed is not None:
             failed.add(item.id)  # un échec n'est pas une liste vide
         if signal is not None and interactions is not None:
@@ -365,17 +384,22 @@ class Resolver:
         return list(links)
 
     async def _shared(
-        self, instance: Instance, item: Stored, fresh: bool, resume: InteractionResume | None = None
+        self,
+        instance: Instance,
+        item: Stored,
+        fresh: bool,
+        resume: InteractionResume | None = None,
+        epoch: str = "",
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Les demandes simultanées d'une même version attendent le même appel ;
         il n'est interrompu que lorsque plus personne ne l'attend."""
-        key = (item.id, fresh, resume.id if resume else "")
+        key = (item.id, fresh, resume.id if resume else "", epoch)
         flight = self._flights.get(key)
         if flight is None:
             clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
             token = queued_time.set(clock)
             try:
-                task = asyncio.create_task(self._ask(instance, item, resume))
+                task = asyncio.create_task(self._ask(instance, item, resume, epoch))
             finally:
                 queued_time.reset(token)
             flight = self._flights[key] = [task, 0, clock]
@@ -429,7 +453,11 @@ class Resolver:
         raise Crowded if waited >= timeout / 2 else TimeoutError
 
     async def _ask(
-        self, instance: Instance, item: Stored, resume: InteractionResume | None = None
+        self,
+        instance: Instance,
+        item: Stored,
+        resume: InteractionResume | None = None,
+        epoch: str = "",
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         renders = RenderTrace()
         try:
@@ -447,6 +475,8 @@ class Resolver:
             log.warning("quota réseau occupé pour %s", instance.id)
             return [], False, None
         except InteractionRequired as exc:  # ni panne ni réponse vide
+            if instance.secrets() != epoch:
+                return [], False, None
             signal = exc.signal
             # Une connexion ou une session concerne toute la source, le reste
             # seulement la version.
@@ -456,9 +486,18 @@ class Resolver:
             self._awaiting[instance.id if account else item.id] = (
                 time.monotonic() + AWAIT_SECONDS,
                 signal,
+                epoch,
             )
             self.stats.setdefault(instance.id, Counter())[State.INTERACTION_REQUIRED.value] += 1
+            self.last_operation[instance.id] = exc.signal.model_dump()
             return [], True, exc.signal
+        except ProviderOperationError as exc:
+            if instance.secrets() != epoch:
+                return [], False, None
+            self.last_operation[instance.id] = exc.signal.model_dump()
+            self.stats.setdefault(instance.id, Counter())[exc.signal.reason] += 1
+            self._failed(instance.id)
+            return [], False, None
         except asyncio.CancelledError:
             if _ours():
                 raise
@@ -469,29 +508,32 @@ class Resolver:
             log.warning("liens de %s indisponibles (%s)", instance.id, type(exc).__name__)
             if not _render_fault(renders):
                 self._failed(instance.id)
-            return self._unrendered(instance, item, renders)
+            return self._unrendered(instance, item, renders, epoch)
+        if instance.secrets() != epoch:
+            return [], False, None
         if not links and (renders.statuses() or renders.interrupted):
             # Un rendu impossible n'est pas « aucun lien » : rien n'est retenu.
-            return self._unrendered(instance, item, renders)
+            return self._unrendered(instance, item, renders, epoch)
         self._failures.pop(instance.id, None)
+        self.last_operation.pop(instance.id, None)
         self._awaiting.pop(instance.id, None)
         self._awaiting.pop(item.id, None)
         links = self._unchanged(item, current, links)
         if len(self._links) > 2000:
             self._links.clear()
-        partial = renders.statuses() - {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
+        partial = renders.statuses() - {Verdict.DISABLED, Verdict.NOT_ALLOWED}
         if not item.superseded and not partial:  # une liste vide aussi remplace l'ancienne
-            self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links))
+            self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links), epoch)
         return links, True, None
 
     def _unrendered(
-        self, instance: Instance, item: Stored, renders: RenderTrace
+        self, instance: Instance, item: Stored, renders: RenderTrace, epoch: str
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Pas de liens à cause d'un rendu : ni réponse vide, ni verdict."""
-        if RenderStatus.INTERACTION_REQUIRED not in renders.source_statuses():
+        if Verdict.INTERACTION_REQUIRED not in renders.source_statuses():
             return [], False, None
         signal = InteractionSignal(stage="links", reason="human_verification")
-        self._awaiting[item.id] = (time.monotonic() + AWAIT_SECONDS, signal)
+        self._awaiting[item.id] = (time.monotonic() + AWAIT_SECONDS, signal, epoch)
         self.stats.setdefault(instance.id, Counter())[State.INTERACTION_REQUIRED.value] += 1
         return [], True, signal
 
@@ -502,6 +544,12 @@ class Resolver:
         table[name] = (failures + 1, time.monotonic() + pause)
 
     def paused(self, name: str) -> bool:
+        instance = self.registry.get(name)
+        if instance is not None:
+            epoch = instance.secrets()
+            if self._credentials.setdefault(name, epoch) != epoch:
+                self._credentials[name] = epoch
+                self.forget_failures(name)
         now = time.monotonic()
         if self._awaiting.get(name, (0.0, None))[0] > now:
             return True
@@ -626,6 +674,7 @@ class Resolver:
             [
                 RESOLUTION_FORMAT,
                 instance.fingerprint,
+                instance.secrets(),
                 self.settings_key,
                 candidate.url,
                 sorted(candidate.headers.items()),
@@ -676,6 +725,7 @@ class Resolver:
         instance = self.registry.get(item.release.provider)
         if instance is None:
             return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
+        epoch = instance.secrets()
         key = self._cache_key(instance, candidate)
         offline = _OFFLINE.get()
         if not fresh or offline:
@@ -708,6 +758,15 @@ class Resolver:
             result = Resolution(
                 state=State.INTERACTION_REQUIRED, detail=exc.signal.reason, interaction=exc.signal
             )
+        except ProviderOperationError as exc:
+            self.last_operation[instance.id] = exc.signal.model_dump()
+            state = {
+                "rate_limited": State.RATE_LIMITED,
+                "unauthorized": State.AUTH_REQUIRED,
+                "forbidden": State.AUTH_REQUIRED,
+                "network": State.UNAVAILABLE,
+            }.get(exc.signal.reason, State.ERROR)
+            result = Resolution(state=state, detail=exc.signal.reason, operation=exc.signal)
         except Crowded:
             return Resolution(state=State.ERROR, detail=CROWDED)  # rien à retenir
         except asyncio.CancelledError:
@@ -727,6 +786,8 @@ class Resolver:
         except Exception as exc:
             log.warning("résolution (%s) : %s", instance.id, type(exc).__name__)
             result = Resolution(state=State.ERROR, detail=type(exc).__name__)
+        if instance.secrets() != epoch:
+            return Resolution(state=State.ERROR, detail="identifiants_modifies")
         if _render_fault(renders) and result.state in (
             State.ERROR,
             State.UNAVAILABLE,
@@ -748,6 +809,8 @@ class Resolver:
             self._retire(item)
             return Resolution(state=State.ERROR, detail=SUBSTITUTED)
         self.stats.setdefault(instance.id, Counter())[result.state.value] += 1
+        if result.state == State.INTERACTION_REQUIRED or result.operation is not None:
+            return result  # no persistent refusal, never an empty result
         ttl = self.ttl
         if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS, State.HOSTER_LINK):
             passing = result.state in (State.ERROR, State.RATE_LIMITED)
@@ -806,6 +869,7 @@ class Resolver:
                 if is_hoster(url, self.hosters):
                     continue
             html = None
+            page = None
             if _looks_like_html(response):
                 page = await client.get(url, headers=headers, max_bytes=PAGE_BYTES, truncate=True)
                 if origin(page.url) != origin(url):
@@ -825,23 +889,45 @@ class Resolver:
                 url = verdict.follow
                 continue
             wants_render = not rendered and (verdict.needs_javascript or candidate.needs_render)
-            if wants_render and instance.renderer is not None and not instance.renderer.allows(url):
-                instance.renderer.note_refusal(url)
-            elif wants_render and instance.renderer is not None:
+            renderer = instance.renderer
+            if wants_render and renderer is not None and not renderer.allows(url):
+                renderer.note_refusal(url)
+            elif wants_render and renderer is not None and page is not None:
                 rendered = True
-                result = await instance.renderer.render(url, probe=page)
-                if result.ok:
-                    after = analyze_page(result.html, result.url, self.hosters)
+                if not headers and (page.truncated or not page.anonymous_get):
+                    client.clear_cookies()  # le navigateur n'en aura aucun
+                    page = await client.get(url, max_bytes=MAX_HTML, truncate=True)
+                result = await renderer.render(page)
+                if result.failure == RenderFailure.HUMAN_VERIFICATION:
+                    return Resolution(
+                        state=State.INTERACTION_REQUIRED, detail="verification_humaine"
+                    )
+                if result.ok and result.final_url:
+                    after = analyze_page(result.text(), result.final_url, self.hosters)
                     if after.follow:
                         url, headers = after.follow, {}
                         continue
                     return Resolution(state=after.state or State.EXTERNAL, detail=after.detail)
-                if result.status in RENDER_REFUSALS:
-                    state, detail = RENDER_REFUSALS[result.status]
-                    return Resolution(state=state, detail=detail)
-                if result.status in RENDER_OUTAGES:
-                    # La page reste ce qu'elle était ; à revoir sous peu.
-                    return Resolution(state=State.EXTERNAL, url=url, detail=RENDER_DOWN)
+                if result.failure not in (
+                    None,
+                    RenderFailure.DISABLED,
+                    RenderFailure.INSTANCE_DENIED,
+                ):
+                    signal = OperationSignal(
+                        stage="resolve",
+                        reason="render_failed",
+                        http_status=result.source_status,
+                        render_failure=result.failure,
+                        retry_after=result.retry_after,
+                    )
+                    self.last_operation[instance.id] = signal.model_dump(mode="json")
+                    # La page reste ce qu'elle était ; rien n'est retenu.
+                    state = State.EXTERNAL
+                    if result.failure == RenderFailure.RATE_LIMITED:
+                        state = State.RATE_LIMITED
+                    return Resolution(
+                        state=state, url=url, detail="render_failed", operation=signal
+                    )
             return Resolution(state=verdict.state or State.EXTERNAL, url=url, detail=verdict.detail)
         return Resolution(state=State.ERROR, detail="trop_de_redirections")
 
@@ -992,6 +1078,7 @@ class Resolver:
                     if (
                         resolution.state in (State.RATE_LIMITED, State.INTERACTION_REQUIRED)
                         or resolution.detail in TRANSIENT
+                        or resolution.operation is not None
                     ):
                         result.transient = True
                     complete = False

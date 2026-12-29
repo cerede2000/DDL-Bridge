@@ -18,13 +18,13 @@ from ddl_bridge.net.http import observe
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
-from ddl_bridge.resolve.renderer import RenderTrace, rendering
+from ddl_bridge.resolve.renderer import RenderTrace, Verdict, rendering
 from ddl_bridge.sdk import (
     InteractionRequired,
     InteractionResume,
     InteractionSignal,
+    ProviderOperationError,
     Release,
-    RenderStatus,
     SearchOutcome,
     SearchQuery,
     release_identity,
@@ -89,6 +89,7 @@ class ProviderReport:
     interaction: dict | None = None
     language: str = ""  # langue de recherche effective de la source
     queries: list[str] = field(default_factory=list)  # titres demandés, dans l'ordre
+    operation: dict | None = None
 
     @property
     def status(self) -> str:
@@ -224,10 +225,10 @@ def without_ambiguity(releases: list[Release]) -> tuple[list[Release], int, int]
 
 # Ce que la source a opposé à un rendu, du plus significatif au moins.
 _SOURCE_REFUSALS = (
-    (RenderStatus.INTERACTION_REQUIRED, "verification_required", "verification_required"),
-    (RenderStatus.AUTH_REQUIRED, "reponse_en_erreur", "auth"),
-    (RenderStatus.FORBIDDEN, "reponse_en_erreur", "forbidden"),
-    (RenderStatus.RATE_LIMITED, "reponse_en_erreur", "rate_limited"),
+    (Verdict.INTERACTION_REQUIRED, "verification_required", "verification_required"),
+    (Verdict.AUTH_REQUIRED, "reponse_en_erreur", "auth"),
+    (Verdict.FORBIDDEN, "reponse_en_erreur", "forbidden"),
+    (Verdict.RATE_LIMITED, "reponse_en_erreur", "rate_limited"),
 )
 
 
@@ -242,15 +243,17 @@ def _account_rendering(
     panne du service de rendu n'est pas celle de la source.
     """
     statuses = renders.statuses()
+    if report.operation and report.operation["reason"] != "render_failed":
+        return  # la source a donné sa propre raison
     if renders.interrupted:
-        statuses.add(RenderStatus.TIMEOUT)
+        statuses.add(Verdict.TIMEOUT)
     if not statuses or report.error == "verification_required":
         return
     source = renders.source_statuses()
-    human = RenderStatus.INTERACTION_REQUIRED in source
+    human = Verdict.INTERACTION_REQUIRED in source
     signal = InteractionSignal(stage="search", reason="human_verification").model_dump()
     if found and not failed:
-        if statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}:
+        if statuses <= {Verdict.DISABLED, Verdict.NOT_ALLOWED}:
             return  # la source s'est débrouillée autrement
         report.ok, report.error, report.error_kind = False, "resultat_partiel", "partial"
         if human:
@@ -261,17 +264,17 @@ def _account_rendering(
     for status, error, kind in _SOURCE_REFUSALS:
         if status in source:
             report.ok, report.error, report.error_kind = False, error, kind
-            if status is RenderStatus.INTERACTION_REQUIRED:
+            if status is Verdict.INTERACTION_REQUIRED:
                 report.interaction = signal
-            if status is RenderStatus.RATE_LIMITED:
+            if status is Verdict.RATE_LIMITED:
                 report.retry_after = renders.retry_after or report.retry_after
             return
-    if RenderStatus.ERROR in source and not renders.service_statuses():
+    if Verdict.ERROR in source and not renders.service_statuses():
         # La demande directe de la page a échoué : c'est la source.
         if report.ok:
             report.ok, report.error, report.error_kind = False, "reponse_en_erreur", "network"
         return
-    refused = statuses <= {RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED}
+    refused = statuses <= {Verdict.DISABLED, Verdict.NOT_ALLOWED}
     report.ok, report.error_kind = False, "renderer"
     report.error = "rendu_refuse" if refused else "rendu_indisponible"
 
@@ -508,6 +511,11 @@ class SearchEngine:
                             report.error_kind = "verification_required"
                             if raw.interaction:
                                 report.interaction = raw.interaction.model_dump()
+                                report.error_kind = {
+                                    "human_verification": "verification_required",
+                                    "session_expired": "session_expired",
+                                    "authentication_required": "auth",
+                                }[raw.interaction.reason]
                             raw = []
                         else:
                             if raw.status == "partial":
@@ -524,8 +532,18 @@ class SearchEngine:
                         log.warning("fournisseur %s : %d éditions ambiguës", instance.id, ambiguous)
                 except InteractionRequired as exc:
                     report.ok, report.error = False, "verification_required"
-                    report.error_kind = "verification_required"
+                    report.error_kind = {
+                        "human_verification": "verification_required",
+                        "session_expired": "session_expired",
+                        "authentication_required": "auth",
+                    }[exc.signal.reason]
                     report.interaction = exc.signal.model_dump()
+                except ProviderOperationError as exc:
+                    signal = exc.signal
+                    report.ok, report.error = False, signal.reason
+                    report.error_kind = "auth" if signal.reason == "unauthorized" else signal.reason
+                    report.retry_after = signal.retry_after
+                    report.operation = signal.model_dump()
                 except TimeoutError as exc:
                     failure = exc
                     report.ok, report.error = False, "delai_depasse"
@@ -703,6 +721,7 @@ class SearchEngine:
                 metrics.cache_misses += 1
             if resume is not None and self.breaker.state(instance.id)["last_failure_kind"] in {
                 "verification_required",
+                "session_expired",
                 "auth",
             }:
                 # L'action explicite permet une seule sonde après validation ;

@@ -111,9 +111,12 @@ class Settings(BaseModel):
 
     flaresolverr_enabled: bool = False
     flaresolverr_url: str = "http://flaresolverr:8191/v1"
-    flaresolverr_timeout_ms: int = 20000
-    flaresolverr_max_concurrency: int = 1
+    flaresolverr_timeout_ms: int = Field(20000, ge=1, le=60000)
+    flaresolverr_max_concurrency: int = Field(1, ge=1, le=16)
     flaresolverr_allowed_hosts: tuple[str, ...] = ()
+    # Adresse du filtre imposé au navigateur, vue de FlareSolverr. Vide :
+    # l'adresse du bridge sur le réseau qu'ils partagent, port 8788.
+    flaresolverr_proxy_url: str = ""
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
@@ -145,6 +148,23 @@ class Settings(BaseModel):
         if parts.query or parts.fragment or parts.username:
             raise ValueError("URL sans identifiants ni paramètres attendue")
         return value.rstrip("/")
+
+    @field_validator("flaresolverr_proxy_url")
+    @classmethod
+    def _proxy_url(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        parts = urlsplit(value.strip())
+        if (
+            parts.scheme != "http"
+            or not parts.hostname
+            or parts.port is None
+            or parts.username
+            or parts.path not in ("", "/")
+            or parts.query
+        ):
+            raise ValueError("adresse attendue : http://nom:port")
+        return value.strip().rstrip("/")
 
     @property
     def profiles_target(self) -> Path:

@@ -2,31 +2,35 @@
 
 Règles, pour le noyau comme pour les fournisseurs :
 
-- le navigateur ne sert qu'à exécuter JavaScript. Une page qui demande une
-  vérification humaine, un 401, un 403 ou un 429 n'y est pas envoyée, et un
-  défi que FlareSolverr aurait résolu de lui-même est écarté ;
+- le navigateur ne sert qu'à exécuter JavaScript sur une page HTML publique,
+  obtenue en 200 par un GET anonyme. Une vérification humaine, un 401, un 403 ou
+  un 429 ne lui sont pas confiés, et un défi que FlareSolverr aurait résolu de
+  lui-même est écarté ;
 - aucun cookie, en-tête ou secret n'est transmis, aucune session n'est créée ;
-- chaque instance de fournisseur ne peut demander que ses propres domaines,
-  éventuellement restreints par ``FLARESOLVERR_ALLOWED_HOSTS``.
-
-Le navigateur a sa propre résolution DNS et suit seul ses redirections et ses
-sous-ressources : ces contrôles ne remplacent pas un filtrage réseau.
+- tout son trafic passe par le filtre du bridge (``render_proxy``), qui
+  n'accepte que les domaines de l'instance demandeuse, éventuellement
+  restreints par ``FLARESOLVERR_ALLOWED_HOSTS``. Un rendu dont la page n'est
+  pas passée par le filtre est jeté.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
+import socket
 import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
+from ddl_bridge.net import safety
 from ddl_bridge.net.http import (
     DomainLimiter,
     Fetched,
@@ -34,17 +38,19 @@ from ddl_bridge.net.http import (
     RateLimited,
     ResponseTooLarge,
     SafeHttp,
+    parse_retry_after,
     queued_time,
 )
-from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches, resolve_host
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.pages import challenge_page, has_password_field
-from ddl_bridge.sdk.render import RenderResult, RenderStatus
+from ddl_bridge.resolve.render_proxy import CHECK_HOST, DEFAULT_PORT, Lease, RenderProxy
+from ddl_bridge.sdk.rendering import RenderCapability, RenderFailure, RenderResult
 from ddl_bridge.search.health import CircuitBreaker, Ticket
 
 log = logging.getLogger("ddl_bridge.renderer")
 
-PAGE_BYTES = 512 * 1024
-RENDERED_BYTES = 4 * 1024 * 1024
+MAX_HTML = 512 * 1024  # DOM rendu remis au plugin
+MAX_ENVELOPE = 2 * 1024 * 1024  # réponse de FlareSolverr
 MIN_RENDER_SECONDS = 1.0  # en dessous, ne pas lancer un navigateur pour rien
 # Entre le délai donné au navigateur et l'échéance de l'appelant : FlareSolverr
 # doit pouvoir dire qu'il a dépassé, et le bridge conclure avant d'être annulé.
@@ -52,11 +58,76 @@ MARGIN_SECONDS = 1.0
 GRACE_SECONDS = 0.7  # attente de la réponse au-delà du délai du navigateur
 CIRCUIT = "flaresolverr"
 SOLVED = "challenge solved"  # message de FlareSolverr quand il a passé un défi
+PAUSE_AFTER_429 = 30
+HTML_TYPES = ("text/html", "application/xhtml+xml")
+_NOT_THE_SOURCE = frozenset({"session_non_transmise", "page_trop_volumineuse", "pas_du_html"})
+# Un paramètre qui ressemble à un secret ne part pas vers le navigateur.
+_SECRET_PARAMETER = re.compile(
+    r"(^|[_-])(token|session|sessionid|sid|auth|authorization|apikey|api_key|passkey|"
+    r"password|passwd|pwd|secret|jwt|signature)($|[_-])|^key$",
+    re.IGNORECASE,
+)
+
+
+class Verdict(StrEnum):
+    """Ce qu'un rendu a donné, pour les bilans du bridge. Le plugin, lui, reçoit
+    un ``RenderResult`` avec sa ``RenderFailure``."""
+
+    OK = "ok"
+    DISABLED = "disabled"
+    NOT_ALLOWED = "not_allowed"
+    INTERACTION_REQUIRED = "interaction_required"
+    AUTH_REQUIRED = "auth_required"
+    FORBIDDEN = "forbidden"
+    RATE_LIMITED = "rate_limited"
+    ERROR = "error"  # la page, pas le service
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+    INVALID_RESPONSE = "invalid_response"
+
 
 # Ces échecs tiennent au service de rendu, pas à la page demandée.
-_SERVICE_FAILURES = frozenset(
-    {RenderStatus.UNAVAILABLE, RenderStatus.TIMEOUT, RenderStatus.INVALID_RESPONSE}
-)
+_SERVICE_FAILURES = frozenset({Verdict.UNAVAILABLE, Verdict.TIMEOUT, Verdict.INVALID_RESPONSE})
+_REFUSED = frozenset({Verdict.DISABLED, Verdict.NOT_ALLOWED})
+_FAILURE_OF = {
+    Verdict.DISABLED: RenderFailure.DISABLED,
+    Verdict.NOT_ALLOWED: RenderFailure.DESTINATION_DENIED,
+    Verdict.INTERACTION_REQUIRED: RenderFailure.HUMAN_VERIFICATION,
+    Verdict.AUTH_REQUIRED: RenderFailure.AUTHENTICATION_REQUIRED,
+    Verdict.FORBIDDEN: RenderFailure.HTTP_ERROR,
+    Verdict.RATE_LIMITED: RenderFailure.RATE_LIMITED,
+    Verdict.ERROR: RenderFailure.HTTP_ERROR,
+    Verdict.TIMEOUT: RenderFailure.TIMEOUT,
+    Verdict.UNAVAILABLE: RenderFailure.UNAVAILABLE,
+    Verdict.INVALID_RESPONSE: RenderFailure.INVALID_RESPONSE,
+}
+_FAILURE_BY_DETAIL = {
+    "allow_render_absent": RenderFailure.INSTANCE_DENIED,
+    "configuration_rechargee": RenderFailure.INSTANCE_DENIED,
+    "filtre_non_traverse": RenderFailure.UNSAFE_EGRESS,
+    "filtre_indisponible": RenderFailure.UNSAFE_EGRESS,
+    "page_non_chargee": RenderFailure.UNAVAILABLE,
+    "page_trop_volumineuse": RenderFailure.TOO_LARGE,
+    "pas_du_html": RenderFailure.NOT_HTML,
+}
+
+
+@dataclass(frozen=True)
+class Outcome:
+    verdict: Verdict
+    detail: str = ""
+    url: str = ""
+    html: str = field(default="", repr=False)
+    status: int | None = None  # annoncé par le navigateur
+    retry_after: float | None = None
+    truncated: bool = False
+    solved: bool = False
+
+    @property
+    def failure(self) -> RenderFailure | None:
+        if self.verdict is Verdict.OK:
+            return None
+        return _FAILURE_BY_DETAIL.get(self.detail, _FAILURE_OF[self.verdict])
 
 
 class RenderTrace:
@@ -65,26 +136,26 @@ class RenderTrace:
 
     def __init__(self, deadline: float | None = None) -> None:
         self.deadline = deadline
-        self.outcomes: dict[str, RenderStatus] = {}  # adresse → dernier verdict
+        self.outcomes: dict[str, Verdict] = {}  # adresse → dernier verdict
         self.service: set[str] = set()  # échecs du service ou de la configuration
         self.retry_after: float | None = None
         self.interrupted = False  # coupé par le délai pendant que le navigateur travaillait
 
-    def record(self, url: str, status: RenderStatus, *, service: bool) -> None:
-        self.outcomes[url] = status
-        if service and status is not RenderStatus.OK:
+    def record(self, url: str, verdict: Verdict, *, service: bool) -> None:
+        self.outcomes[url] = verdict
+        if service and verdict is not Verdict.OK:
             self.service.add(url)
         else:
             self.service.discard(url)
 
-    def statuses(self) -> set[RenderStatus]:
-        return set(self.outcomes.values()) - {RenderStatus.OK}
+    def statuses(self) -> set[Verdict]:
+        return set(self.outcomes.values()) - {Verdict.OK}
 
-    def source_statuses(self) -> set[RenderStatus]:
+    def source_statuses(self) -> set[Verdict]:
         """Ce que la source elle-même a opposé, directement ou au navigateur."""
-        return {v for k, v in self.outcomes.items() if k not in self.service} - {RenderStatus.OK}
+        return {v for k, v in self.outcomes.items() if k not in self.service} - {Verdict.OK}
 
-    def service_statuses(self) -> set[RenderStatus]:
+    def service_statuses(self) -> set[Verdict]:
         return {self.outcomes[k] for k in self.service}
 
 
@@ -101,15 +172,6 @@ def rendering(deadline: float | None, trace: RenderTrace | None = None) -> Itera
         yield trace
     finally:
         _TRACE.reset(token)
-
-
-@dataclass(frozen=True)
-class Reply:
-    status: RenderStatus
-    url: str = ""
-    html: str = ""
-    detail: str = ""
-    solved: bool = False
 
 
 class FlareSolverr:
@@ -139,53 +201,63 @@ class FlareSolverr:
         response = await self.http.post(
             self.endpoint, json_body=payload, max_bytes=max_bytes, follow_redirects=False
         )
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            if response.status == 200:
+                raise
+            data = {}  # une erreur sans corps lisible : le statut suffit
         if not isinstance(data, dict):
             raise ValueError("réponse inattendue")
         return response.status, data
 
-    async def request(self, url: str, max_timeout_ms: int, grace: float = 5.0) -> Reply:
+    async def request(
+        self, url: str, max_timeout_ms: int, grace: float = 5.0, proxy: str = ""
+    ) -> Outcome:
+        payload: dict[str, Any] = {
+            "cmd": "request.get",
+            "url": url,
+            "maxTimeout": max_timeout_ms,
+            "disableMedia": True,
+        }
+        if proxy:
+            payload["proxy"] = {"url": proxy}
         try:
             status, data = await asyncio.wait_for(
-                self.command(
-                    {
-                        "cmd": "request.get",
-                        "url": url,
-                        "maxTimeout": max_timeout_ms,
-                        "disableMedia": True,
-                    },
-                    RENDERED_BYTES,
-                ),
-                max_timeout_ms / 1000 + grace,
+                self.command(payload, MAX_ENVELOPE), max_timeout_ms / 1000 + grace
             )
         except TimeoutError:
-            return Reply(RenderStatus.TIMEOUT, detail="service_sans_reponse")
+            return Outcome(Verdict.TIMEOUT, "service_sans_reponse")
         except ResponseTooLarge:  # la page, pas le service
-            return Reply(RenderStatus.ERROR, detail="page_trop_volumineuse")
+            return Outcome(Verdict.ERROR, "page_trop_volumineuse", truncated=True)
         except FetchError as exc:
-            late = "Timeout" in str(exc)
-            return Reply(
-                RenderStatus.TIMEOUT if late else RenderStatus.UNAVAILABLE,
-                detail="service_sans_reponse" if late else "service_injoignable",
-            )
+            if "Timeout" in str(exc):
+                return Outcome(Verdict.TIMEOUT, "service_sans_reponse")
+            return Outcome(Verdict.UNAVAILABLE, "service_injoignable")
         except (BlockedDestination, OSError):
-            return Reply(RenderStatus.UNAVAILABLE, detail="service_injoignable")
+            return Outcome(Verdict.UNAVAILABLE, "service_injoignable")
         except ValueError:
-            return Reply(RenderStatus.INVALID_RESPONSE, detail="reponse_illisible")
+            return Outcome(Verdict.INVALID_RESPONSE, "reponse_illisible")
         message = str(data.get("message") or "")
         if data.get("status") == "error":
             if "Timeout after" in message:
-                return Reply(RenderStatus.TIMEOUT, detail="delai_du_navigateur")
+                return Outcome(Verdict.TIMEOUT, "delai_du_navigateur")
             if "has blocked this request" in message:
-                return Reply(RenderStatus.FORBIDDEN, detail="bloque_par_le_site")
-            return Reply(RenderStatus.ERROR, detail="page_non_chargee")
+                return Outcome(Verdict.FORBIDDEN, "bloque_par_le_site", status=403)
+            return Outcome(Verdict.ERROR, "page_non_chargee")
+        if status >= 400:
+            return Outcome(Verdict.UNAVAILABLE, "service_en_erreur")
         solution = data.get("solution")
         if status != 200 or data.get("status") != "ok" or not isinstance(solution, dict):
-            return Reply(RenderStatus.INVALID_RESPONSE, detail="contrat_non_respecte")
+            return Outcome(Verdict.INVALID_RESPONSE, "contrat_non_respecte")
         final, html = solution.get("url"), solution.get("response")
         if not isinstance(final, str) or not isinstance(html, str):
-            return Reply(RenderStatus.INVALID_RESPONSE, detail="contrat_non_respecte")
-        return Reply(RenderStatus.OK, final, html, solved=SOLVED in message.lower())
+            return Outcome(Verdict.INVALID_RESPONSE, "contrat_non_respecte")
+        seen = solution.get("status")
+        seen = seen if type(seen) is int and 100 <= seen <= 599 else None
+        return Outcome(
+            Verdict.OK, url=final, html=html, status=seen, solved=SOLVED in message.lower()
+        )
 
     async def close(self) -> None:
         await self.http.close()
@@ -206,8 +278,8 @@ class _Usage:
 
 
 class RenderService:
-    """Le rendu partagé : un service, une file, un coupe-circuit, et pour chaque
-    instance de fournisseur un accès limité à ses domaines."""
+    """Le rendu partagé : un service, une file, un coupe-circuit, un filtre, et
+    pour chaque instance de fournisseur un accès limité à ses domaines."""
 
     def __init__(
         self,
@@ -216,12 +288,20 @@ class RenderService:
         allowed_hosts: tuple[str, ...] = (),
         limiter: DomainLimiter | None = None,
         breaker: CircuitBreaker | None = None,
+        proxy_url: str = "",
     ) -> None:
         self.backend = backend
         self.allowed_hosts = allowed_hosts  # restriction globale facultative
         self.limiter = limiter or DomainLimiter()
         self.breaker = breaker or CircuitBreaker(threshold=3, cooldown=60, max_cooldown=600)
-        self._semaphore = asyncio.Semaphore(backend.concurrency if backend else 1)
+        lanes = backend.concurrency if backend else 1
+        self._lanes: asyncio.Queue[int] = asyncio.Queue()
+        for lane in range(lanes):
+            self._lanes.put_nowait(lane)
+        parts = urlsplit(proxy_url)
+        port = DEFAULT_PORT if parts.port is None else parts.port
+        self.proxy = RenderProxy(parts.hostname or "", port, lanes)
+        self._pending: set[asyncio.Task] = set()
         self.in_flight = 0
         self.waiting = 0
         self.usage: dict[str, _Usage] = {}
@@ -231,10 +311,8 @@ class RenderService:
     def enabled(self) -> bool:
         return self.backend is not None
 
-    def scoped(
-        self, provider: str, policy: HostPolicy, allow_render: bool, http: SafeHttp
-    ) -> ScopedRenderer:
-        return ScopedRenderer(self, provider, policy, allow_render, http)
+    def scoped(self, provider: str, policy: HostPolicy, allow_render: bool) -> ScopedRenderer:
+        return ScopedRenderer(self, provider, policy, allow_render)
 
     def restriction_allows(self, host: str) -> bool:
         return not self.allowed_hosts or any(host_matches(host, d) for d in self.allowed_hosts)
@@ -263,6 +341,8 @@ class RenderService:
             "timeout_ms": backend.timeout_ms if backend else 0,
             "max_concurrency": backend.concurrency if backend else 0,
             "global_restriction": list(self.allowed_hosts),
+            "filter": self.proxy.address,
+            "filter_refused_peer": self.proxy.refused_peer,
             "requests": calls,
             "rendered": rendered,
             "errors": sum(u.errors for u in self.usage.values()),
@@ -299,15 +379,81 @@ class RenderService:
         }
 
     async def close(self) -> None:
+        if self._pending:  # chacun est borné par le délai du navigateur
+            await asyncio.gather(*self._pending, return_exceptions=True)
+        await self.proxy.close()
         if self.backend is not None:
             await self.backend.close()
+
+    # -- une voie de rendu ----------------------------------------------
+
+    async def take_lane(self, timeout: float | None) -> int:
+        self.waiting += 1
+        try:
+            return await asyncio.wait_for(self._lanes.get(), timeout)
+        finally:
+            self.waiting -= 1
+
+    def free_lane(self, lane: int) -> None:
+        self._lanes.put_nowait(lane)
+
+    async def through_filter(
+        self, lane: int, lease: Lease, url: str, budget: int, grace: float
+    ) -> Outcome:
+        """Une demande à FlareSolverr, filtrée. La voie n'est rendue qu'à la fin
+        de la demande : un appelant annulé n'arrête pas le navigateur distant,
+        mais lui ferme aussitôt le réseau."""
+        backend = self.backend
+        if backend is None:  # pragma: no cover - déjà refusé
+            self.free_lane(lane)
+            return Outcome(Verdict.DISABLED, "rendu_desactive")
+        try:
+            proxy = await self.open_filter(lane, lease)
+        except (OSError, TimeoutError):
+            self.free_lane(lane)
+            return Outcome(Verdict.UNAVAILABLE, "filtre_indisponible")
+        except BaseException:
+            self.free_lane(lane)
+            raise
+        task = asyncio.create_task(backend.request(url, budget, grace, proxy))
+        self.in_flight += 1
+        self._pending.add(task)
+
+        def finished(done: asyncio.Task) -> None:
+            self._pending.discard(done)
+            self.in_flight -= 1
+            self.proxy.release(lane)
+            self.free_lane(lane)
+            if not done.cancelled():
+                done.exception()  # collecte une demande abandonnée
+
+        task.add_done_callback(finished)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self.proxy.release(lane)
+            raise
+
+    async def open_filter(self, lane: int, lease: Lease) -> str:
+        """L'adresse du filtre à donner à FlareSolverr pour cette voie."""
+        backend = self.backend
+        assert backend is not None
+        addresses = await asyncio.wait_for(safety.resolve_host(backend.host, backend.port), 5)
+        lease.peers = frozenset(addresses)
+        lease.refused_port = (backend.host.lower(), backend.port)
+        await self.proxy.start()
+        host = self.proxy.host or await asyncio.to_thread(
+            _local_address, addresses[0], backend.port
+        )
+        self.proxy.open(lane, lease)
+        return self.proxy.url(host, lane)
 
     # -- diagnostic -------------------------------------------------------
 
     async def self_test(self) -> dict[str, Any]:
-        """Résolution, connexion, API, exécution réelle de JavaScript et retour
-        du résultat, chacun à part. La page est fabriquée par le bridge et ne
-        demande aucun accès à l'extérieur."""
+        """Résolution, connexion, API, passage par le filtre, exécution réelle
+        de JavaScript et retour du résultat, chacun à part. La page est fabriquée
+        par le bridge et ne demande aucun accès à l'extérieur."""
         steps: list[dict[str, Any]] = []
         result: dict[str, Any] = {"ok": False, "steps": steps, "at": int(time.time())}
 
@@ -326,7 +472,7 @@ class RenderService:
 
     async def _self_test(self, backend: FlareSolverr, step) -> None:
         try:
-            await asyncio.wait_for(resolve_host(backend.host, backend.port), 5)
+            await asyncio.wait_for(safety.resolve_host(backend.host, backend.port), 5)
         except (OSError, TimeoutError):
             step("dns", False, f"nom « {backend.host} » introuvable")
             return
@@ -354,48 +500,61 @@ class RenderService:
             "api", compatible, f"version {version}" if compatible else "contrat /v1 absent"
         ):
             return
-        # Le jeton n'existe qu'après exécution du script : l'adresse contient
-        # ses deux moitiés séparées.
+        # Le jeton n'existe qu'après exécution du script : la page contient ses
+        # deux moitiés séparées.
         left, right = secrets.token_hex(4), secrets.token_hex(4)
         page = (
             "<title>ddl</title><div id=r></div><script>document.getElementById('r')"
             f".textContent='{left}'+'-'+'{right}'</script>"
         )
-        url = "data:text/html," + quote(page)
+        lease = Lease(allows=lambda host: False, check_page=page.encode())
         try:
-            await asyncio.wait_for(self._semaphore.acquire(), backend.timeout_ms / 1000)
+            lane = await self.take_lane(backend.timeout_ms / 1000)
         except TimeoutError:
             step("rendu", False, "file_d_attente")
             return
-        try:
-            reply = await backend.request(url, backend.timeout_ms)
-        finally:
-            self._semaphore.release()
-        if not step("rendu", reply.status is RenderStatus.OK, reply.detail):
-            return
-        step(
-            "javascript",
-            f">{left}-{right}<" in reply.html,
-            "script exécuté" if f">{left}-{right}<" in reply.html else "script non exécuté",
+        outcome = await self.through_filter(
+            lane, lease, f"http://{CHECK_HOST}/", backend.timeout_ms, 5.0
         )
+        if outcome.detail == "filtre_indisponible":
+            step("filtre", False, f"le port {self.proxy.port} du filtre est indisponible")
+            return
+        if CHECK_HOST not in lease.seen:
+            refused = self.proxy.refused_peer
+            detail = (
+                f"connexion refusée depuis {refused}, qui n'est pas FlareSolverr"
+                if refused
+                else f"FlareSolverr n'a pas joint le filtre du bridge ({self.proxy.address})"
+            )
+            step("filtre", False, detail)
+            return
+        step("filtre", True, self.proxy.address)
+        if not step("rendu", outcome.verdict is Verdict.OK, outcome.detail):
+            return
+        ran = f">{left}-{right}<" in outcome.html
+        step("javascript", ran, "script exécuté" if ran else "script non exécuté")
+
+
+@dataclass
+class _Call:
+    """Où en est un rendu, et à qui revient son échec."""
+
+    browsing: bool = False
+    service_fault: bool = False
+    blocked: tuple[str, ...] = ()  # hôtes que le filtre a refusés
 
 
 class ScopedRenderer:
-    """L'accès au rendu d'une instance de fournisseur."""
+    """L'accès au rendu d'une instance de fournisseur (``context.renderer``)."""
 
     def __init__(
-        self,
-        service: RenderService,
-        provider: str,
-        policy: HostPolicy,
-        allow_render: bool,
-        http: SafeHttp,
+        self, service: RenderService, provider: str, policy: HostPolicy, allow_render: bool
     ) -> None:
         self.service = service
         self.provider = provider
-        self.policy = policy
+        # Jamais « tout domaine public » : sans liste, rien n'est permis.
+        self.policy = HostPolicy(policy.allowed_domains or (), policy.private_hosts)
         self.allow_render = allow_render
-        self.http = http
         self.revoked = False  # instance retirée ou remplacée
 
     def revoke(self) -> None:
@@ -405,13 +564,8 @@ class ScopedRenderer:
         return self.service.enabled and self.allow_render and not self.revoked
 
     def allows(self, url: str) -> bool:
-        if not self.available():
-            return False
-        try:
-            host = self.policy.check_url(url)
-        except BlockedDestination:
-            return False
-        return self.service.restriction_allows(host)
+        """Contrôle immédiat, sans DNS : cette adresse peut-elle être demandée ?"""
+        return self._refusal(url) is None
 
     def note_refusal(self, url: str) -> None:
         """Un rendu qui aurait été utile et n'est pas permis : la console le montre."""
@@ -420,124 +574,148 @@ class ScopedRenderer:
             usage.refusals[refused.detail] += 1
             log.info("rendu pour %s : refusé (%s)", self.provider, refused.detail)
 
-    async def render(self, url: str, *, probe: Fetched | None = None) -> RenderResult:
+    async def capability(self, url: str) -> RenderCapability:
+        """Configuration et DNS ; FlareSolverr n'est pas contacté."""
+        refused = self._refusal(url) or await self._address_refusal(url)
+        if refused:
+            return RenderCapability(False, refused.failure)
+        return RenderCapability(True)
+
+    async def render(self, source: Fetched) -> RenderResult:
         usage = self.service.usage.setdefault(self.provider, _Usage())
         usage.requests += 1
         trace = _TRACE.get()
         started = time.monotonic()
         call = _Call()
         try:
-            result = await self._render(url, probe, trace, call)
+            outcome = await self._render(source, trace, call)
         except asyncio.CancelledError:
-            # Annulé pendant la demande directe : la source est lente, pas le rendu.
             if call.browsing:
                 usage.timeouts += 1
-                usage.outcomes[RenderStatus.TIMEOUT.value] += 1
+                usage.outcomes[RenderFailure.TIMEOUT.value] += 1
                 if trace is not None:
                     trace.interrupted = True
-                    trace.record(url, RenderStatus.TIMEOUT, service=True)
+                    trace.record(source.url, Verdict.TIMEOUT, service=True)
             raise
         elapsed = int((time.monotonic() - started) * 1000)
         if trace is not None:
-            trace.record(url, result.status, service=call.service_fault)
-        usage.outcomes[result.status.value] += 1
-        if result.status is RenderStatus.OK:
+            trace.record(source.url, outcome.verdict, service=call.service_fault)
+            trace.retry_after = outcome.retry_after or trace.retry_after
+        failure = outcome.failure
+        name = failure.value if failure else "ok"
+        usage.outcomes[name] += 1
+        if outcome.verdict is Verdict.OK:
             usage.rendered += 1
             usage.total_ms += elapsed
-        elif result.status in (RenderStatus.DISABLED, RenderStatus.NOT_ALLOWED):
-            usage.refusals[result.detail] += 1
-        elif result.status is RenderStatus.TIMEOUT:
+        elif outcome.verdict in _REFUSED:
+            usage.refusals[outcome.detail] += 1
+        elif outcome.verdict is Verdict.TIMEOUT:
             usage.timeouts += 1
         else:
             usage.errors += 1
         usage.last = {
-            "status": result.status.value,
-            "detail": result.detail,
-            "host": _host(url),
+            "status": name,
+            "detail": outcome.detail,
+            "host": _host(source.url),
             "duration_ms": elapsed,
             "at": int(time.time()),
+            "blocked_hosts": list(call.blocked),
         }
-        if not result.ok:
-            log.info("rendu pour %s : %s (%s)", self.provider, result.status, result.detail)
-        return result
+        result = RenderResult(
+            source.status,
+            outcome.status,
+            duration_ms=elapsed,
+            failure=failure,
+            retry_after=outcome.retry_after,
+            truncated=outcome.truncated,
+        )
+        if failure is not None:
+            log.info("rendu pour %s : %s (%s)", self.provider, name, outcome.detail)
+            return result
+        return replace(
+            result, final_url=outcome.url, content=outcome.html.encode(), content_type="text/html"
+        )
 
-    async def _render(
-        self, url: str, probe: Fetched | None, trace: RenderTrace | None, call: _Call
-    ) -> RenderResult:
+    async def _render(self, source: Fetched, trace: RenderTrace | None, call: _Call) -> Outcome:
+        url = source.url
         if refused := self._refusal(url):
             call.service_fault = True
             return refused
+        if refused := _direct_refusal(source):
+            # La demande du plugin n'était pas présentable au navigateur : rien
+            # n'est reproché à la source.
+            call.service_fault = refused.detail in _NOT_THE_SOURCE
+            return refused
         if refused := await self._address_refusal(url):
-            call.service_fault = refused.status is RenderStatus.NOT_ALLOWED
+            call.service_fault = refused.verdict is Verdict.NOT_ALLOWED
             return refused
         try:
             self.service.limiter.check(_host(url))
-            # Une réponse obtenue pour une autre adresse ne dit rien de celle-ci.
-            if probe is None or probe.url != url:
-                probe = await self.http.get(url, max_bytes=PAGE_BYTES, truncate=True)
-                # Une redirection qui ajoute des paramètres peut y avoir mis un
-                # jeton de session : le navigateur reçoit l'adresse demandée.
-                if not _adds_parameters(url, probe.url):
-                    url = probe.url
         except RateLimited as exc:
-            if trace is not None:
-                trace.retry_after = exc.retry_after
-            return RenderResult(RenderStatus.RATE_LIMITED, detail="limite_de_debit")
-        except BlockedDestination:
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="redirection_interdite")
-        except FetchError:
-            return RenderResult(RenderStatus.ERROR, detail="page_injoignable")
-        if refused := _direct_refusal(probe):
-            return refused
-        if refused := self._refusal(url):
-            call.service_fault = True
-            return refused
-        return await self._browse(url, probe, trace, call)
+            return Outcome(Verdict.RATE_LIMITED, "limite_de_debit", retry_after=exc.retry_after)
+        return await self._browse(source, trace, call)
 
-    def _refusal(self, url: str) -> RenderResult | None:
+    def _refusal(self, url: str) -> Outcome | None:
         if self.revoked:
-            return RenderResult(RenderStatus.DISABLED, detail="configuration_rechargee")
-        if not self.service.enabled:
-            return RenderResult(RenderStatus.DISABLED, detail="rendu_desactive")
+            return Outcome(Verdict.DISABLED, "configuration_rechargee")
         if not self.allow_render:
-            return RenderResult(RenderStatus.DISABLED, detail="allow_render_absent")
+            return Outcome(Verdict.DISABLED, "allow_render_absent")
+        if not self.service.enabled:
+            return Outcome(Verdict.DISABLED, "rendu_desactive")
         try:
             host = self.policy.check_url(url)
-        except BlockedDestination:
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="domaine_du_fournisseur")
+            parts = urlsplit(url)
+            port = parts.port
+        except (BlockedDestination, ValueError):
+            return Outcome(Verdict.NOT_ALLOWED, "domaine_du_fournisseur")
         backend = self.service.backend
         if backend is not None and _address(url) == (backend.host, backend.port):
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="adresse_du_service")
+            return Outcome(Verdict.NOT_ALLOWED, "adresse_du_service")
         if not self.service.restriction_allows(host):
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="restriction_globale")
+            return Outcome(Verdict.NOT_ALLOWED, "restriction_globale")
+        if host not in self.policy.private_hosts and port not in (None, 80, 443):
+            return Outcome(Verdict.NOT_ALLOWED, "port_non_autorise")
+        if parts.fragment or any(
+            _SECRET_PARAMETER.search(name)
+            for name, _ in parse_qsl(parts.query, keep_blank_values=True)
+        ):
+            return Outcome(Verdict.NOT_ALLOWED, "parametre_sensible")
         return None
 
-    async def _address_refusal(self, url: str) -> RenderResult | None:
+    def _filter_allows(self, host: str) -> bool:
+        """Toute demande du navigateur, page comme sous-ressource."""
+        literal = f"[{host}]" if ":" in host else host
+        try:
+            checked = self.policy.check_url(f"http://{literal}/")
+        except (BlockedDestination, ValueError):
+            return False
+        return not self.revoked and self.service.restriction_allows(checked)
+
+    async def _address_refusal(self, url: str) -> Outcome | None:
         """Aucune destination interne non déclarée par l'instance."""
         host, port = _address(url)
         try:
             HostPolicy(None, self.policy.private_hosts).check_ips(
-                host, await resolve_host(host, port)
+                host, await asyncio.wait_for(safety.resolve_host(host, port), 5)
             )
         except BlockedDestination:
-            return RenderResult(RenderStatus.NOT_ALLOWED, detail="adresse_interdite")
-        except OSError:
-            return RenderResult(RenderStatus.ERROR, detail="nom_introuvable")
+            return Outcome(Verdict.NOT_ALLOWED, "adresse_interdite")
+        except (OSError, TimeoutError):
+            return Outcome(Verdict.ERROR, "nom_introuvable")
         return None
 
-    async def _browse(
-        self, url: str, probe: Fetched, trace: RenderTrace | None, call: _Call
-    ) -> RenderResult:
+    async def _browse(self, source: Fetched, trace: RenderTrace | None, call: _Call) -> Outcome:
         service = self.service
         backend = service.backend
         if backend is None:  # pragma: no cover - déjà refusé
             call.service_fault = True
-            return RenderResult(RenderStatus.DISABLED, detail="rendu_desactive")
+            return Outcome(Verdict.DISABLED, "rendu_desactive")
+        url = source.url
         deadline = trace.deadline if trace else None
         ticket = service.breaker.acquire(CIRCUIT)
         if ticket is None:
             call.service_fault = True
-            return RenderResult(RenderStatus.UNAVAILABLE, detail="service_suspendu")
+            return Outcome(Verdict.UNAVAILABLE, "service_suspendu")
         judged = False
         call.browsing = True
         # Le temps passé chez le service de rendu n'est pas imputé à la source.
@@ -546,124 +724,164 @@ class ScopedRenderer:
         if clock is not None:
             clock.enter()
         try:
-            left = _remaining(deadline)
-            service.waiting += 1
             try:
-                await asyncio.wait_for(service._semaphore.acquire(), left)
+                lane = await service.take_lane(_remaining(deadline))
             except TimeoutError:
                 call.service_fault = True
-                return RenderResult(RenderStatus.TIMEOUT, detail="file_d_attente")
-            finally:
-                service.waiting -= 1
-            service.in_flight += 1
-            try:
-                if refused := self._refusal(url):  # rechargé pendant l'attente
-                    call.service_fault = True
-                    return refused
-                left = _remaining(deadline)
-                budget, grace = backend.timeout_ms, 5.0
-                if left is not None:
-                    budget = min(budget, int((left - MARGIN_SECONDS) * 1000))
-                    grace = GRACE_SECONDS
-                if budget < MIN_RENDER_SECONDS * 1000:
-                    call.service_fault = True
-                    return RenderResult(RenderStatus.TIMEOUT, detail="delai_restant_insuffisant")
-                reply = await backend.request(url, budget, grace)
-            finally:
-                service.in_flight -= 1
-                service._semaphore.release()
+                return Outcome(Verdict.TIMEOUT, "file_d_attente")
+            if refused := self._refusal(url):  # rechargé pendant l'attente
+                service.free_lane(lane)
+                call.service_fault = True
+                return refused
+            left = _remaining(deadline)
+            budget = backend.timeout_ms
+            grace = min(5.0, max(1.0, budget / 1000))
+            if left is not None:
+                budget = min(budget, int((left - MARGIN_SECONDS) * 1000))
+                grace = GRACE_SECONDS
+            if left is not None and budget < min(MIN_RENDER_SECONDS * 1000, backend.timeout_ms):
+                service.free_lane(lane)
+                call.service_fault = True
+                return Outcome(Verdict.TIMEOUT, "delai_restant_insuffisant")
+            target = urlsplit(url).port
+            lease = Lease(
+                allows=self._filter_allows,
+                private_hosts=self.policy.private_hosts,
+                ports=frozenset({80, 443, target or 80}),
+            )
+            outcome = await service.through_filter(lane, lease, url, budget, grace)
+            call.blocked = tuple(sorted(lease.denied))[:8]
+            outcome = _through_the_filter(_host(url), lease, outcome)
             judged = True
-            _judge(service.breaker, ticket, reply)
+            _judge(service.breaker, ticket, outcome)
         finally:
             if clock is not None:
                 clock.leave()
             queued_time.reset(token)
             if not judged:
                 service.breaker.release(CIRCUIT, ticket)
-        return await self._accept(url, probe, reply, call)
+        return await self._accept(source, outcome, lease, call)
 
-    async def _accept(self, url: str, probe: Fetched, reply: Reply, call: _Call) -> RenderResult:
+    async def _accept(
+        self, source: Fetched, outcome: Outcome, lease: Lease, call: _Call
+    ) -> Outcome:
         """Ce qui revient du navigateur repasse les contrôles."""
-        if reply.status is not RenderStatus.OK:
-            call.service_fault = reply.status is not RenderStatus.FORBIDDEN
-            return RenderResult(reply.status, detail=reply.detail)
-        if reply.solved:
-            return RenderResult(RenderStatus.INTERACTION_REQUIRED, detail="defi_automatique_ecarte")
-        refused = self._refusal(reply.url) or await self._address_refusal(reply.url)
+        url = source.url
+        if outcome.verdict is not Verdict.OK:
+            call.service_fault = outcome.verdict is not Verdict.FORBIDDEN
+            return outcome
+        if outcome.solved:
+            return Outcome(Verdict.INTERACTION_REQUIRED, "defi_automatique_ecarte")
+        refused = self._refusal(outcome.url) or await self._address_refusal(outcome.url)
+        if refused is None and _host(outcome.url) in lease.denied:
+            refused = Outcome(Verdict.NOT_ALLOWED, "adresse_interdite")
         if refused:
             call.service_fault = True
-            return RenderResult(refused.status, detail=f"apres_redirection_{refused.detail}")
-        if challenge_page(200, {}, reply.html):
-            return RenderResult(RenderStatus.INTERACTION_REQUIRED, detail="verification_humaine")
-        direct = probe.body[:PAGE_BYTES].decode("utf-8", errors="replace")
-        moved = urlsplit(reply.url).path != urlsplit(url).path
-        if moved and has_password_field(reply.html) and not has_password_field(direct):
-            # Le navigateur n'a pas la session : la page de connexion n'est pas
+            return Outcome(
+                refused.verdict, f"apres_redirection_{refused.detail}", status=outcome.status
+            )
+        status = outcome.status
+        if status == 429:
+            self.service.limiter.pause(_host(url), PAUSE_AFTER_429)
+            return Outcome(Verdict.RATE_LIMITED, "http_429", status=status)
+        if status is not None and status != 200:
+            return Outcome(Verdict.ERROR, f"http_{status}", status=status)
+        html = outcome.html
+        if len(html.encode("utf-8", errors="replace")) > MAX_HTML:
+            call.service_fault = True
+            return Outcome(Verdict.ERROR, "page_trop_volumineuse", status=status, truncated=True)
+        if challenge_page(200, {}, html):
+            return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine", status=status)
+        moved = urlsplit(outcome.url).path != urlsplit(url).path
+        if moved and has_password_field(html) and not has_password_field(source.text()):
+            # Le navigateur n'a pas de session : la page de connexion n'est pas
             # une réponse, et ce n'est pas un refus opposé au fournisseur.
             call.service_fault = True
-            return RenderResult(RenderStatus.AUTH_REQUIRED, detail="session_non_transmise")
-        return RenderResult(RenderStatus.OK, reply.url, reply.html)
+            return Outcome(Verdict.AUTH_REQUIRED, "session_non_transmise", status=status)
+        if not html:
+            call.service_fault = True
+            return Outcome(Verdict.INVALID_RESPONSE, "page_vide", status=status)
+        return outcome
 
 
-@dataclass
-class _Call:
-    """Où en est un rendu, et à qui revient son échec."""
+def _through_the_filter(host: str, lease: Lease, outcome: Outcome) -> Outcome:
+    """Le navigateur a-t-il bien demandé la page au filtre, et qu'en a-t-il été ?"""
+    loaded = outcome.verdict in (Verdict.OK, Verdict.FORBIDDEN) or (
+        outcome.detail == "page_non_chargee"
+    )
+    if loaded and host not in lease.seen:
+        return Outcome(Verdict.UNAVAILABLE, "filtre_non_traverse")
+    if host in lease.denied and outcome.verdict is not Verdict.OK:
+        return Outcome(Verdict.NOT_ALLOWED, "adresse_interdite")
+    return outcome
 
-    browsing: bool = False
-    service_fault: bool = False
 
-
-def _adds_parameters(asked: str, final: str) -> bool:
-    def names(url: str) -> set[str]:
-        return set(parse_qs(urlsplit(url).query, keep_blank_values=True))
-
-    return bool(names(final) - names(asked))
+def _local_address(peer: str, port: int) -> str:
+    """L'adresse du bridge sur la route qui mène à FlareSolverr (rien n'est émis)."""
+    family = socket.AF_INET6 if ":" in peer else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        probe.connect((peer, port))
+        return str(probe.getsockname()[0])
 
 
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower()
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")  # comme le navigateur l'écrit
+    except UnicodeError:
+        return host
 
 
 def _address(url: str) -> tuple[str, int]:
     parts = urlsplit(url)
-    return _host(url).rstrip("."), parts.port or (443 if parts.scheme == "https" else 80)
+    return _host(url), parts.port or (443 if parts.scheme == "https" else 80)
 
 
 def _remaining(deadline: float | None) -> float | None:
     return None if deadline is None else max(0.0, deadline - time.monotonic())
 
 
-def _direct_refusal(probe: Fetched) -> RenderResult | None:
+def _direct_refusal(source: Fetched) -> Outcome | None:
     """Ce que la réponse HTTP directe interdit de confier au navigateur."""
-    html = probe.body[:PAGE_BYTES].decode("utf-8", errors="replace")
-    if challenge_page(probe.status, probe.headers, html):
-        return RenderResult(RenderStatus.INTERACTION_REQUIRED, detail="verification_humaine")
-    status = probe.status
+    html = source.body[:MAX_HTML].decode("utf-8", errors="replace")
+    if challenge_page(source.status, source.headers, html):
+        return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
+    status = source.status
     if status == 401:
-        return RenderResult(RenderStatus.AUTH_REQUIRED, detail="http_401")
+        return Outcome(Verdict.AUTH_REQUIRED, "http_401")
     if status == 403:
-        return RenderResult(RenderStatus.FORBIDDEN, detail="http_403")
+        return Outcome(Verdict.FORBIDDEN, "http_403")
     if status == 429:
-        return RenderResult(RenderStatus.RATE_LIMITED, detail="http_429")
-    if status >= 400:
-        return RenderResult(RenderStatus.ERROR, detail=f"http_{status}")
+        retry = parse_retry_after(source.headers.get("retry-after"))
+        return Outcome(Verdict.RATE_LIMITED, "http_429", retry_after=retry)
+    if status != 200:
+        return Outcome(Verdict.ERROR, f"http_{status}")
+    if not source.anonymous_get:
+        return Outcome(Verdict.AUTH_REQUIRED, "session_non_transmise")
+    if source.truncated:
+        return Outcome(Verdict.ERROR, "page_trop_volumineuse", truncated=True)
+    if source.content_type not in HTML_TYPES:
+        return Outcome(Verdict.ERROR, "pas_du_html")
     return None
 
 
-def _judge(breaker: CircuitBreaker, ticket: Ticket, reply: Reply) -> None:
+def _judge(breaker: CircuitBreaker, ticket: Ticket, outcome: Outcome) -> None:
     """Le service répond-il ? Une page qu'il n'a pas su charger ne dit ni oui ni
     non ; son silence, lui, est une panne.
     """
-    if reply.status is RenderStatus.ERROR or reply.detail == "delai_du_navigateur":
+    if outcome.verdict in (Verdict.ERROR, Verdict.NOT_ALLOWED) or (
+        outcome.detail == "delai_du_navigateur"
+    ):
         breaker.release(CIRCUIT, ticket)
-    elif reply.status in _SERVICE_FAILURES:
-        breaker.failure(CIRCUIT, reply.status.value, ticket=ticket)
+    elif outcome.verdict in _SERVICE_FAILURES:
+        breaker.failure(CIRCUIT, outcome.verdict.value, ticket=ticket)
     else:
         breaker.success(CIRCUIT, ticket)
 
 
-def renderer_from(settings, limiter: DomainLimiter) -> RenderService:
-    """``settings`` : ``ddl_bridge.config.Settings``."""
+def renderer_from(settings, limiter: DomainLimiter, *, ephemeral: bool = False) -> RenderService:
+    """``settings`` : ``ddl_bridge.config.Settings``. ``ephemeral`` : commande
+    lancée à côté d'un bridge qui occupe déjà le port du filtre."""
     backend = None
     if settings.flaresolverr_enabled and settings.flaresolverr_url:
         backend = FlareSolverr(
@@ -671,6 +889,12 @@ def renderer_from(settings, limiter: DomainLimiter) -> RenderService:
             timeout_ms=settings.flaresolverr_timeout_ms,
             concurrency=settings.flaresolverr_max_concurrency,
         )
-    return RenderService(
-        backend, allowed_hosts=settings.flaresolverr_allowed_hosts, limiter=limiter
+    service = RenderService(
+        backend,
+        allowed_hosts=settings.flaresolverr_allowed_hosts,
+        limiter=limiter,
+        proxy_url=settings.flaresolverr_proxy_url,
     )
+    if ephemeral:
+        service.proxy.port = 0
+    return service
