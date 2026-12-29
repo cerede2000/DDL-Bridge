@@ -11,6 +11,10 @@ SDK inchangé (`1.1`) : aucun plugin à adapter.
   `lab/recette_test.sh` (cinq faux sites, vrai FlareSolverr, double de RDT).
 - Journal corrélé par édition : résolution, rendu et remise.
 
+### Retour à la 0.5.0
+La 0.5.0 refuse les trois nouveaux réglages : les retirer de `providers.yaml`
+avant de revenir. Aucune migration de base.
+
 ### Corrigé pendant la revue de sécurité (rien de tout cela n'a été publié)
 - Un widget Turnstile sans clé à côté d'un widget d'essai, un jeton non factice
   ou un autre captcha ne sont plus tolérés.
