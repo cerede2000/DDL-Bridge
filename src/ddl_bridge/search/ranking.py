@@ -146,15 +146,68 @@ def default_order(release: Release) -> tuple:
     )
 
 
-def limit_groups(profile: Profile, groups: list) -> list:
-    """Limites facultatives du profil, sur une liste déjà classée."""
-    if profile.max_per_resolution:
-        counts: dict[str | None, int] = {}
+class Quota:
+    """Les places qu'accorde un profil (``max_results``, ``max_per_resolution``).
+
+    Seules les versions retenues en prennent une : une version indisponible
+    laisse la sienne à la suivante. ``per_episode`` compte chaque épisode (ou
+    pack) à part, pour qu'une recherche de saison ne perde pas d'épisodes.
+    """
+
+    def __init__(self, profile: Profile, *, per_episode: bool = False) -> None:
+        self.total = profile.max_results
+        self.per_resolution = profile.max_per_resolution
+        self.per_episode = per_episode
+        self.taken: dict[str, dict[str, int]] = {}  # lot → résolution → places prises
+
+    @property
+    def limited(self) -> bool:
+        return bool(self.total or self.per_resolution)
+
+    def _slot(self, group) -> tuple[str, str]:
+        release = group.primary.release
+        lot = f"{release.season}:{list(release.episodes)}" if self.per_episode else ""
+        return lot, release.resolution or ""
+
+    def full(self, group) -> bool:
+        lot, resolution = self._slot(group)
+        taken = self.taken.get(lot, {})
+        if self.total and sum(taken.values()) >= self.total:
+            return True
+        return bool(self.per_resolution) and taken.get(resolution, 0) >= self.per_resolution
+
+    def take(self, group) -> None:
+        lot, resolution = self._slot(group)
+        taken = self.taken.setdefault(lot, {})
+        taken[resolution] = taken.get(resolution, 0) + 1
+
+    def within(self, groups: list) -> list:
+        """Ceux qui tiendraient dans les places restantes s'ils étaient tous
+        retenus : la liste limitée, ou un majorant de ce qui reste à trouver.
+        """
+        if not self.limited:
+            return groups
+        trial = self.copy()
         kept = []
         for group in groups:
-            resolution = group.primary.release.resolution
-            counts[resolution] = counts.get(resolution, 0) + 1
-            if counts[resolution] <= profile.max_per_resolution:
+            if not trial.full(group):
+                trial.take(group)
                 kept.append(group)
-        groups = kept
-    return groups[: profile.max_results] if profile.max_results else groups
+        return kept
+
+    def copy(self) -> Quota:
+        other = Quota.__new__(Quota)
+        other.total, other.per_resolution = self.total, self.per_resolution
+        other.per_episode = self.per_episode
+        other.taken = {lot: dict(counts) for lot, counts in self.taken.items()}
+        return other
+
+    def restore(self, taken: object) -> bool:
+        """Reprend les places d'une page précédente ; faux si le contenu est illisible."""
+        if not isinstance(taken, dict) or not all(
+            isinstance(counts, dict) and all(isinstance(n, int) for n in counts.values())
+            for counts in taken.values()
+        ):
+            return False
+        self.taken = {lot: dict(counts) for lot, counts in taken.items()}
+        return True

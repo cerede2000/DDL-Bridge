@@ -61,8 +61,18 @@ choisissent parmi les résultats transmis.
 
 ## Limites
 
-`max_results` (nombre total) et `max_per_resolution`, 0 : aucune. Pour Newznab,
-elles portent sur les groupes d'éditions ; pour Stremio, sur les flux.
+`max_results` (nombre total) et `max_per_resolution`, 0 : aucune. Elles ne
+comptent que les versions réellement utilisables : une version indisponible
+laisse sa place à la suivante, dans la limite du budget de vérification.
+
+| Sortie | Ce que la limite compte |
+|---|---|
+| Newznab, recherche générale, film, série ou épisode | groupes d'éditions, sur l'ensemble de la recherche |
+| Newznab, recherche d'une saison | groupes d'éditions, **pour chaque épisode ou pack** |
+| Newznab, flux des nouveautés (sans critère) | aucune limite : il sert à découvrir |
+| Stremio | flux proposés (miroirs compris) |
+
+Les filtres du profil, eux, s'appliquent partout, flux compris.
 
 ## Vérifier
 

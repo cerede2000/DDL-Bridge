@@ -22,9 +22,10 @@ from ddl_bridge.metadata.resolver import normalize_imdb
 from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
 from ddl_bridge.parsing.traits import traits
+from ddl_bridge.profiles import Profile
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
-from ddl_bridge.search.ranking import limit_groups
+from ddl_bridge.search.ranking import Quota
 from ddl_bridge.security import same_secret
 from ddl_bridge.services import Services
 
@@ -229,7 +230,7 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
 
 
 async def usable_groups(
-    services: Services, groups: list[Group], offset: int, limit: int, pages: str
+    services: Services, groups: list[Group], offset: int, limit: int, pages: str, quota: Quota
 ) -> tuple[list[Group], int, dict]:
     """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
@@ -237,8 +238,12 @@ async def usable_groups(
     budget : les verdicts en cache sont gratuits. Une page arrêtée par le budget
     ou le délai est plus courte ; la suivante reprend à la version où elle s'est
     arrêtée, pour n'en sauter aucune.
+
+    Les limites du profil (``quota``) ne comptent que les versions remettables :
+    une version morte laisse sa place, et une version dont la place est prise
+    n'est pas vérifiée.
     """
-    cursor = _resume_at(services, groups, pages, offset)
+    cursor = _resume_at(services, groups, pages, offset, quota)
     start, previous = cursor if cursor is not None else (0, 0)
     skip = offset if cursor is None else 0
     needed = skip + limit
@@ -251,12 +256,17 @@ async def usable_groups(
     usable: list[Group] = []
     position = start
     spent = 0
-    while position < len(groups) and len(usable) < needed and spent < budget:
+    while position < len(groups) and len(usable) < needed:
+        group = groups[position]
+        if quota.full(group):
+            position += 1
+            continue
+        if spent >= budget:
+            break
         remaining_time = deadline - time.monotonic()
         if remaining_time <= 0:
             stop_reason = "timeout"
             break
-        group = groups[position]
         try:
             result = await asyncio.wait_for(
                 services.resolver.qualify(group.members, frozenset({ResolutionState.HOSTER_LINK})),
@@ -272,10 +282,11 @@ async def usable_groups(
             verdicts.setdefault(provider, Counter()).update(counts)
         if result.usable:
             usable.append(group)
+            quota.take(group)
         else:
             services.excluded.update(result.excluded)
     page = usable[skip : skip + limit]
-    remaining = len(groups) - position
+    remaining = len(quota.within(groups[position:]))
     # Le total est un majorant réel des groupes qualifiables, jamais un
     # nombre de places de pagination. Un curseur conserve le nombre réellement
     # retourné, distinct de l'offset virtuel des clients avançant de « limit ».
@@ -283,8 +294,12 @@ async def usable_groups(
     next_offset = None
     if remaining and position > start and len(usable) >= skip:
         returned = previous + len(usable)
-        next_offset = returned if page else offset + limit
-        value = json.dumps({"id": groups[position - 1].primary.id, "returned": returned})
+        # La suite avance toujours : après des pages vides, le nombre retourné
+        # reste inférieur à l'offset demandé et ferait reculer le client.
+        next_offset = returned if page and returned > offset else offset + limit
+        value = json.dumps(
+            {"id": groups[position - 1].primary.id, "returned": returned, "taken": quota.taken}
+        )
         for following in {next_offset, offset + limit} - {offset}:
             services.db.execute(
                 "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
@@ -315,7 +330,7 @@ async def usable_groups(
 
 
 def _resume_at(
-    services: Services, groups: list[Group], pages: str, offset: int
+    services: Services, groups: list[Group], pages: str, offset: int, quota: Quota
 ) -> tuple[int, int] | None:
     """Position suivant la dernière version examinée pour la page précédente."""
     if not offset:
@@ -329,13 +344,14 @@ def _resume_at(
     try:
         cursor = json.loads(row["value"])
         identity, returned = cursor["id"], cursor["returned"]
+        taken = cursor["taken"]
         if not isinstance(returned, int) or returned < 0:
             return None
     except (ValueError, KeyError, TypeError):
         return None
     for i, group in enumerate(groups):
         if group.primary.id == identity and returned <= i + 1:
-            return i + 1, returned
+            return (i + 1, returned) if quota.restore(taken) else None
     return None
 
 
@@ -345,7 +361,7 @@ def _pages_key(services: Services, mode: str, params, limit: int, groups: list[G
     # Ne pas reprendre un curseur si l'index ou l'ordre des éditions a changé.
     raw = json.dumps(
         [
-            2,
+            3,
             services.engine.fingerprint(services.arr_profile),
             mode,
             limit,
@@ -413,6 +429,17 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
         attr("language", "French")
 
 
+def quota_for(profile: Profile, query: SearchQuery | None) -> Quota:
+    """Le flux des nouveautés n'est pas limité : il sert à découvrir, et cinq
+    titres figeraient la veille de Sonarr et Radarr. Une recherche de saison
+    compte les places épisode par épisode.
+    """
+    if query is None:
+        return Quota(Profile(id=profile.id))
+    season = query.season is not None and query.episode is None
+    return Quota(profile.for_type(query.media_type), per_episode=season)
+
+
 async def search(services: Services, mode: str, params) -> Response:
     try:
         limit = min(MAX_LIMIT, max(1, int(params.get("limit") or DEFAULT_LIMIT)))
@@ -433,10 +460,9 @@ async def search(services: Services, mode: str, params) -> Response:
         search_result = await services.engine.search(profile, query)
         groups = search_result.groups
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
-    if query is not None:
-        groups = limit_groups(profile.for_type(query.media_type), groups)
+    quota = quota_for(profile, query)
     pages = _pages_key(services, mode, params, limit, groups)
-    page, total, qualification = await usable_groups(services, groups, offset, limit, pages)
+    page, total, qualification = await usable_groups(services, groups, offset, limit, pages, quota)
     request_id = uuid4().hex
     qualification.update(
         {

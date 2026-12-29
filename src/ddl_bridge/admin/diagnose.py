@@ -12,12 +12,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ddl_bridge.api.newznab import arr_title, build_query
+from ddl_bridge.api.newznab import arr_title, build_query, quota_for
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.sdk import Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
-from ddl_bridge.search.ranking import criteria, explain, limit_groups
+from ddl_bridge.search.ranking import criteria, explain
 from ddl_bridge.services import Services
 
 MAX_GROUPS = 100
@@ -154,10 +154,20 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
             if len(rejected) < MAX_REJECTED:
                 rejected.append({**_describe(item), "reasons": reasons})
     ranked = engine._finalize(kept, profile)
-    limited = limit_groups(profile, ranked)
-    groups = []
+    # Comme pour Sonarr et Radarr : une version vérifiée puis jugée inutilisable
+    # ne prend pas de place.
+    quota = quota_for(base, query)
+    groups: list[dict] = []
+    over_limit = 0
     deadline = asyncio.get_running_loop().time() + services.settings.qualify_budget_seconds
-    for position, group in enumerate(limited[:MAX_GROUPS]):
+    for group in ranked:
+        if quota.full(group):
+            over_limit += 1
+            continue
+        if len(groups) >= MAX_GROUPS:
+            quota.take(group)
+            continue
+        position = len(groups)
         primary = group.primary
         entry = {
             **_describe(primary),
@@ -168,6 +178,8 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
         }
         if position < wanted.qualify:
             entry["qualification"] = await _qualify(services, group, deadline)
+        if entry.get("qualification", {}).get("status") != "inutilisable":
+            quota.take(group)
         groups.append(entry)
     return {
         "query": query.model_dump(mode="json", exclude_none=True),
@@ -175,7 +187,7 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
         "providers": [r.report.public() for r in results],
         "groups": groups,
         "groups_total": len(ranked),
-        "groups_over_limit": len(ranked) - len(limited),
+        "groups_over_limit": over_limit,
         "rejected": rejected,
         "rejected_total": rejected_total,
         "duration_ms": int((time.monotonic() - started) * 1000),
