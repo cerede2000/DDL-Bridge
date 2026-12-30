@@ -172,11 +172,11 @@ repart des verdicts acquis.
 | D69 | Seul un 404 sur l'endpoint de capacités ouvre le mode compatible ; un refus, un 429 ou une panne gardent leur propre diagnostic. | Une erreur n'est pas la preuve que l'API n'existe pas. |
 | D70 | Les réglages `RDT_DEBRID_PROVIDER` et `RDT_SUPPORTED_HOSTERS` restent en secours, seulement s'ils sont écrits et ne contredisent pas le débrideur lu. | Migration sans casse ; un défaut du bridge ne vaut pas « AllDebrid ». |
 | D71 | La clé d'API RDT de la PR 1100 n'est pas prise en charge. | Non publiée ; la session existante suffit. |
-| D72 | **L'invariant 5 (« le bridge ne transfère aucun média ») est levé pour la lecture seulement**, sur demande explicite de l'utilisateur, et seulement avec `STREAM_CACHE_ENABLED=true`. Toujours aucun téléchargement pour la bibliothèque, ni transcodage. | Un cache local impose que les octets passent par le bridge. `CLAUDE.md` n'est pas modifié par la session. |
-| D73 | Le Stream a sa propre clé AllDebrid et ne parle jamais à RDT Client. | Séparation demandée entre lecture et téléchargement. |
+| D72 | **Historique, annulée par D86.** L'ancienne décision : **l'invariant 5 (« le bridge ne transfère aucun média ») est levé pour la lecture seulement**, sur demande explicite de l'utilisateur, et seulement avec `STREAM_CACHE_ENABLED=true`. Toujours aucun téléchargement pour la bibliothèque, ni transcodage. | Un cache local impose que les octets passent par le bridge. `CLAUDE.md` n'est pas modifié par la session. |
+| D73 | **Historique, ajustée par D88.** Le Stream a sa propre clé AllDebrid et ne parle jamais à RDT Client. | Séparation demandée entre lecture et téléchargement. |
 | D74 | Aucun déblocage pendant la recherche, ni sur `HEAD`. | Pas de résolution massive ; les quotas ne sont consommés que par une lecture. |
-| D75 | Un bloc n'est sur disque que complet ; au moindre doute sur l'identité d'un fichier, son cache est jeté. | Ne jamais mélanger les octets de deux fichiers. |
-| D76 | Une source qui ignore les plages est rendue au lecteur par redirection, sans cache. | Ne pas télécharger tout un remux pour atteindre une position. |
+| D75 | **Historique, annulée par D86.** Un bloc n'est sur disque que complet ; au moindre doute sur l'identité d'un fichier, son cache est jeté. | Ne jamais mélanger les octets de deux fichiers. |
+| D76 | **Historique pour le cache, remplacée par D86/D89.** Une source qui ignore les plages est rendue au lecteur par redirection, sans cache. | Ne pas télécharger tout un remux pour atteindre une position. |
 | D77 | Une source qui répond sans aucun lien est comptée « aucun_lien ». | La distinguer d'un compte expiré ou d'une vérification humaine. |
 
 ## D78 à D85 — préqualification des débrideurs (0.7.0, SDK 1.2)
@@ -191,3 +191,21 @@ repart des verdicts acquis.
 | D83 | « Impossible à vérifier » (débit, compte, panne, réponse illisible) rend un bilan partiel et un verdict passager ; « ne sert pas » (hébergeur, fichier absent ou ambigu) est retenu. | Une panne n'est pas un résultat vide. |
 | D84 | La taille du fichier vérifié est publiée à Sonarr/Radarr quand la source n'en annonce pas. | Elle fait partie du choix d'une édition. |
 | D85 | Les clés de cache ne changent que pour les instances qui ont la préqualification ; elles séparent alors clé et profil. | Mise à jour sans purge ni changement d'identité. |
+
+## D86 à D93 — architecture de référence (30/12/2026)
+
+**Décision approuvée du mainteneur, à implémenter.** Voir
+[ARCHITECTURE.md](ARCHITECTURE.md). La présente branche ne modifie pas le code.
+Les décisions historiques restent consultables ; elles ne priment pas sur
+la cible.
+
+| # | Décision | Raison |
+|---|---|---|
+| D86 | Rétablir l'invariant 5 sans exception. Annuler D72, D75 et la partie cache de D76. Aucun relais média, cache vidéo, préchargement ou proxy vidéo activable. | DDL Bridge est un indexeur et fournisseur de liens ; le transport est extérieur. |
+| D87 | Un moteur, un SDK, un registre ; capacités Stream/Download indépendantes par source puis qualification par lien. Les sorties restent séparées. | Aucun doublon de plugin ni de chaîne de recherche. |
+| D88 | Mutualiser les adaptateurs de débrideurs, quotas et validations dans le noyau ; D73/D79 conservent l'isolation des comptes et intentions, pas l'obligation de clients dédiés. RDT garde son traitement final compatible, Stream ne crée aucune tâche RDT. | Les fonctions génériques appartiennent au moteur, sans mélange des secrets. |
+| D89 | Le profil privé AIOStreams remet une URL compatible et des en-têtes de lecture autorisés selon le contrat du destinataire ; aucune génération MediaFlow dans Bridge. Une redirection sans octet média n'est acceptable que si compatible et nécessaire. | AIOStreams décide du proxy ; ne pas relayer ni divulguer de secrets. |
+| D90 | D85 est maintenue et étendue : métadonnées neutres partageables, décisions spécifiques à l'usage/compte/profil/politique cloisonnées, y compris les vols concurrents. | Pas de contamination entre Download et Stream, ni de rupture de GUID. |
+| D91 | D69–D71 et D81–D83 restent applicables : capacités RDT natives si présentes, sinon mode compatible ; ni clé RDT de débrideur extraite, ni repli implicite ; remise idempotente et résultats partiels. | Compatibilité avec les versions RDT existantes. |
+| D92 | Conserver la compatibilité SDK 1.0/1.1/1.2 et les interfaces centralisées renderer et préqualification. Aucun plugin réel modifié dans ce chantier. | Le contrat est stabilisé avant migration par leurs agents. |
+| D93 | Déprécier/retirer les anciens réglages et parcours de transport sans action destructive ni réactivation implicite ; les anciennes images/commits restent points de retour. | Migration maîtrisée et validation explicite avant fusion, publication ou déploiement. |

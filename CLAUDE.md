@@ -3,7 +3,11 @@
 Service Docker d'indexation, de recherche fédérée et de fourniture de liens DDL.
 Cahier des charges de référence : document privé, hors du dépôt public
 (`/mnt/project-files/ddl-bridge-fr/Prompt-Claude-DDL-Bridge.md` sur la machine
-de développement). Il remplace toute spécification antérieure.
+de développement). Pour le périmètre actuel, la décision du mainteneur du
+30/12/2026 dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) est prioritaire :
+elle remplace les demandes de transport vidéo/cache 4K, annule D72 et prévaut
+sur les spécifications historiques incompatibles. Lire aussi le
+[PROMPT-CLAUDE-RECENTRAGE.md](docs/PROMPT-CLAUDE-RECENTRAGE.md).
 
 ## Invariants (ne jamais les casser)
 
@@ -11,16 +15,28 @@ de développement). Il remplace toute spécification antérieure.
    indépendantes : `api/stremio.py` et `api/newznab.py`.
 2. Prowlarr est obligatoire pour les Arr. Le bridge n'est jamais configuré
    directement dans Sonarr ou Radarr.
-3. Stremio est indépendant : aucune lecture ne passe par Prowlarr ou RDT.
+3. Stream : addon Stremio privé pour AIOStreams. AIOStreams, le lecteur ou
+   leur proxy externe transportent les octets ; aucune lecture ne passe
+   par Prowlarr, RDT ou DDL Bridge.
 4. RDT Client est le seul gestionnaire de téléchargement DDL.
 5. Le bridge ne transfère aucun média : pas de téléchargement, pas de proxy,
    pas de transcodage, pas de stockage de film. Seulement métadonnées, petits
-   NZB de liaison, redirections contrôlées et sondes bornées.
+   NZB de liaison, redirections contrôlées et sondes de métadonnées bornées.
+   Aucun cache vidéo, proxy HTTP/HLS, relayage Range ni appel MediaFlow ;
+   aucune option ne doit pouvoir réactiver le transport dans la cible.
 6. Aucune automatisation de CAPTCHA ou de contrôle d'accès :
    `interaction_required`.
-7. Cache exclusivement local (SQLite). Pas de cache tiers ni de télémétrie.
+7. Cache local des métadonnées, recherches et constats bornés (SQLite et
+   mémoire selon leur nature) ; cloisonner compte, profil et usage lorsque
+   nécessaire. Pas de cache vidéo, cache tiers ni télémétrie.
 8. Rien n'est publié (GitHub, GHCR) et aucun service existant n'est touché sans
    autorisation explicite.
+9. Le noyau possède toutes les fonctions communes réutilisables (HTTP,
+   sessions, renderer, débrideurs, qualification, quotas, diagnostics).
+   Les plugins implémentent les particularités de la source ; leur migration
+   est confiée à leurs agents, après stabilisation du SDK.
+10. La branche documentaire ne modifie pas le code de la candidate 0.7.0 :
+    vérifier et retirer les voies historiques de transport avant livraison.
 
 ## Repères
 
@@ -41,7 +57,8 @@ de développement). Il remplace toute spécification antérieure.
   (`ranking.Quota`).
 - Exploitation : `scripts/stack/` (essais : `lab/rollback_test.sh`,
   `lab/compose_test.sh`) ; ne réécrire que l'image du service visé.
-- Docs : `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
+- Docs : `ARCHITECTURE.md` (normative), `STREAM.md` (cible),
+  `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
 
 ## Commandes
 

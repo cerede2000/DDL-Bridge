@@ -204,3 +204,18 @@ exemple de plugin, essais de contrat, `inspect-check`. Revue indépendante et
 corrections. 1340 essais réussis, 1 ignoré, couverture 91 % ; image construite et
 recettes `stream`, `recette`, `flaresolverr`, `compose`, `rollback` réussies.
 Rien n'est fusionné, publié ni déployé.
+
+
+### 30/12/2026 — recentrage architectural approuvé (branche documentaire)
+
+- [x] Décision du mainteneur : [ARCHITECTURE.md](ARCHITECTURE.md), D86–D93.
+- [x] Prompt de reprise [PROMPT-CLAUDE-RECENTRAGE.md](PROMPT-CLAUDE-RECENTRAGE.md).
+- [x] Périmètre du Stream rectifié : remise de liens et métadonnées, transport
+      externe à Bridge. Documentation historique conservée ou signalée.
+- [ ] Intégration par Claude : retirer proxy/cache média, mutualiser les
+      services partagés, conserver RDT et SDK, valider le contrat AIOStreams.
+- [ ] Revue AUD-01 à AUD-11, tests complets, CI et recette contrôlée.
+
+Ce lot est documentaire exclusivement ; les résultats des anciennes suites
+ne prouvent pas la conformité de la future architecture. Aucun plugin,
+aucun serveur, aucune image ni branche principale modifiés.

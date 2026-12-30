@@ -1,5 +1,13 @@
 # Recette 0.7.0 (Cockpit, Docker Compose, Mac)
 
+> **Architecture cible du 30/12/2026 :** voir [ARCHITECTURE.md](ARCHITECTURE.md). Le Bridge
+> ne transporte plus aucun média dans la cible ; les fonctions de proxy,
+> cache vidéo et intégration directe MediaFlow de la candidate 0.7.0 sont
+> historiques, en attente de retrait du code. Ne pas les activer.
+> **Procédure historique : ne pas exécuter les blocs d'activation du
+> Stream/cache ni de suppression de volume.** La recette cible sera livrée
+> après implémentation.
+
 Image publiée le 2026-12-30 : `ghcr.io/cerede2000/ddl-bridge-fr:sha-92cdd04`
 (`sha256:4669251c51774d3378e1d1d23f5f9e7795fb05c08b01c816b3c5d60ae77bdaab`), sans
 tag `test` ni `latest`. Rien n'est déployé par la session.

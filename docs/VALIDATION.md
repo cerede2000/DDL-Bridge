@@ -1,5 +1,12 @@
 # Ce qui est vérifié
 
+> **Architecture cible du 30/12/2026 :** voir [ARCHITECTURE.md](ARCHITECTURE.md). Le Bridge
+> ne transporte plus aucun média dans la cible ; les fonctions de proxy,
+> cache vidéo et intégration directe MediaFlow de la candidate 0.7.0 sont
+> historiques, en attente de retrait du code. Ne pas les activer.
+> Les descriptions et tests historiques ne constituent pas une validation
+> du futur parcours AIOStreams.
+
 Trois niveaux, à ne pas confondre :
 
 - **contrat** : tests contre des doubles écrits d'après le code amont ;

@@ -1,5 +1,12 @@
 # Contrat SDK 1.2 — préqualification par les débrideurs
 
+> **Référence du contrat de préqualification 0.7.0, SDK 1.2.**
+> La [nouvelle architecture](ARCHITECTURE.md) conserve ces interfaces et
+> demande de mutualiser les adaptateurs d'API et les fonctions communes
+> entre les usages autorisés. Le contrat de remise Stream sera stabilisé
+> séparément sans transport vidéo. Ce document historique ne constitue pas
+> la preuve que toute l'intégration cible est livrée.
+
 À remettre au développeur d'un plugin. Le noyau lit les pages intermédiaires et
 vérifie les fichiers par l'API officielle d'AllDebrid. **Un plugin n'embarque
 aucun client de débrideur, ne lit aucune clé et ne crée aucune tâche.**

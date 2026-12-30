@@ -1,5 +1,19 @@
 # Journal des versions
 
+## Architecture de référence — 2026-12-30 (décision, non livrée en code)
+
+Le mainteneur approuve [le recentrage](docs/ARCHITECTURE.md) : un indexeur
+et fournisseur de liens, deux sorties indépendantes, aucune fonction de
+transport média. La décision D72 est annulée. La future version doit retirer
+le cache vidéo et MediaFlow du Bridge, mutualiser les services des
+débrideurs et remettre les liens à AIOStreams. Maintien du SDK 1.2, du
+renderer, des capacités RDT et de la remise idempotente. Aucun changement
+de code/version, image ou déploiement n'est livré dans cette branche
+documentaire.
+
+Les paragraphes 0.7.0 suivants décrivent l'ancienne candidate ;
+les instructions d'activation du transport sont obsolètes pour la cible.
+
 ## 0.7.0 — 2026-12-30 (image non publiée)
 
 SDK **`1.2`** : trois capacités facultatives, `stream`, `download` et

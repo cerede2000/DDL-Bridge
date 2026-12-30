@@ -1,5 +1,13 @@
 # Profils de filtrage et de classement
 
+Les profils de la cible distinguent les décisions Download et Stream,
+voir [ARCHITECTURE.md](ARCHITECTURE.md). Les métadonnées neutres peuvent
+être partagées, pas les droits ou résultats dépendant du compte, de la
+politique ou de l'usage. La remise privée AIOStreams ne dépend d'aucun
+proxy côté Bridge. Les champs réellement livrés seront documentés à
+l'intégration ; cette branche documentaire n'ajoute pas de configuration
+opérationnelle.
+
 `/config/profiles.yaml`. Exemple complet et commenté :
 [`examples/profiles.complete.yaml`](../examples/profiles.complete.yaml).
 

@@ -25,8 +25,18 @@ des débrideurs (`CONTRAT-PLUGINS-DEBRID.md`, socle `b02c25c` intégré). Recett
 `lab/*_test.sh`. Résultats et limites : [VALIDATION.md](VALIDATION.md) et
 [PROGRESS.md](PROGRESS.md).
 
-Reste, sur son installation (`RECETTE-0.7.0.md`) : essai avec le vrai AllDebrid (`inspect-check`) et le vrai RDT Client ; clé du
-Stream, AIOStreams, VLC, mesures 4K ; migration des plugins par leurs agents.
+**Prochain lot prioritaire : recentrage approuvé du 30/12/2026.** Lire
+[ARCHITECTURE.md](ARCHITECTURE.md) et
+[PROMPT-CLAUDE-RECENTRAGE.md](PROMPT-CLAUDE-RECENTRAGE.md). Reprendre le commit
+documentaire depuis `docs/architecture-reference-indexeur-seul`, comparer
+au HEAD courant et préserver les autres développements. Annuler D72 et
+retirer le transport vidéo/cache/MediaFlow du noyau ; mutualiser les services
+communs et livrer la remise Stream à AIOStreams. Garder SDK 1.2, RDT et AUD.
+Ne pas activer les fonctions historiques de `RECETTE-0.7.0.md`.
+
+Reste : intégration, tests contrôlés puis revue finale, vérifications réelles
+AIOStreams et RDT seulement dans un périmètre autorisé. Migration des plugins
+par leurs agents. Aucune nouvelle publication ou action serveur sans accord.
 
 Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).
 

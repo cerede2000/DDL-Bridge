@@ -1,5 +1,20 @@
 # Fournisseurs
 
+Les plugins suivent la [référence d'architecture](ARCHITECTURE.md) : les
+fonctions communes (HTTP, sessions, renderer, débrideurs, qualification,
+quotas et diagnostics) sont centralisées et accessibles seulement par les
+interfaces publiques autorisées du SDK. La logique métier spécifique à la
+source reste dans le plugin. Aucun client FlareSolverr ou débrideur propre
+au plugin, aucun proxy ni navigateur embarqué.
+
+Le SDK 1.2 de la candidate possède les capacités facultatives `stream` et
+`download` ; elles bornent les usages possibles de l'instance. Les liens
+sont ensuite qualifiés individuellement. Les plugins 1.0/1.1 restent
+compatibles selon la règle du registre. Voir
+[CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md) et
+[STREAM.md](STREAM.md). Ne pas migrer les plugins réels avant le contrat
+final livré par le noyau.
+
 `config/providers.yaml` liste des **instances**. Chacune a un `id`, un `type`,
 et `enabled: true` pour être active. Champs communs :
 
