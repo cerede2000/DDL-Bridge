@@ -24,6 +24,7 @@ from ddl_bridge.sdk import (
     InteractionRequired,
     InteractionResume,
     InteractionSignal,
+    MediaType,
     ProviderOperationError,
     Release,
     SearchOutcome,
@@ -923,9 +924,10 @@ class SearchEngine:
 
     def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
-        with profile_allows(profile.debrid_inspection):
+        with profile_allows(profile):
             sources = sorted(
-                f"{i.fingerprint}:{i.search_language}{i.inspection_key()}"
+                f"{i.fingerprint}:{i.search_language}"
+                f"{i.inspection_key(MediaType.MOVIE)}{i.inspection_key(MediaType.SERIES)}"
                 for i in self.instances_for(profile, None)
             )
         # Un réglage ajouté depuis, laissé par défaut, ne change pas l'empreinte.
@@ -947,7 +949,7 @@ class SearchEngine:
     ) -> SearchResult:
         self.metrics.requests += 1
         instances = self.instances_for(profile, query.media_type, output)
-        with profile_allows(profile.for_type(query.media_type).debrid_inspection):
+        with profile_allows(profile, query.media_type):
             results = await asyncio.gather(
                 *(self.provider_results(i, query, refresh=refresh) for i in instances)
             )

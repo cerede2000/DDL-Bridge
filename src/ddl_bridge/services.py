@@ -87,6 +87,8 @@ def accept_download(policy: DownloadPolicy) -> Accept | None:
             return "", False
         if resolution.via:
             # Un lien virtuel n'est lisible que par le débrideur qui l'a émis.
+            if not policy.provider:  # débrideur de RDT non établi : rien supposé
+                return "debrideur_inconnu", True
             if policy.provider != resolution.via:
                 return "debrideur_incompatible", False
             return policy.verdict(f"https://{resolution.host}/")
@@ -135,6 +137,8 @@ class Services:
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
         self.inspection = hub_from(settings, lambda: self.resolver.hosters)
+        if self.inspection is not None and not self.inspection.configured:
+            log.warning("préqualification activée sans clé : aucune page ne sera lue")
         self.registry = ProviderRegistry(
             self.limiter, self.renderer, settings.ddl_search_language, self.inspection
         )
@@ -435,7 +439,7 @@ class Services:
             success = False
             try:
                 asking = self.profiles.get(row["profile"])
-                request_profile(asking.debrid_inspection if asking else True)
+                request_profile(asking)
                 if row["kind"] == "search":
                     query = SearchQuery.model_validate_json(row["payload"])
                     profile = self.profiles[row["profile"]]
@@ -562,7 +566,7 @@ class Services:
                 if resume is not None:
                     resumes[member.id] = resume
             eligible.append(member)
-        with profile_allows(profile.for_type(item.release.type).debrid_inspection):
+        with profile_allows(profile):
             result = await self.resolver.qualify(
                 eligible,
                 frozenset({ResolutionState.HOSTER_LINK}),

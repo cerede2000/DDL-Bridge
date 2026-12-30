@@ -560,7 +560,7 @@ async def search(services: Services, mode: str, params) -> Response:
         return error(201, "Incorrect parameter")
     wanted = _wanted_categories(params.get("cat"))
     profile = services.arr_profile
-    request_profile(profile.for_type(query.media_type if query else None).debrid_inspection)
+    request_profile(profile, query.media_type if query else None)
     search_result = None
     if query is None:
         groups = await services.engine.recent(profile, output="download")
@@ -684,7 +684,7 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not policy.allowed:
         why = _GRAB_REFUSALS.get(policy.reason, "RDT Client capabilities unknown")
         return error(900, f"Automated grab unavailable: {why}", 503)
-    with profile_allows(wanted.for_type(stored.release.type).debrid_inspection):
+    with profile_allows(wanted):
         result = await services.resolver.qualify(
             services.siblings(stored, wanted),
             frozenset({ResolutionState.HOSTER_LINK}),

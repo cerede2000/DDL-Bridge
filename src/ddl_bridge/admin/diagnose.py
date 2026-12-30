@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ddl_bridge.admin import views
 from ddl_bridge.api.newznab import arr_title, build_query, quota_for
+from ddl_bridge.integrations.debrid_service import request_profile
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
@@ -140,6 +141,8 @@ async def diagnose(services: Services, wanted: DiagnosticRequest) -> dict:
         raise ValueError("profil inconnu")
     started = time.monotonic()
     query = await _query(services, wanted)
+    # Le diagnostic respecte le renoncement du profil diagnostiqué.
+    request_profile(base, query.media_type)
     engine = services.engine
     profile = base.for_type(query.media_type)
     instances = engine.instances_for(base, query.media_type)

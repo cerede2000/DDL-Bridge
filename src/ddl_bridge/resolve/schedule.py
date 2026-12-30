@@ -110,7 +110,7 @@ class Walk:
         for members in self.members:
             for name in {m.stored.release.provider for m in members}:
                 self._load(name).groups += 1
-        with searching():
+        with searching(), self.resolver.inspection_budget():
             try:  # un titre à demander peut appeler le réseau : même délai
                 async with asyncio.timeout_at(self._end):
                     await self._known()

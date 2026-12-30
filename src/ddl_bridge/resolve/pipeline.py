@@ -11,13 +11,13 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.db.database import Database
-from ddl_bridge.integrations.debrid_service import PrivateLink
+from ddl_bridge.integrations.debrid_service import PrivateLink, operation_budget
 from ddl_bridge.net.http import (
     DomainLimiter,
     Fetched,
@@ -38,6 +38,7 @@ from ddl_bridge.sdk import (
     InteractionRequired,
     InteractionResume,
     InteractionSignal,
+    MediaType,
     OperationSignal,
     ProviderOperationError,
     Release,
@@ -65,7 +66,7 @@ DEBRIDER = "alldebrid"  # seul débrideur dont le noyau sait lire une page inter
 PRIVATE_SECONDS = 60  # un lien virtuel n'est repris que pour les demandes rapprochées
 # Constat de préqualification → verdict sur le lien.
 _INSPECTION_VERDICTS = {
-    "disabled": (State.UNAVAILABLE, "inspection_desactivee"),
+    "disabled": (State.UNAVAILABLE, "inspection_desactivee"),  # clé absente
     "denied": (State.UNAVAILABLE, "domaine_non_autorise"),
     "unsupported_host": (State.UNAVAILABLE, "hebergeur_non_pris_en_charge"),
     "not_found": (State.UNAVAILABLE, "fichier_introuvable"),
@@ -85,6 +86,7 @@ TRANSIENT = frozenset(
     {"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504", RENDER_DOWN}
     # Préqualification impossible pour l'instant : la version reste à revoir.
     | {"compte_debrideur_refuse", "reponse_debrideur_invalide", "erreur_inspection"}
+    | {"inspection_desactivee"}
 )
 RENDER_OUTAGES = frozenset(
     {
@@ -99,6 +101,17 @@ AWAIT_SECONDS = 60.0  # après une demande d'action humaine
 # Entre une taille annoncée (« 4,2 Go », en Gio ou en Go) et des octets de liens.
 DECLARED_TOLERANCE = 0.12
 _PART_RE = re.compile(r"\.part0*(\d+)\.rar(?:\.html?)?$", re.IGNORECASE)
+_VOLUME_RE = re.compile(r"\.(?:r\d{2}|z\d{2}|7z\.\d{3})$", re.IGNORECASE)
+
+
+def _wrong_volume(filename: str, part: int | None) -> str:
+    """Un volume d'archive isolé n'est pas le fichier : la remise serait
+    incomplète. ``part`` : la partie que le candidat annonce."""
+    if match := _PART_RE.search(filename):
+        if part is None:
+            return "archive_incomplete"
+        return "" if int(match.group(1)) == part else "autre_partie"
+    return "archive_incomplete" if part is None and _VOLUME_RE.search(filename) else ""
 
 
 def _file_name(candidate: Candidate) -> str:
@@ -310,6 +323,7 @@ class Resolver:
         self._links: dict[str, tuple[float, list[Candidate], str]] = {}
         # Verdicts sur des liens virtuels de débrideur : en mémoire seulement.
         self._private: dict[tuple[str, str], tuple[float, Resolution]] = {}
+        self._unverified: set[str] = set()  # liens amputés faute de vérification
         self._credentials: dict[str, str] = {}
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
@@ -342,6 +356,7 @@ class Resolver:
         view.db = ReadOnly(self.db)  # type: ignore[assignment]
         view._links = {}
         view._private = {}
+        view._unverified = set()
         view._credentials = dict(self._credentials)
         view._failures = dict(self._failures)
         view._stalls = dict(self._stalls)
@@ -409,7 +424,7 @@ class Resolver:
         cached = self._links.get(item.id)
         if (
             cached
-            and cached[2] == epoch + instance.inspection_key()
+            and cached[2] == epoch + instance.inspection_key(item.release.type)
             and resume is None
             and not fresh
             and cached[0] > time.monotonic()
@@ -450,7 +465,12 @@ class Resolver:
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Les demandes simultanées d'une même version attendent le même appel ;
         il n'est interrompu que lorsque plus personne ne l'attend."""
-        key = (item.id, fresh, resume.id if resume else "", epoch + instance.inspection_key())
+        key = (
+            item.id,
+            fresh,
+            resume.id if resume else "",
+            epoch + instance.inspection_key(item.release.type),
+        )
         flight = self._flights.get(key)
         if flight is None:
             clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
@@ -520,7 +540,10 @@ class Resolver:
         intent: InspectionIntent = "search" if _SEARCH.get() else "grab"
         inspected = None
         try:
-            async with instance.inspecting(intent, instance.timeout * 0.9) as inspected:
+            # Une portée pour ``details`` puis les liens : chacun a son délai.
+            async with instance.inspecting(
+                intent, instance.timeout * 1.8, item.release.type
+            ) as inspected:
                 current = await self._bounded(
                     instance.provider.details(item.release), instance.timeout, renders
                 )
@@ -574,7 +597,8 @@ class Resolver:
         if not links and (renders.statuses() or renders.interrupted):
             # Un rendu impossible n'est pas « aucun lien » : rien n'est retenu.
             return self._unrendered(instance, item, renders, epoch)
-        if not links and inspected is not None and inspected.incomplete():
+        unverified = inspected is not None and inspected.incomplete()
+        if not links and unverified:
             return [], False, None  # non vérifié n'est pas « aucun lien »
         self._failures.pop(instance.id, None)
         self.last_operation.pop(instance.id, None)
@@ -584,8 +608,13 @@ class Resolver:
         if len(self._links) > 2000:
             self._links.clear()
         partial = renders.statuses() - {Verdict.DISABLED, Verdict.NOT_ALLOWED}
-        if not item.superseded and not partial:  # une liste vide aussi remplace l'ancienne
-            tag = epoch + instance.inspection_key()
+        if unverified:  # liste peut-être amputée : ni retenue, ni jugée définitive
+            self._unverified.add(item.id)
+        else:
+            self._unverified.discard(item.id)
+        # Une liste vide aussi remplace l'ancienne.
+        if not item.superseded and not partial and not unverified:
+            tag = epoch + instance.inspection_key(item.release.type)
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links), tag)
         return links, True, None
 
@@ -651,6 +680,11 @@ class Resolver:
         log.warning("%s trop lent pour le délai de vérification", name)
         self._failed(name, self._stalls)
 
+    def inspection_budget(self) -> AbstractContextManager[None]:
+        """Une vérification ne consulte le débrideur qu'un nombre borné de fois."""
+        hub = self.registry.hub
+        return operation_budget(hub.max_per_operation if hub else None)
+
     def known(self, item: Stored) -> bool:
         """Des liens encore valables pour ces identifiants et sous ce profil."""
         cached = self._links.get(item.id)
@@ -659,7 +693,7 @@ class Resolver:
             cached
             and instance is not None
             and cached[0] > time.monotonic()
-            and cached[2] == instance.secrets() + instance.inspection_key()
+            and cached[2] == instance.secrets() + instance.inspection_key(item.release.type)
         )
 
     def retired(self, item: Stored) -> bool:
@@ -736,10 +770,13 @@ class Resolver:
     def _key(candidate: Candidate) -> str:
         return hashlib.sha256(candidate.url.encode()).hexdigest()[:32]
 
-    def _cache_key(self, instance: Instance, candidate: Candidate) -> str:
+    def _cache_key(
+        self, instance: Instance, candidate: Candidate, media_type: MediaType | None = None
+    ) -> str:
         """Tout ce dont dépend un verdict : lien, en-têtes, fournisseur et sa
         politique réseau, réglages de résolution. Rien n'en est lisible en base.
         """
+        mark = instance.inspection_key(media_type)
         raw = json.dumps(
             [
                 RESOLUTION_FORMAT,
@@ -755,7 +792,7 @@ class Resolver:
             ]
             # Un verdict obtenu avec une clé ou sous un profil ne vaut pas sous
             # un autre ; rien ne change pour les instances sans préqualification.
-            + ([candidate.kind, key] if (key := instance.inspection_key()) else [])
+            + ([candidate.kind, mark] if mark else [])
         )
         return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -801,7 +838,7 @@ class Resolver:
         if instance is None:
             return Resolution(state=State.UNAVAILABLE, detail="fournisseur_desactive")
         epoch = instance.secrets()
-        key = self._cache_key(instance, candidate)
+        key = self._cache_key(instance, candidate, item.release.type)
         offline = _OFFLINE.get()
         if not fresh or offline:
             held = self._private.get((item.id, key))
@@ -925,9 +962,18 @@ class Resolver:
         if _expired(candidate.expires_at):
             return Resolution(state=State.EXPIRED, detail="url_temporaire_expiree")
         intent: InspectionIntent = "search" if _SEARCH.get() else "grab"
-        async with instance.inspecting(intent, instance.timeout * 0.9):
+        async with instance.inspecting(
+            intent, instance.timeout * 0.9, item.release.type
+        ) as inspected:
             unwrapped = await instance.provider.resolve(item.release, candidate)
         if isinstance(unwrapped, Resolution):
+            if (
+                inspected is not None
+                and inspected.incomplete()
+                and unwrapped.state not in (State.HOSTER_LINK, State.PLAYABLE_HTTP)
+            ):
+                # Refus faute d'avoir pu vérifier : à revoir, jamais retenu.
+                return Resolution(state=State.ERROR, detail="erreur_inspection")
             # Seul le noyau désigne un lien virtuel.
             return unwrapped.model_copy(update={"via": "", "host": "", "filename": ""})
         if unwrapped.kind == "redirector":
@@ -950,7 +996,11 @@ class Resolver:
         du débrideur : ni suivie, ni rendue. Rien n'est débloqué ni envoyé."""
         private: dict[str, PrivateLink] = {}
         session = instance.inspection_session(
-            intent, instance.timeout * 0.9, private=private, reuse=reuse
+            intent,
+            instance.timeout * 0.9,
+            private=private,
+            reuse=reuse,
+            media_type=item.release.type,
         )
         if session is None:
             return Resolution(state=State.UNAVAILABLE, detail="inspection_non_autorisee")
@@ -961,9 +1011,9 @@ class Resolver:
                 origin_ref=package[:512] or self._key(candidate),
                 kind="redirector",
                 url=candidate.url,
-                package=package[:256],
-                part=candidate.part,
-                parts_total=candidate.parts_total,
+                package=package[:256] or ("paquet" if candidate.part else ""),
+                part=candidate.part if candidate.parts_total else None,
+                parts_total=candidate.parts_total if candidate.part else None,
             )
         except ValueError:
             return Resolution(state=State.ERROR, detail="reference_invalide")
@@ -980,13 +1030,14 @@ class Resolver:
         if isinstance(link, Resolution):
             return link
         chosen, size = link
-        if (
+        # Ce miroir seul est écarté : un autre peut encore servir l'édition.
+        slot = f"page:{self._key(candidate)}"
+        if self._changed_size(item, slot, size) or (
             candidate.part is None
             and _one_episode(item.release)
             and substituted(item.size_ref, size, DECLARED_TOLERANCE)
         ):
-            self._retire(item)
-            return Resolution(state=State.ERROR, detail=SUBSTITUTED)
+            return Resolution(state=State.UNAVAILABLE, detail="taille_differente")
         return Resolution(
             state=State.HOSTER_LINK,
             url=chosen.url,
@@ -1017,6 +1068,9 @@ class Resolver:
                 continue
             if other := await self.other_edition(item, file.filename):
                 refusal = other
+                continue
+            if wrong := _wrong_volume(file.filename, candidate.part):
+                refusal = Resolution(state=State.UNAVAILABLE, detail=wrong)
                 continue
             matching.append(file)
         if len(matching) == 1:
@@ -1222,6 +1276,8 @@ class Resolver:
             interactions=result.interactions,
             resume=result.resumes.get(member.id),
         )
+        if member.id in self._unverified:
+            result.transient = True
         if member.id in result.interactions:
             result.excluded[State.INTERACTION_REQUIRED.value] += 1
             result.transient = True

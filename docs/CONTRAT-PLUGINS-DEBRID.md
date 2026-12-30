@@ -27,20 +27,21 @@ repli sur Real-Debrid. Le service est **désactivé par défaut**.
 
 ```python
 from ddl_bridge.sdk import (
-    SDK_VERSION,        # "1.2"
-    Candidate,          # nouveau champ : kind="standard" | "redirector"
-    DebridInspector,    # protocole de context.debrid
+    SDK_VERSION,  # "1.2"
+    Candidate,  # nouveau champ : kind="standard" | "redirector"
+    DebridInspector,  # protocole de context.debrid
     DebridSource,
     Inspection,
     InspectionFile,
-    InspectionIntent,   # "search" | "grab"
+    InspectionIntent,  # "search" | "grab"
     InspectionState,
-    ProviderContext,    # nouveau champ, en dernier : debrid
+    ProviderContext,  # nouveau champ, en dernier : debrid
 )
 ```
 
 ```python
 ProviderContext(provider_id, config, http, logger, renderer=None, debrid=None)
+
 
 class DebridInspector(Protocol):
     async def inspect(self, source: DebridSource, *, intent: InspectionIntent) -> Inspection: ...
@@ -80,11 +81,13 @@ recherche partielle (`resultat_partiel`) et la garde peu de temps.
 
 ```python
 async def get_links(self, release):
-    entry = self._entries().get(release.ref)              # relire la source
+    entry = self._entries().get(release.ref)  # relire la source
     if entry is None or edition_key(self._release(entry)) != edition_key(release):
         return []
-    return [Candidate(url=m.url, kind=m.kind, package=m.package,
-                      part=m.part, parts_total=m.parts_total) for m in entry.mirrors]
+    return [
+        Candidate(url=m.url, kind=m.kind, package=m.package, part=m.part, parts_total=m.parts_total)
+        for m in entry.mirrors
+    ]
 ```
 
 Le noyau lit la page, écarte les extraits (« sample ») et les autres éditions,
@@ -104,11 +107,10 @@ classement (limites de taille d'un profil), il consulte `context.debrid` depuis
 
 ```python
 debrid = self.context.debrid
-if debrid is None:          # noyau sans le service, ou instance non autorisée
+if debrid is None:  # noyau sans le service, ou instance non autorisée
     return releases
 result = await debrid.inspect(
-    DebridSource(release_ref=release.ref, origin_ref=mirror_id,
-                 kind="redirector", url=page_url),
+    DebridSource(release_ref=release.ref, origin_ref=mirror_id, kind="redirector", url=page_url),
     intent="search",
 )
 ```
@@ -165,8 +167,9 @@ renoncer (`debrid_inspection: false`, [PROFILES.md](PROFILES.md)). Une page hors
 `debrid_inspection_hosts` n'est jamais demandée ; un lien `standard` est admis
 s'il est d'un hébergeur connu de la livraison ou d'un domaine désigné.
 
-La remise n'a lieu que si RDT Client utilise AllDebrid : un lien virtuel n'a de
-sens que chez lui (`debrideur_incompatible` sinon).
+La remise n'a lieu que si RDT Client utilise AllDebrid, lu chez lui ou déclaré
+par `RDT_DEBRID_PROVIDER` : un lien virtuel n'a de sens que chez ce débrideur
+(`debrideur_incompatible` sinon, `debrideur_inconnu` si rien ne l'établit).
 
 ## 5. Migrer un plugin 1.1 vers 1.2
 

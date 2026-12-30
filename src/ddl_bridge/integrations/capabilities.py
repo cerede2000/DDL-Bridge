@@ -119,7 +119,12 @@ _REFUSALS = {
 def declared_policy(settings: Settings) -> DownloadPolicy:
     allowed = settings.grab_supported
     reason = "" if allowed else "debrideur_sans_ddl"
-    name = normalize_provider(settings.rdt_debrid_provider) or ""
+    # La valeur par défaut du réglage ne dit rien du débrideur réel.
+    name = (
+        normalize_provider(settings.rdt_debrid_provider) or ""
+        if "rdt_debrid_provider" in settings.model_fields_set
+        else ""
+    )
     return DownloadPolicy(
         allowed, "declared", reason, settings.rdt_supported_hosters, provider=name
     )

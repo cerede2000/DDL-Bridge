@@ -39,6 +39,7 @@ from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.renderer import RenderRules, RenderService, ScopedRenderer, page_key
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
+from ddl_bridge.sdk.contracts import MediaType
 from ddl_bridge.sdk.debrid import DebridSource, Inspection, InspectionIntent
 from ddl_bridge.sdk.manifest import INSPECTION
 
@@ -221,12 +222,12 @@ class Instance:
     inspection_hosts: tuple[str, ...] = ()
     active: bool = True  # faux dès que l'instance est retirée
 
-    def inspection_key(self) -> str:
+    def inspection_key(self, media_type: MediaType | str | None = None) -> str:
         """Ce qui sépare les résultats obtenus avec ou sans préqualification ;
         vide pour les instances qui n'en ont pas, dont les clés ne changent pas."""
         if self.hub is None:
             return ""
-        return f"inspection:{self.hub.generation}:{int(allowed_by_profile())}"
+        return f"inspection:{self.hub.generation}:{int(allowed_by_profile(media_type))}"
 
     def inspection_session(
         self,
@@ -235,11 +236,12 @@ class Instance:
         *,
         private: dict[str, PrivateLink] | None = None,
         reuse: bool = True,
+        media_type: MediaType | str | None = None,
     ) -> CountingSession | None:
         """Une portée d'opération ; ``private`` reçoit les liens que seul le
         noyau peut utiliser."""
         hub = self.hub
-        if hub is None or not allowed_by_profile():
+        if hub is None or not allowed_by_profile(media_type):
             return None
         generation = hub.generation
         scope = f"{self.id}:{self.fingerprint}"
@@ -267,11 +269,18 @@ class Instance:
 
     @asynccontextmanager
     async def inspecting(
-        self, intent: InspectionIntent, timeout: float
+        self,
+        intent: InspectionIntent,
+        timeout: float,
+        media_type: MediaType | str | None = None,
     ) -> AsyncIterator[CountingSession | None]:
         """Ouvrir ``context.debrid`` au plugin le temps d'une opération du noyau.
         Sans autorisation, il répond « disabled »."""
-        session = self.inspection_session(intent, timeout) if self.inspection else None
+        session = (
+            self.inspection_session(intent, timeout, media_type=media_type)
+            if self.inspection
+            else None
+        )
         if session is None:
             yield None
             return

@@ -357,7 +357,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         season=int(match.group(2)) if match.group(2) else None,
         episode=int(match.group(3)) if match.group(3) else None,
     )
-    request_profile(profile.for_type(media_type).debrid_inspection)
+    request_profile(profile, media_type)
     states = PLAYABLE_STATES
     if services.stream is not None:
         await services.stream.ensure()
@@ -690,7 +690,7 @@ async def _play(
     if not services.tokens.active(token_ref, profile_id):
         return Response(status_code=404)
     release = item.release
-    request_profile(profile.for_type(release.type).debrid_inspection)
+    request_profile(profile, release.type)
     session = hashlib.sha256(str(token_ref).encode()).hexdigest()[:8]
     trace.update(source=release.provider, session=session)
     is_pack = release.type == MediaType.SERIES and not release.episodes

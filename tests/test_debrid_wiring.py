@@ -16,6 +16,8 @@ import pytest
 import yaml
 
 from ddl_bridge.__main__ import main
+from ddl_bridge.admin.diagnose import DiagnosticRequest, diagnose
+from ddl_bridge.sdk import DebridSource
 from ddl_bridge.testing import debrid_server
 from ddl_bridge.testing.debrid_server import KEY, File, State
 from test_rdt import process
@@ -103,7 +105,9 @@ def settings(debrid, rdt=None, **extra):
         "debrid_inspection_alldebrid_api_key": KEY,
         "alldebrid_api_url": debrid.url,
     }
-    if rdt is not None:
+    if rdt is None:
+        values["rdt_debrid_provider"] = "alldebrid"  # le RDT de l'installation
+    else:
         values.update(
             rdt_link_delivery_enabled=True,
             rdt_base_url=rdt.url,
@@ -455,3 +459,138 @@ async def test_each_part_of_a_multipart_edition_is_read_from_its_own_page(build,
     rdt.add_file((await bridge.nzb(item)).content, "sonarr")
     await process(bridge)
     assert rdt.link_posts[0]["links"].count("/virtual/") == 2
+
+
+async def test_a_virtual_link_is_not_offered_while_the_rdt_debrider_is_unknown(
+    bridge_factory, tmp_path, debrid
+):
+    values = settings(debrid)
+    del values["rdt_debrid_provider"]  # la valeur par défaut ne prouve rien
+    bridge = await bridge_factory([plugin(tmp_path, one(debrid))], **values)
+    assert await titles(bridge) == []
+    q = bridge.services.last_qualification["newznab"]
+    assert q["excluded_candidates"] == {"debrideur_inconnu": 1}, q
+    assert q["total_exact"] is False
+
+
+async def test_one_diverging_mirror_never_retires_the_good_one(build, debrid, rdt):
+    releases = one(debrid)
+    other = debrid.page("autre", (f"{episode(1)}.mkv", GOOD[1] // 2))
+    releases[0]["mirrors"].append(mirror(other))
+    # La taille de référence vient de la préqualification faite par le plugin.
+    bridge = await build(releases, rdt=rdt, verify=True)
+    assert len(await titles(bridge)) == 1
+    bridge.services.db.execute("DELETE FROM resolutions")
+    (item,) = (await search(bridge)).findall("channel/item")
+    rdt.add_file((await bridge.nzb(item)).content, "sonarr")
+    await process(bridge)
+    assert rdt.link_posts[0]["links"].count("/virtual/") == 1
+    row = bridge.services.db.fetchone("SELECT superseded FROM releases")
+    assert not row["superseded"]
+
+
+@pytest.mark.parametrize(
+    ("error", "verdict"),
+    [("LINK_TEMPORARY_UNAVAILABLE", "erreur_reseau"), ("LINK_DOWN", "archive_incomplete")],
+)
+async def test_half_an_archive_is_never_delivered(build, debrid, error, verdict):
+    stem = episode(1)
+    releases = one(debrid, (f"{stem}.part1.rar", 100), (f"{stem}.part2.rar", 100))
+    second = debrid.state.pages[releases[0]["mirrors"][0]["url"]][1]
+    debrid.state.files[second].error = error
+    bridge = await build(releases)
+    assert await titles(bridge) == []
+    q = bridge.services.last_qualification["newznab"]
+    assert list(q["excluded_candidates"]) in (["error"], ["unavailable"]), q
+    stored = [r["payload"] for r in bridge.services.db.fetchall("SELECT payload FROM resolutions")]
+    assert any(verdict in payload for payload in stored), stored
+    assert q["total_exact"] is (error == "LINK_DOWN")  # passager : à revoir
+
+
+async def test_a_missing_key_never_marks_a_version_as_dead(build, debrid):
+    bridge = await build(one(debrid), debrid_inspection_alldebrid_api_key="")
+    assert await titles(bridge) == []
+    assert bridge.services.last_qualification["newznab"]["total_exact"] is False
+
+
+async def test_the_intent_of_the_core_wins_over_the_plugin_one(build, debrid):
+    bridge = await build(one(debrid))
+    instance = bridge.services.registry.instances["pages"]
+    page = bridge.services.registry.instances["pages"].provider._entries()["s01e01"].mirrors[0]
+    source = DebridSource(release_ref="r", origin_ref="m", kind="redirector", url=page.url)
+    async with instance.inspecting("grab", 5):
+        result = await instance.provider.context.debrid.inspect(source, intent="search")
+    assert result.state == "ready"
+
+
+async def test_links_filtered_while_unverifiable_are_not_remembered(build, debrid):
+    releases = one(debrid)
+    releases[0]["mirrors"].append(mirror(debrid.page("autre", GOOD)))
+    bridge = await build(releases)
+    instance = bridge.services.registry.instances["pages"]
+    original = instance.provider.get_links
+
+    async def filtering(release):
+        kept = []
+        for link in await original(release):
+            source = DebridSource(
+                release_ref=release.ref, origin_ref=link.url, kind="redirector", url=link.url
+            )
+            result = await instance.provider.context.debrid.inspect(source, intent="search")
+            if result.state == "ready":
+                kept.append(link)
+        debrid.state.throttle = 0
+        return kept
+
+    instance.provider.get_links = filtering
+    debrid.state.throttle = 1
+    await titles(bridge)
+    assert not bridge.services.resolver._links
+    assert bridge.services.last_qualification["newznab"]["total_exact"] is False
+
+
+async def test_a_movie_variant_opting_out_does_not_hide_series(bridge_factory, tmp_path, debrid):
+    profiles = tmp_path / "config" / "profiles.yaml"
+    profiles.parent.mkdir(parents=True, exist_ok=True)
+    profiles.write_text(
+        "profiles:\n  default:\n    debrid_inspection: false\n  default-series: {}\n",
+        encoding="utf-8",
+    )
+    bridge = await bridge_factory([plugin(tmp_path, one(debrid))], **settings(debrid))
+    # Flux des nouveautés : aucun type demandé, chaque release suit sa variante.
+    feed = await bridge.items(t="search")
+    assert [i.findtext("title") for i in feed] and debrid.redirectors() == 1
+
+
+async def test_the_console_diagnosis_respects_the_profile(bridge_factory, tmp_path, debrid):
+    profiles = tmp_path / "config" / "profiles.yaml"
+    profiles.parent.mkdir(parents=True, exist_ok=True)
+    profiles.write_text("profiles:\n  sobre:\n    debrid_inspection: false\n", encoding="utf-8")
+    bridge = await bridge_factory([plugin(tmp_path, one(debrid))], **settings(debrid))
+    wanted = DiagnosticRequest(
+        kind="season", query="Serie Exemple", season=1, profile="sobre", qualify=3
+    )
+    report = await diagnose(bridge.services, wanted)
+    assert report["groups"] and debrid.redirectors() == 0
+
+
+async def test_a_search_asks_the_debrid_service_a_bounded_number_of_times(build, debrid):
+    releases = [
+        entry(f"s01e{n:02d}", episode(n), SERIES, debrid.page(f"e{n}", (f"{episode(n)}.mkv", 100)))
+        for n in range(1, 8)
+    ]
+    bridge = await build(releases, debrid_inspection_max_per_search=4)
+    assert len(await titles(bridge)) == 4 and debrid.redirectors() == 4
+    assert bridge.services.last_qualification["newznab"]["total_exact"] is False
+    bridge.services.db.execute("DELETE FROM resolutions")
+    assert len(await titles(bridge)) == 7 and debrid.redirectors() == 7  # le reste ensuite
+
+
+async def test_the_manual_links_export_never_shows_a_virtual_link(build, debrid):
+    bridge = await build(one(debrid))
+    assert len(await titles(bridge)) == 1
+    row = bridge.services.db.fetchone("SELECT id FROM releases")
+    answer = await bridge.client.get(
+        f"/diagnostics/releases/{row['id']}/links", headers={"X-Api-Key": "admin-key"}
+    )
+    assert answer.status_code == 200 and "/virtual/" not in answer.text

@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from ddl_bridge import __revision__, __version__
 from ddl_bridge.integrations.debrid_service import profile_allows
-from ddl_bridge.sdk import SDK_VERSION, ResolutionState
+from ddl_bridge.sdk import SDK_VERSION, Resolution, ResolutionState
 from ddl_bridge.services import Services, accept_download, one_package_per_hoster
 
 router = APIRouter()
@@ -180,11 +180,18 @@ async def links(release_id: str, request: Request) -> Response:
         reason = "profil_supprime" if profile is None else "release_hors_profil_ou_substituee"
         return Response(reason, status_code=410, media_type="text/plain")
     policy = await services.download_policy()
-    with profile_allows(profile.for_type(item.release.type).debrid_inspection):
+    accept = accept_download(policy)
+
+    def exportable(resolution: Resolution) -> tuple[str, bool]:
+        if resolution.via:  # un lien virtuel ne sort pas : RDT seul le reçoit
+            return "lien_virtuel_non_exporte", False
+        return accept(resolution) if accept else ("", False)
+
+    with profile_allows(profile):
         result = await services.resolver.qualify(
             services.siblings(item, profile),
             frozenset({ResolutionState.HOSTER_LINK}),
-            accept=accept_download(policy),
+            accept=exportable,
         )
     text = "\n".join(one_package_per_hoster(result, services.hoster_directory()))
     return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store"})

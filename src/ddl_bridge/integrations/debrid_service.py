@@ -17,11 +17,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -46,6 +47,8 @@ from ddl_bridge.stream.alldebrid import (
 
 if TYPE_CHECKING:
     from ddl_bridge.config import Settings
+    from ddl_bridge.profiles import Profile
+    from ddl_bridge.sdk import MediaType
 
 log = logging.getLogger("ddl_bridge.inspection")
 
@@ -65,7 +68,8 @@ STATES: dict[str, InspectionState] = {
     "redirecteur_non_pris_en_charge": "unsupported_host",
     "fichier_introuvable": "not_found",
     "lien_protege": "denied",
-    "destination_refusee": "denied",
+    # Refus qui vise l'API elle-même (DNS filtrant, portail), pas le fichier.
+    "destination_refusee": "unavailable",
     "limite_api": "rate_limited",
     "reponse_invalide": "invalid_response",
     "delai_depasse": "timeout",
@@ -86,26 +90,45 @@ TRANSIENT_STATES = frozenset(
     }
 )
 
-# Le profil de l'opération en cours autorise-t-il la préqualification ?
-_PROFILE_ALLOWS: ContextVar[bool] = ContextVar("inspection_profile", default=True)
+# Le profil de l'opération en cours, et le type de média demandé : la variante
+# « films » ou « séries » se choisit selon la release quand elle est connue.
+_PROFILE: ContextVar[tuple[Profile | None, MediaType | str | None]] = ContextVar(
+    "inspection_profile", default=(None, None)
+)
+# Consultations qui restent à la vérification en cours, toutes releases réunies.
+_BUDGET: ContextVar[list[int] | None] = ContextVar("inspection_budget", default=None)
 
 
 @contextmanager
-def profile_allows(allowed: bool) -> Iterator[None]:
-    token = _PROFILE_ALLOWS.set(allowed)
+def profile_allows(
+    profile: Profile | None, media_type: MediaType | str | None = None
+) -> Iterator[None]:
+    token = _PROFILE.set((profile, media_type))
     try:
         yield
     finally:
-        _PROFILE_ALLOWS.reset(token)
+        _PROFILE.reset(token)
 
 
-def request_profile(allowed: bool) -> None:
+def request_profile(profile: Profile | None, media_type: MediaType | str | None = None) -> None:
     """Pour la suite d'une requête HTTP : chacune a sa tâche, donc son contexte."""
-    _PROFILE_ALLOWS.set(allowed)
+    _PROFILE.set((profile, media_type))
 
 
-def allowed_by_profile() -> bool:
-    return _PROFILE_ALLOWS.get()
+def allowed_by_profile(media_type: MediaType | str | None = None) -> bool:
+    profile, asked = _PROFILE.get()
+    return profile is None or profile.for_type(media_type or asked).debrid_inspection
+
+
+@contextmanager
+def operation_budget(limit: int | None) -> Iterator[None]:
+    """Borne les appels réels d'une vérification ; les constats connus sont
+    gratuits."""
+    token = _BUDGET.set(None if limit is None else [limit])
+    try:
+        yield
+    finally:
+        _BUDGET.reset(token)
 
 
 @dataclass(frozen=True)
@@ -210,7 +233,14 @@ class DebridHub:
                 return known
         flight = self._flights.get(key)
         if flight is None:
-            flight = self._flights[key] = _Flight(asyncio.create_task(self._ask(source)))
+            if (budget := _BUDGET.get()) is not None:
+                if budget[0] <= 0:
+                    return Record(Inspection(state="budget_exhausted"))
+                budget[0] -= 1
+            # Contexte vierge : les échanges avec le débrideur ne sont pas
+            # imputés à la source qui a posé la question.
+            task = asyncio.create_task(self._ask(source), context=Context())
+            flight = self._flights[key] = _Flight(task)
         else:
             self.shared += 1
         flight.waiters += 1
@@ -269,8 +299,7 @@ class DebridHub:
             delay = min(error.retry_after or DEFAULT_RETRY, 86400.0)
             self._retry_until = max(self._retry_until, self.clock() + delay)
             return Record(Inspection(state="rate_limited", retry_after=delay))
-        state = STATES.get(error.code, "unavailable")
-        return self._negative(state)
+        return self._negative(_state(error.code))
 
     def _negative(self, state: InspectionState) -> Record:
         definitive = state not in TRANSIENT_STATES
@@ -313,19 +342,21 @@ class DebridHub:
         if not isinstance(infos, list):
             raise AllDebridError("reponse_invalide")
         asked = set(links)
+        answered: set[str] = set()
         files: list[InspectionFile] = []
         private: dict[str, PrivateLink] = {}
         refusals: list[AllDebridError] = []
         for info in infos:
             if not isinstance(info, dict) or info.get("link") not in asked:
                 raise AllDebridError("reponse_invalide")
+            answered.add(info["link"])
             if error := info.get("error"):
                 code = error.get("code") if isinstance(error, dict) else None
                 refusals.append(AllDebridError(_code(code)))
                 continue
             link, name, size = info["link"], info.get("filename"), info.get("size")
-            host = info.get("hostDomain") or info.get("host")
-            if not isinstance(name, str) or not isinstance(host, str) or not host:
+            host = _domain(info.get("hostDomain") or info.get("host"))
+            if not isinstance(name, str) or not host:
                 raise AllDebridError("reponse_invalide")
             ident = hashlib.sha256(link.encode()).hexdigest()[:32]
             try:
@@ -336,10 +367,17 @@ class DebridHub:
                     available=True,
                 )
             except ValueError:
-                raise AllDebridError("reponse_invalide") from None
+                continue  # nom inexploitable : ce fichier seul est écarté
             if ident not in private:
                 files.append(found)
-                private[ident] = PrivateLink(link, _domain(host), name)
+                private[ident] = PrivateLink(link, host, name)
+        # Une page dont une partie ne peut pas être vérifiée maintenant ne dit
+        # rien de sûr : ni fichier complet, ni absence.
+        for refusal in refusals:
+            if _state(refusal.code) in TRANSIENT_STATES:
+                return self._failed(refusal)
+        if asked - answered:
+            return Record(Inspection(state="unavailable"))
         if not files:
             if refusals:
                 return self._failed(refusals[0])
@@ -355,10 +393,22 @@ def _code(upstream: object) -> str:
     return ERROR_CODES.get(upstream if isinstance(upstream, str) else "", "erreur_alldebrid")
 
 
-def _domain(host: str) -> str:
-    """``hostDomain`` est un domaine ; un nom court (``host``) devient ``nom.com``."""
+def _state(code: str) -> InspectionState:
+    if code in ACCOUNT_ERRORS:
+        return "authentication_required"
+    return STATES.get(code, "unavailable")
+
+
+_DOMAIN = re.compile(r"(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}")
+
+
+def _domain(host: object) -> str:
+    """Le domaine annoncé ; un nom court (« rapidgator ») n'en est pas un et
+    rien n'est deviné."""
+    if not isinstance(host, str):
+        return ""
     host = host.strip().lower().rstrip(".")
-    return host if "." in host else f"{host}.com"
+    return host if _DOMAIN.fullmatch(host) else ""
 
 
 def hub_from(settings: Settings, hosters: Callable[[], tuple[str, ...]]) -> DebridHub | None:
@@ -389,6 +439,10 @@ class CountingSession(InspectionSession):
         self.retry_after: float | None = None
 
     async def inspect(self, source: DebridSource, *, intent: InspectionIntent) -> Inspection:
+        # L'intention est celle de l'opération du noyau : un plugin qui annonce
+        # « search » pendant une remise ne doit pas perdre ses liens.
+        if intent in ("search", "grab"):
+            intent = self._intent
         result = await super().inspect(source, intent=intent)
         self.seen[result.state] += 1
         if result.retry_after is not None:
