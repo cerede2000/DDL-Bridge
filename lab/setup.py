@@ -443,7 +443,12 @@ def aiostreams_streams(proxied: bool = False) -> str:
         "sortCriteria": {"global": []},
     }
     if proxied:
-        config["proxy"] = {"enabled": True, "id": "builtin", "credentials": PROXY_AUTH}
+        config["proxy"] = {
+            "enabled": True,
+            "id": "builtin",
+            "credentials": PROXY_AUTH,
+            "publicIp": "203.0.113.1",  # fictive : sans recherche d'adresse sortante
+        }
     user = call(f"{base}/api/v1/user", {"config": config, "password": "lab-password"})["data"]
     return f"{base}/stremio/{user['uuid']}/{user['encryptedPassword']}/stream"
 

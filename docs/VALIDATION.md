@@ -1,12 +1,5 @@
 # Ce qui est vérifié
 
-> **Architecture cible du 30/12/2026 :** voir [ARCHITECTURE.md](ARCHITECTURE.md). Le Bridge
-> ne transporte plus aucun média dans la cible ; les fonctions de proxy,
-> cache vidéo et intégration directe MediaFlow de la candidate 0.7.0 sont
-> historiques, en attente de retrait du code. Ne pas les activer.
-> Les descriptions et tests historiques ne constituent pas une validation
-> du futur parcours AIOStreams.
-
 Trois niveaux, à ne pas confondre :
 
 - **contrat** : tests contre des doubles écrits d'après le code amont ;
@@ -30,11 +23,11 @@ Trois niveaux, à ne pas confondre :
 | HEAD vide puis 206, faux MP4, 416, 401 à 429, boucles | contrat | `test_resolve.py` |
 | SSRF, rebinding, métadonnées cloud, lectures bornées | contrat | `test_net.py`, `test_review.py` |
 | Fournisseurs JSON, HTTP/WebDAV, Internet Archive, distant, plugin externe | contrat | `test_providers.py` |
-| Sans cache de lecture, le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
+| Le bridge ne transfère aucun média ; aucun réglage ne réactive le transport | contrat, image | `test_no_transport.py`, `test_outputs.py`, `lab/stream_test.sh` |
 | Image non root, lecture seule, démarrage sans secret | conteneurs | `scripts/smoke.sh`, CI |
 | Cache de résolution et profils suivent la configuration, après redémarrage | contrat | `test_audit_00f212e.py` |
 | Fichier d'une autre œuvre ou remplacé sous la même référence refusé | contrat | `test_audit_00f212e.py` |
-| Média à en-tête secret lu à travers MediaFlow (bridge et AIOStreams) | conteneurs | `lab/setup.py`, `test_lab.py` |
+| En-tête sans secret conservé par AIOStreams 2.39.3 ; en-tête secret jamais proposé | conteneurs | `lab/setup.py headers`, `test_lab.py` |
 | Expiration d'un verdict en cache ; fichier et épisode signés dans `/play` | contrat | `test_audit_bd8ec77.py` |
 | Image étiquetée par son commit, labels OCI vérifiés | conteneurs | `scripts/image.sh` |
 | Retour à `ca8ce07` sur une base migrée, puis nouvelle mise à jour | conteneurs (manuel) | 2026-12-28 |
@@ -88,26 +81,21 @@ le NZB répond encore 410 (et non 503) quand la vérification est momentanément
 impossible, comme pour tout autre empêchement ; la lecture Stremio répond 404
 dans le même cas.
 
-## 0.7.0 : sources et usages
+## 0.8.0 : sources et usages
 
-| Source | Stream | Download | Résolution requise | Compte requis | Formats | Test simulé | Test réel | Limite connue |
-|---|---|---|---|---|---|---|---|---|
-| Catalogue JSON (`json_catalog`) | oui : direct, ou hébergeur par AllDebrid | oui : liens d'hébergeur | selon le lien | AllDebrid pour les hébergeurs en Stream | MKV, MP4, HLS | oui | non | contenu du catalogue |
-| Index HTTP / WebDAV (`http_index`) | oui : direct | seulement d'éventuels liens d'hébergeur | non | celui du serveur | MKV, MP4, HLS | oui | non | source à en-têtes : MediaFlow, sans cache |
-| Internet Archive (`internet_archive`) | oui : direct | non | non | non | MP4, MKV selon l'objet | oui | non | — |
-| API distante (`remote_http`) | selon ses réponses | selon ses réponses | selon ses réponses | selon l'API | selon l'API | oui | non | — |
-| Plugins externes (`recherche_ddl`, Loadix, FS24…) | inchangé | inchangé | inconnu | inconnu | inconnu | non | non | ni modifiés ni évalués |
+| Source | Stream | Download | Compte requis | Test simulé | Test réel | Limite connue |
+|---|---|---|---|---|---|---|
+| Catalogue JSON (`json_catalog`) | direct, ou hébergeur par AllDebrid | liens d'hébergeur | AllDebrid pour les hébergeurs en Stream | oui | non | contenu du catalogue |
+| Index HTTP / WebDAV (`http_index`) | direct, sans authentification | seulement d'éventuels liens d'hébergeur | celui du serveur | oui | non | avec mot de passe : indisponible en Stream |
+| Internet Archive (`internet_archive`) | direct | non | non | oui | non | — |
+| API distante (`remote_http`) | selon ses réponses | selon ses réponses | selon l'API | oui | non | en-têtes secrets : indisponible en Stream |
+| Plugins externes (`recherche_ddl`, Loadix, FS24…) | inconnu | inchangé | inconnu | non | non | ni modifiés ni évalués ; une source qui exige une session n'est plus lisible en Stream |
 
 Une source ne devient « Stream seul » ou « Download seul » que si son plugin le
 déclare (SDK 1.2) ; sinon elle sert les deux, comme avant.
 
-## 0.7.0 : mesures de lecture
-
-| Parcours | Première image | Saut 80 % | Retour 25 % | Second saut 80 % | Octets amont | Cache | Interruptions | Transcodage |
-|---|---|---|---|---|---|---|---|---|
-| **Simulé** : image du bridge, faux CDN sur la même machine, fichier synthétique de 400 Mio (`lab/stream_test.sh`), lectures de 8 Mio | début du fichier : 0,04 s (aucune image décodée) | 0,04 s | 0,07 s | 0,02 s | non relevés | second saut entièrement servi du cache, conservé après redémarrage | sans objet (pas de lecteur) | aucun |
-| Mac → bridge → source réelle, 4K | non mesuré | non mesuré | non mesuré | non mesuré | non mesuré | — | non mesuré | aucun dans le bridge |
-| Lecteur → AIOStreams → bridge, 4K | non mesuré | non mesuré | non mesuré | non mesuré | non mesuré | — | non mesuré | aucun dans le bridge |
+La lecture elle-même (débit, sauts, 4K) n'a plus lieu dans le bridge : elle
+dépend de la source, du lecteur et du proxy éventuel, et n'a pas été mesurée.
 
 La 0.6.0 n'a été essayée ni avec le plugin `recherche_ddl`, ni sur un domaine
 HTTPS public, ni avec le vrai RDT Client ou un débrideur.
@@ -149,7 +137,10 @@ l'utilisateur.
   [AUDIT-00f212e.md](AUDIT-00f212e.md#limites-restantes).
 
 **AIOStreams et Stremio**
-- Vérifié via AIOStreams 2.39.3, pas sur un lecteur.
+- Vérifié via AIOStreams 2.39.3, pas sur un lecteur ; `proxyHeaders` n'est pas
+  honoré par tous les lecteurs.
+- Le proxy intégré d'AIOStreams 2.39.3 casse le HLS à segments relatifs
+  (constaté sur le banc) ; son proxy MediaFlow n'a pas été essayé.
 - Une URL directe déjà remise à un lecteur reste utilisable après un changement
   de profil : seuls les liens qui repassent par le bridge (`/play`) sont
   refiltrés.
@@ -162,9 +153,6 @@ l'utilisateur.
 - Un nom de fichier opaque ne permet pas de vérifier l'édition : le fournisseur
   en répond seul. Un plugin ou un fournisseur distant doit filtrer ses liens sur
   l'édition entière (voir [PROVIDERS.md](PROVIDERS.md)).
-
-**MediaFlow** : essayé avec un média synthétique en HTTP simple, pas en HLS ni
-derrière un reverse proxy.
 
 **FlareSolverr** : essayé avec la 3.5.2 et des pages synthétiques, pas sur un
 site réel ni avec votre instance. La boucle locale de son conteneur, les

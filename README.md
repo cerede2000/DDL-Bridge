@@ -18,10 +18,6 @@ transporte, ne télécharge, ne stocke et ne transcode aucun média.**
 AIOStreams/lecteur (et leur proxy éventuel) transportent la vidéo ; RDT
 télécharge. Aucun contournement de vérification humaine ou de contrôle d'accès.
 
-> Important : cette branche est documentaire. La candidate historique 0.7.0
-> contient encore un chemin de cache vidéo et MediaFlow à retirer. Ne pas
-> activer ces fonctions. Voir [l'architecture cible](docs/ARCHITECTURE.md).
-
 ```mermaid
 flowchart LR
   ARR[Sonarr / Radarr] --> P[Prowlarr]
@@ -37,16 +33,13 @@ flowchart LR
   H -->|Flux direct ou proxy externe| S
 ```
 
-## Version de test
+## Versions
 
-La branche `main` contenait DDL Bridge 0.5.0 et le SDK 1.1 lors de la
-préparation de cette documentation ; la PR #3 de 0.7.0 (SDK 1.2) est en revue.
-Elle annonce une image historique de recette `:sha-92cdd04`, non conforme à
-la cible tant que le retrait du transport n'est pas validé. Le tag GHCR
-`:test` est une version de recette, pas une version stable. Pour un
-déploiement reproductible, privilégier un tag `sha-…` ou le digest vérifié,
-et suivre la procédure correspondant à l'image réellement validée. La
-[recette historique 0.7.0](docs/RECETTE-0.7.0.md) n'est pas celle de la cible.
+La 0.8.0 (SDK 1.2) applique l'architecture ; elle est en revue et aucune image
+n'en est publiée. La 0.7.0 (`:sha-92cdd04`) contient encore le cache vidéo et
+MediaFlow. Pour un déploiement reproductible, utiliser un tag `sha-…` ou un
+digest vérifié. Mise à jour et retour arrière :
+[docs/RECETTE-0.8.0.md](docs/RECETTE-0.8.0.md).
 
 ## Essai rapide, sans aucun secret tiers
 
@@ -73,8 +66,8 @@ série Pioneer One (`tt1748166`).
 | Rendu JavaScript avec un FlareSolverr existant | [docs/FLARESOLVERR.md](docs/FLARESOLVERR.md) |
 | Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
 | Débrideur et hébergeurs de RDT Client, découverts | [docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md) |
-| Remise Stream à AIOStreams (cible, sans transport) | [docs/STREAM.md](docs/STREAM.md) |
-| Recette historique 0.7.0 et retour arrière | [docs/RECETTE-0.7.0.md](docs/RECETTE-0.7.0.md) |
+| Remise Stream à AIOStreams | [docs/STREAM.md](docs/STREAM.md) |
+| Recette 0.8.0 et retour arrière | [docs/RECETTE-0.8.0.md](docs/RECETTE-0.8.0.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
 | Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |

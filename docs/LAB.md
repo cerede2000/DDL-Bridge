@@ -1,12 +1,5 @@
 # Banc de test avec les vraies applications
 
-> **Architecture cible du 30/12/2026 :** voir [ARCHITECTURE.md](ARCHITECTURE.md). Le Bridge
-> ne transporte plus aucun média dans la cible ; les fonctions de proxy,
-> cache vidéo et intégration directe MediaFlow de la candidate 0.7.0 sont
-> historiques, en attente de retrait du code. Ne pas les activer.
-> Les descriptions et tests historiques ne constituent pas une validation
-> du futur parcours AIOStreams.
-
 ```bash
 lab/run_lab.sh          # démarre, configure par les API et vérifie la chaîne
 lab/run_lab.sh down     # supprime conteneurs, volumes et réseau
@@ -28,8 +21,9 @@ de métadonnées ; derrière un proxy, définir `LAB_HTTP_PROXY`.
 6. Une seule remise par tâche, aucune erreur dans le journal du bridge, contrôle
    refait 30 secondes plus tard.
 7. Sur les flux donnés par AIOStreams : HEAD 200, GET Range 206 et début de MP4.
-8. Média qui exige un en-tête secret : le bridge ne le propose qu'à travers
-   MediaFlow, lu en HEAD 200 puis 206, directement et par AIOStreams.
+8. En-têtes (`lab/setup.py headers`) : un `User-Agent` suit jusqu'au lecteur,
+   directement, par AIOStreams et par son proxy intégré (206) ; un média à
+   `Authorization` n'est proposé nulle part.
 
 Toute assertion non tenue termine le script avec un code non nul. Chaque passage
 repart de zéro et teste l'image construite depuis les sources présentes

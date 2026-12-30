@@ -1,104 +1,89 @@
-# Stream — remise de sources à AIOStreams (architecture cible)
+# Stream : remise de sources à AIOStreams
 
-**Statut : cible approuvée le 30/12/2026, intégration à réaliser.** La
-candidate historique 0.7.0 contient encore le cache vidéo et une intégration
-directe de MediaFlow. Cette page ne prétend pas qu'ils sont déjà retirés.
+Depuis la 0.8.0, DDL Bridge ne sert **aucun média** : ni relais, ni cache vidéo,
+ni proxy, ni MediaFlow ([ARCHITECTURE.md](ARCHITECTURE.md), prioritaire). Il
+répond à AIOStreams avec des adresses et des métadonnées ; le lecteur, ou le
+proxy choisi dans AIOStreams, lit la source. Le Stream ne crée aucune tâche RDT.
 
-La décision de référence est [ARCHITECTURE.md](ARCHITECTURE.md). Le
-Bridge ne sert aucun média, ne met aucune vidéo en cache et n'appelle
-pas MediaFlow. Le consommateur AIOStreams ou le lecteur choisit son
-éventuel proxy. Le Stream ne crée aucune tâche RDT.
+## 1. Ce qui est remis
 
-## 1. Contrat de remise
+Pour chaque fichier retenu : `url`, nom, titre, épisode, qualité, langue, taille
+quand elle est connue, `behaviorHints.filename` et, si la source l'exige,
+`behaviorHints.proxyHeaders.request` avec `notWebReady: true`.
 
-- Un profil/jeton privé autorisé et une source correctement qualifiée.
-- URL HTTP ou HLS réellement utilisable par le consommateur, nom, qualité,
-  langue, taille si connue, identité et échéance utiles.
-- En-têtes de lecture nécessaires, explicitement autorisés et non secrets.
-- Refus explicite si une archive, un paquet ambigu, un lien intermédiaire
-  ou une authentification non transmissible est fourni.
-- Résolution officielle d'un lien seulement lorsque nécessaire et autorisée,
-  via le service commun des débrideurs ; pas de client réservé à Stream.
-- Aucun proxy, cache de blocs, FFmpeg ou relais de plages dans DDL Bridge.
+| Source | Adresse remise |
+|---|---|
+| HTTP ou HLS directe, sans en-tête | l'adresse de la source |
+| Directe avec en-têtes sans secret | l'adresse de la source et les en-têtes |
+| Directe temporaire (`expires_at`), sans en-tête | `/play/…` sur le bridge : une **redirection 302** vers une adresse rafraîchie |
+| Lien d'hébergeur, débrideur du Stream activé | `/play/…` : le déblocage officiel a lieu à l'ouverture, puis redirection 302 |
 
-Le contrat officiel Stremio autorise les en-têtes dans
-`behaviorHints.proxyHeaders.request`, avec `notWebReady: true`.
-Exemple de forme attendue, sur données synthétiques non utilisables en
-production (ni preuve de prise en charge par AIOStreams) :
+Une redirection ne contient aucun octet de la vidéo. Un `HEAD` ne débloque rien.
 
-```json
-{
-  "streams": [
-    {
-      "name": "DDL Bridge",
-      "description": "Fixture autorisée 720p",
-      "url": "https://media.example/video.m3u8",
-      "behaviorHints": {
-        "filename": "fixture.m3u8",
-        "notWebReady": true,
-        "proxyHeaders": {
-          "request": {
-            "User-Agent": "FixturePlayer/1.0"
-          }
-        }
-      }
-    }
-  ]
-}
-```
+### En-têtes admis
 
-La liste autorisée et la validation de chaque valeur appartiennent au
-noyau. Ne jamais publier un cookie, Authorization, une clé ou un jeton de
-vérification. Une URL privée à durée limitée ne peut être remise qu'au
-client explicitement autorisé ; ne pas l'inscrire dans les diagnostics.
-Ne pas utiliser les en-têtes pour contourner un contrôle d'accès.
+`User-Agent`, `Referer`, `Origin`, `Accept`, `Accept-Language`, en caractères
+imprimables, 512 au plus. `Referer` sans paramètres, fragment ni identifiants ;
+`Origin` sans chemin. **Tout autre en-tête** (cookie, `Authorization`, clé,
+jeton, `cf-clearance`…) rend la source indisponible : il n'est ni donné ni
+retiré en silence.
 
-## 2. Raccordement cible
+### Motifs d'exclusion
 
-Dans AIOStreams, ajouter le manifeste privé DDL Bridge (Custom addon).
-L'adresse du manifeste doit être joignable par AIOStreams et les
-destinations de lecture doivent être joignables dans le périmètre
-effectivement autorisé du lecteur ou de son proxy externe.
-Configurer le proxy éventuel **dans AIOStreams**, pas dans DDL Bridge.
+Affichés dans la console (page Stream, et diagnostic d'un fournisseur) :
+`entetes_non_transmissibles`, `archive`, `archive_multipartie`,
+`autre_episode`, `hebergeur_sans_debrideur`, `reference_d_un_autre_compte`,
+`adresse_injoignable_par_le_lecteur` (nom de service Docker).
 
-Les réglages exacts de profil et de jeton doivent être documentés à
-partir du code réellement livré. Aucun champ de profil supplémentaire
-n'est affirmé opérationnel sur cette branche documentaire.
+## 2. AIOStreams
 
-## 3. Vérifier le contrat AIOStreams
+Ajouter le manifeste privé comme *Custom addon* (`ddl-bridge keys` l'affiche).
+`PUBLIC_URL` et les adresses des sources doivent être joignables par AIOStreams
+**et** par le lecteur.
 
-Références :
+**Proxy d'AIOStreams : ne pas l'appliquer à DDL Bridge.** Dans *Proxy →
+Proxy Controls* (mode *Pro*), *Proxied Addons* liste les addons relayés : y
+mettre les autres, pas DDL Bridge. Une liste vide relaie **tous** les addons ;
+s'il n'y en a pas d'autre à relayer, désactiver le proxy.
 
-- [Objet Stream du SDK Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/responses/stream.md)
-- [AIOStreams](https://github.com/Viren070/AIOStreams)
-- [Adaptateur Built-in à la révision examinée](https://github.com/Viren070/AIOStreams/blob/b175392801ec377ccb700cb2c397e39575f8c048/packages/core/src/proxy/builtin.ts)
-- [Adaptateur MediaFlow à la révision examinée](https://github.com/Viren070/AIOStreams/blob/b175392801ec377ccb700cb2c397e39575f8c048/packages/core/src/proxy/mediaflow.ts)
+Vérifié avec AIOStreams **v2.39.3** (l'image du banc, `lab/setup.py headers`),
+sur un média synthétique :
 
-Les adaptateurs examinés transportent des champs d'en-têtes internes ;
-cela ne démontre pas à lui seul leur conservation depuis un addon tiers,
-la prise en charge HLS complète, ni le débridage d'un lien brut.
-Vérifier la révision réellement utilisée et tester, sur un média autorisé :
+| Cas | Résultat |
+|---|---|
+| Sans proxy | `proxyHeaders` et `notWebReady` conservés ; lecture 206 avec l'en-tête |
+| Proxy intégré, fichier MP4 | AIOStreams envoie l'en-tête lui-même ; lecture 206 |
+| Proxy intégré, HLS à segments relatifs | **cassé** : le segment relatif renvoie la liste de lecture |
+| Source à en-tête secret | absente, avec et sans proxy |
 
-1. réponse JSON du Bridge, sans MediaFlow ;
-2. conservation du résultat et des champs après agrégation AIOStreams ;
-3. accès au manifeste HLS, sous-playlists, segments et pistes nécessaires
-   par le consommateur, avec les en-têtes autorisés ;
-4. absence de nom Docker non joignable en aval ;
-5. lecture et seek effectués par le consommateur, sans transport par
-   Bridge ;
-6. absence d'une nouvelle tâche RDT.
+Non vérifié : le proxy MediaFlow d'AIOStreams (son code n'emploie que
+`/proxy/stream`, donc HLS non garanti), un lecteur réel (tous n'honorent pas
+`proxyHeaders`), et AIOStreams chez vous si sa version diffère.
 
-En cas d'incompatibilité, publier un motif explicite et conserver les
-sources admissibles. Une correction d'AIOStreams est un chantier distinct.
-Ne pas recréer de proxy dans le Bridge pour contourner la limite.
+## 3. Débrideur du Stream
 
-## 4. Historique et retour arrière
+`STREAM_ALLDEBRID_ENABLED=true` et `STREAM_ALLDEBRID_API_KEY_FILE`
+(`compose.stream.yaml`). Le client AllDebrid est le même que celui de la
+préqualification ; avec la même clé, les deux partagent aussi limites et
+pauses. Un lien virtuel obtenu avec une autre clé n'est jamais proposé.
+La clé n'est jamais lue dans RDT Client.
 
-La procédure d'activation du cache 4K et des variables Stream historiques
-est conservée dans
-[la documentation 0.7.0 au commit 3179c235](https://github.com/cerede2000/DDL-Bridge/blob/3179c23565f7bfbe484a7c97fda8062d4f40d813/docs/STREAM.md).
-Elle n'est **plus une procédure d'installation recommandée**.
+## 4. Anciens réglages
 
-Ne modifier aucun Compose actif, ne supprimer aucun volume et ne
-déployer aucune image sans accord. Documenter l'invalidation/retrait
-des anciens réglages lors de la future implémentation.
+`STREAM_CACHE_*`, `MEDIAFLOW_URL` et `MEDIAFLOW_API_PASSWORD` sont **ignorés**,
+quelle que soit leur valeur, et nommés (sans valeur) au démarrage, par
+`ddl-bridge check` et dans la console. Les retirer du Compose quand il vous
+convient. L'ancien volume `stream-cache` n'est plus monté ni touché : le
+supprimer ou non reste votre choix.
+
+## 5. Vérifier
+
+`contrib/mac/DDL-Bridge-Remise.command` : liste les flux d'un manifeste (Bridge
+ou AIOStreams), vérifie le fichier choisi avec un seul octet et les en-têtes
+annoncés, montre les hôtes traversés, ouvre VLC. Aucun jeton ni adresse affiché.
+
+## 6. Historique
+
+L'ancien cache disque 4K et le relais sont décrits dans
+[la documentation 0.7.0](https://github.com/cerede2000/DDL-Bridge/blob/3179c23565f7bfbe484a7c97fda8062d4f40d813/docs/STREAM.md).
+Ils sont retirés ; la 0.7.0 reste un point de retour.

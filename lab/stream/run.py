@@ -96,7 +96,7 @@ def main(step: str) -> None:
     for label, start in STARTS.items():
         read(url, label, start)
     after = stats()
-    expect(after["unlocks"] == 1, "un seul déblocage pour toute la lecture")
+    expect(after["unlocks"] - before["unlocks"] == 1, "un seul déblocage pour toute la lecture")
     # Le CDN n'a servi que les lectures du lecteur et la sonde d'un octet.
     extra = after["served"] - before["served"] - PART * len(STARTS)
     expect(0 <= extra <= 1024, "le bridge n'a lu aucun contenu du fichier")

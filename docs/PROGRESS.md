@@ -219,3 +219,13 @@ Rien n'est fusionné, publié ni déployé.
 Ce lot est documentaire exclusivement ; les résultats des anciennes suites
 ne prouvent pas la conformité de la future architecture. Aucun plugin,
 aucun serveur, aucune image ni branche principale modifiés.
+
+### 30/12/2026 — recentrage appliqué (0.8.0)
+
+- [x] Transport retiré ; remise Stream par adresse ou redirection, en-têtes sans
+      secret ; client AllDebrid et comptes communs ; exemples Stream et Download.
+- [x] Suite complète, image, recettes `stream`, `recette`, `compose`, `rollback`,
+      et en-têtes à travers AIOStreams 2.39.3.
+- [ ] Revue indépendante et bilan AUD-01 à AUD-11.
+- [ ] Essais réels ; fusion et publication sur accord.
+

@@ -15,13 +15,13 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | Radarr/Radarr | e4072a1 | GPL-3.0 | idem Sonarr | **Contrat seulement**. |
 | Stremio/stremio-addon-sdk | 7df8b5c | MIT | `docs/protocol.md`, `api/responses/{stream,manifest}.md` | **Contrat seulement** (pas de SDK JavaScript). |
 | Viren070/AIOStreams | 8b3ca2a (v2.39.3) | AGPL-3.0 | `presets/custom.ts`, `parser/streams.ts`, `routes/jellyfin/resolve.ts` | **Contrat seulement** : `manifestUrl` terminant par `/manifest.json`, `behaviorHints.filename`/`videoSize`, `externalUrl` = notice. |
-| Loo-stick/loostream | 5a771de | MIT | structure, séparation direct/MediaFlow | **Référence** d'architecture. |
+| Loo-stick/loostream | 5a771de | MIT | structure, séparation direct/MediaFlow | **Référence** d'architecture (historique ; MediaFlow n'est plus appelé). |
 | Mathr81/movix-nuvio-addon | 4261f4e | **aucune** | identifiants de contenu | **Écarté** (aucune licence). |
 | newman2x/WebStreamrMBG | 89dae08 | MIT | modèles de résultat | **Référence**. |
 | Thenewchicken55/nodebrid | a0c975f | MIT | modèles de résultat | **Référence**. |
 | vatax3/ranger | 9885d8a (encore la dernière le 2026-12-29) | MIT | `core/{netsafety,search,cache,source_health,ranking,parsing,metadata,formatting}.py`, `main.py`, `templates/{admin,configure}.html`, `tests/test_providers.py` | **Adapté dans le principe, réécrit** : voir « Ranger » ci-dessous. Aucune couche réseau, cache, authentification ni interface reprise. |
 | genevieveringot/darkiarr | 6188abd | MIT | README | **Référence** (séparation indexeur/client). Émulation **écartée**. |
-| cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Image officielle essayée sur le banc, épinglée dans `lab/compose.yaml`, non redistribuée. |
+| cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Essayé jusqu'à la 0.7.0, retiré en 0.8.0. |
 | FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
 
 ## Pagination Newznab (lu le 2026-12-29, pour la 0.2.3)

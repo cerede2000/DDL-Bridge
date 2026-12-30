@@ -194,10 +194,9 @@ repart des verdicts acquis.
 
 ## D86 à D93 — architecture de référence (30/12/2026)
 
-**Décision approuvée du mainteneur, à implémenter.** Voir
-[ARCHITECTURE.md](ARCHITECTURE.md). La présente branche ne modifie pas le code.
-Les décisions historiques restent consultables ; elles ne priment pas sur
-la cible.
+**Décision approuvée du mainteneur, appliquée en 0.8.0.** Voir
+[ARCHITECTURE.md](ARCHITECTURE.md). Les décisions historiques restent
+consultables ; elles ne priment pas sur la cible.
 
 | # | Décision | Raison |
 |---|---|---|
@@ -209,3 +208,15 @@ la cible.
 | D91 | D69–D71 et D81–D83 restent applicables : capacités RDT natives si présentes, sinon mode compatible ; ni clé RDT de débrideur extraite, ni repli implicite ; remise idempotente et résultats partiels. | Compatibilité avec les versions RDT existantes. |
 | D92 | Conserver la compatibilité SDK 1.0/1.1/1.2 et les interfaces centralisées renderer et préqualification. Aucun plugin réel modifié dans ce chantier. | Le contrat est stabilisé avant migration par leurs agents. |
 | D93 | Déprécier/retirer les anciens réglages et parcours de transport sans action destructive ni réactivation implicite ; les anciennes images/commits restent points de retour. | Migration maîtrisée et validation explicite avant fusion, publication ou déploiement. |
+
+## D94 à D100 — application du recentrage (0.8.0)
+
+| # | Décision | Raison |
+|---|---|---|
+| D94 | Les anciens réglages de transport sont ignorés et nommés (journal, `check`, console), pas refusés. | Un Compose existant doit continuer de démarrer après la mise à jour. |
+| D95 | En-têtes remis au lecteur : `User-Agent`, `Referer` (sans paramètres), `Origin`, `Accept`, `Accept-Language`. Tout autre rend la source indisponible. | Ne jamais divulguer un secret ni remettre un lien qui échouerait en silence. |
+| D96 | `/play` seulement pour une adresse à obtenir à l'ouverture (hébergeur, adresse temporaire sans en-tête) : une 302 `no-store`, jamais un octet de média. | Pas de déblocage en masse ; une redirection ne garantit pas que des en-têtes suivent, donc avec en-têtes l'adresse est remise telle quelle. |
+| D97 | Un compte AllDebrid par clé, partagé entre Stream et préqualification ; un lien virtuel d'une autre clé n'est pas proposé. | Un seul client et des limites communes, sans présumer qu'une référence vaut ailleurs. |
+| D98 | Le flux des nouveautés n'interroge que les sources `download`. | Il n'alimente que Newznab. |
+| D99 | Version 0.8.0, SDK 1.2 inchangé. | Le contrat des plugins ne change pas ; le comportement de la sortie Stream, si. |
+| D100 | La documentation déconseille le proxy d'AIOStreams pour DDL Bridge. Aucun contournement dans le bridge. | Avec la 2.39.3, il casse le HLS à segments relatifs ; une correction relève d'AIOStreams. |

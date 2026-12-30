@@ -15,28 +15,17 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Version **0.7.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689`
-(PR 3). `main` = `a62db2c`. Image de recette publiée le 2026-12-30 avec son
-accord : `:sha-92cdd04` (`sha256:4669251c…`), sans `test` ni `latest`. **Rien
-n'est fusionné ni déployé** : demander avant ; toute autre publication aussi.
+Version **0.8.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689`
+(PR 3). `main` = `a62db2c`. Recentrage du 30/12/2026 appliqué : indexeur seul,
+aucun transport média ([ARCHITECTURE.md](ARCHITECTURE.md), D86 à D100). **Rien
+n'est fusionné, publié ni déployé** : demander avant.
 
-Fait : AUD-01 à AUD-11, découverte RDT, Stream et cache, puis la préqualification
-des débrideurs (`CONTRAT-PLUGINS-DEBRID.md`, socle `b02c25c` intégré). Recettes
-`lab/*_test.sh`. Résultats et limites : [VALIDATION.md](VALIDATION.md) et
-[PROGRESS.md](PROGRESS.md).
+Dernière image publiée (0.7.0, avec transport) : `:sha-92cdd04`
+(`sha256:4669251c…`). Procédure de mise à jour : [RECETTE-0.8.0.md](RECETTE-0.8.0.md).
 
-**Prochain lot prioritaire : recentrage approuvé du 30/12/2026.** Lire
-[ARCHITECTURE.md](ARCHITECTURE.md) et
-[PROMPT-CLAUDE-RECENTRAGE.md](PROMPT-CLAUDE-RECENTRAGE.md). Reprendre le commit
-documentaire depuis `docs/architecture-reference-indexeur-seul`, comparer
-au HEAD courant et préserver les autres développements. Annuler D72 et
-retirer le transport vidéo/cache/MediaFlow du noyau ; mutualiser les services
-communs et livrer la remise Stream à AIOStreams. Garder SDK 1.2, RDT et AUD.
-Ne pas activer les fonctions historiques de `RECETTE-0.7.0.md`.
-
-Reste : intégration, tests contrôlés puis revue finale, vérifications réelles
-AIOStreams et RDT seulement dans un périmètre autorisé. Migration des plugins
-par leurs agents. Aucune nouvelle publication ou action serveur sans accord.
+Reste : essais réels chez le mainteneur (AIOStreams, lecteur, AllDebrid, RDT),
+état des PR rdt-client 1097/1100 à revérifier, migration des plugins par leurs
+agents.
 
 Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).
 

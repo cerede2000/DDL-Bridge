@@ -1,11 +1,8 @@
 # Contrat SDK 1.2 — préqualification par les débrideurs
 
-> **Référence du contrat de préqualification 0.7.0, SDK 1.2.**
-> La [nouvelle architecture](ARCHITECTURE.md) conserve ces interfaces et
-> demande de mutualiser les adaptateurs d'API et les fonctions communes
-> entre les usages autorisés. Le contrat de remise Stream sera stabilisé
-> séparément sans transport vidéo. Ce document historique ne constitue pas
-> la preuve que toute l'intégration cible est livrée.
+> **Contrat de préqualification, SDK 1.2 (inchangé en 0.8.0).** Le client
+> AllDebrid est commun au Stream et à la préqualification ; la remise Stream est
+> décrite dans [STREAM.md](STREAM.md).
 
 À remettre au développeur d'un plugin. Le noyau lit les pages intermédiaires et
 vérifie les fichiers par l'API officielle d'AllDebrid. **Un plugin n'embarque
@@ -168,8 +165,10 @@ environment:
 ```
 
 Il faut les trois : le service activé avec sa clé, la capacité au manifeste,
-l'autorisation sur l'instance. La clé est propre à ce service (ni celle de RDT
-Client, ni celle du Stream, même s'il s'agit du même compte). Un profil peut
+l'autorisation sur l'instance. La clé est propre à ce service, jamais lue dans
+RDT Client. Elle peut être la même que celle du Stream : les deux partagent
+alors les limites du compte. Avec deux clés différentes, un lien virtuel obtenu
+par la préqualification n'est pas proposé au Stream. Un profil peut
 renoncer (`debrid_inspection: false`, [PROFILES.md](PROFILES.md)). Une page hors
 `debrid_inspection_hosts` n'est jamais demandée ; un lien `standard` est admis
 s'il est d'un hébergeur connu de la livraison ou d'un domaine désigné.

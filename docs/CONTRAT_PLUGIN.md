@@ -1,8 +1,29 @@
 # Contrat pour l'agent d'un plugin : rendu et reprise sur la même page
 
-Noyau : DDL Bridge **0.7.0**, SDK **`1.2`**. Aucune signature du SDK n'a changé
-depuis la 0.4.0 ; la 1.2 ajoute deux valeurs de `capabilities`. Un plugin 1.0 ou
-1.1 n'a rien à changer.
+Noyau : DDL Bridge **0.8.0**, SDK **`1.2`**. Aucune signature du SDK n'a changé
+depuis la 0.4.0 ; la 1.2 ajoute trois valeurs de `capabilities`, `context.debrid`
+et `Candidate.kind`. Un plugin 1.0 ou 1.1 n'a rien à changer.
+
+## Ce que la 0.8.0 change pour un plugin
+
+Le bridge ne relaie plus aucun média ([ARCHITECTURE.md](ARCHITECTURE.md)). Une
+source directe est lue par le lecteur lui-même, donc :
+
+| Le candidat | Sortie Stream |
+|---|---|
+| adresse HTTP ou HLS sans en-tête | remise telle quelle |
+| `headers` sans secret (`User-Agent`, `Referer`, `Origin`, `Accept`, `Accept-Language`) | remis au lecteur avec l'adresse |
+| tout autre en-tête (cookie, `Authorization`, clé) | source indisponible |
+| `expires_at` | adresse rafraîchie par `resolve()` à l'ouverture, puis redirection |
+| adresse sur un nom de service Docker | indisponible |
+| archive, multipartie | indisponible en Stream, inchangé en Download |
+
+- Un `Referer` qui porte des paramètres est refusé : n'y mettre que la page.
+- Une source qui ne peut pas être lue sans session ne doit déclarer que
+  `download`, ou ne rien rendre pour le Stream.
+- Ne jamais mettre de secret dans l'adresse d'un fichier direct : elle est remise
+  au lecteur autorisé.
+- `ddl-bridge` ne journalise ni adresse ni valeur d'en-tête ; le plugin non plus.
 
 ## Pages intermédiaires et préqualification
 
@@ -10,7 +31,13 @@ Liens cachés derrière une page lue par un débrideur, ou disponibilité à vé
 avant publication : voir [CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md).
 Le plugin n'embarque aucun client de débrideur.
 
-## Nouveau en 0.7.0 : sorties `stream` et `download` (facultatif)
+## Sorties `stream` et `download` (facultatif, depuis la 0.7.0)
+
+Exemples minimaux : [Stream seul](../examples/providers/example_stream/provider.py),
+[Download seul](../examples/providers/example_download/provider.py),
+[mixte avec pages intermédiaires](../examples/providers/example_debrid/provider.py).
+Une instance se déclare avec `id`, `type`, `enabled: true`, `trusted: true` et
+`config` ; `private_hosts` seulement pour une source sur le réseau local.
 
 Dans le manifeste, avec `sdk_version: "1.2"` :
 
@@ -26,7 +53,8 @@ Dans le manifeste, avec `sdk_version: "1.2"` :
 - Versions : même majeure, mineure au plus égale à celle du bridge ; `X.Y` ou
   `X.Y.Z`. Un bridge antérieur à la 0.7.0 refuse un plugin qui les déclare.
 - Rien à changer dans `resolve()` : un résultat `HOSTER_LINK` devient lisible par
-  le Stream AllDebrid quand l'installation l'active. Renseigner
+  le Stream AllDebrid quand l'installation l'active. La source réservée au
+  Stream n'est pas interrogée pour le flux des nouveautés. Renseigner
   `Candidate.filename` quand la source le connaît : sans nom de fichier, un lien
   n'est reconnu à la lecture que par son adresse exacte.
 - Une source qui n'a rien à proposer renvoie une liste vide. Un compte expiré ou

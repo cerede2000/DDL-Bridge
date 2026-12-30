@@ -1,12 +1,5 @@
 # Console d'administration
 
-> **Architecture cible du 30/12/2026 :** voir [ARCHITECTURE.md](ARCHITECTURE.md). Le Bridge
-> ne transporte plus aucun média dans la cible ; les fonctions de proxy,
-> cache vidéo et intégration directe MediaFlow de la candidate 0.7.0 sont
-> historiques, en attente de retrait du code. Ne pas les activer.
-> Les descriptions et tests historiques ne constituent pas une validation
-> du futur parcours AIOStreams.
-
 `http://<hôte>:<port>/admin/` (avec le préfixe de `PUBLIC_URL` derrière un proxy).
 La clé est `ADMIN_API_KEY`, ou celle générée au premier démarrage :
 
@@ -27,7 +20,7 @@ docker compose exec ddl-bridge ddl-bridge keys      # « Clé de diagnostic »
 | Cache | liste filtrable, statistiques, suppression d'une entrée, invalidation par fournisseur ou média, purge des expirées |
 | Profils | profils effectifs, comparaison, vérification, enregistrement ou export |
 | RDT Client | état, débrideur et hébergeurs découverts, test de connexion, historique des remises, relecture de l'avancement d'une tâche ; préqualification : état du compte, appels et constats, sans adresse |
-| Stream | compte AllDebrid, sources, cache disque, lecteurs, refus et dernières demandes de lecture, sans titre ni adresse |
+| Stream | compte AllDebrid, sources, refus et dernières demandes de lecture différée, sans titre ni adresse ; la lecture elle-même ne passe pas par le bridge |
 | Maintenance | base, réglages effectifs, journal d'administration, export de diagnostic |
 
 La console observe RDT : elle ne crée, n'alimente et ne relance aucune tâche.

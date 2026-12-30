@@ -1,18 +1,27 @@
 # Journal des versions
 
-## Architecture de référence — 2026-12-30 (décision, non livrée en code)
+## 0.8.0 — 2026-12-30 (non publiée)
 
-Le mainteneur approuve [le recentrage](docs/ARCHITECTURE.md) : un indexeur
-et fournisseur de liens, deux sorties indépendantes, aucune fonction de
-transport média. La décision D72 est annulée. La future version doit retirer
-le cache vidéo et MediaFlow du Bridge, mutualiser les services des
-débrideurs et remettre les liens à AIOStreams. Maintien du SDK 1.2, du
-renderer, des capacités RDT et de la remise idempotente. Aucun changement
-de code/version, image ou déploiement n'est livré dans cette branche
-documentaire.
+Le Bridge devient un indexeur seul ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+D86 à D100). SDK `1.2` inchangé, aucune migration de base.
 
-Les paragraphes 0.7.0 suivants décrivent l'ancienne candidate ;
-les instructions d'activation du transport sont obsolètes pour la cible.
+### Retiré
+- Relais `/play`, cache disque des vidéos, limiteur de débit, intégration
+  MediaFlow, outil Mac de mesure 4K.
+- Réglages `STREAM_CACHE_*`, `MEDIAFLOW_URL`, `MEDIAFLOW_API_PASSWORD` : ignorés
+  et signalés.
+
+### Modifié
+- Stream : adresse directe ou redirection ; en-têtes sans secret dans
+  `behaviorHints.proxyHeaders` avec `notWebReady`. Une source à en-tête secret
+  n'est plus proposée ([docs/STREAM.md](docs/STREAM.md)).
+- Un seul client AllDebrid ; même clé, mêmes limites.
+- Le flux des nouveautés n'interroge plus les sources réservées au Stream.
+
+### Ajouté
+- `contrib/mac/DDL-Bridge-Remise.command` : vérifier ce qu'un manifeste remet.
+- Exemples `example_stream` et `example_download`.
+- Banc : en-têtes à travers AIOStreams 2.39.3, remise sans transport.
 
 ## 0.7.0 — 2026-12-30 (image non publiée)
 

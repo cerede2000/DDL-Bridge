@@ -172,7 +172,10 @@ tout le conditionnement. Autres champs d'un lien : `filename`, `size`,
 `headers`, `expires_at`, `needs_render`.
 
 Les hébergeurs de `RDT_SUPPORTED_HOSTERS` alimentent Newznab (Arr). Les liens
-HTTP ou HLS directs ne servent qu'à la lecture Stremio.
+HTTP ou HLS directs ne servent qu'à la lecture Stremio : le lecteur les ouvre
+lui-même, avec au plus des en-têtes sans secret ([STREAM.md](STREAM.md)). Une
+source `http_index` avec `username`/`password_file`, ou `remote_http` qui rend
+des en-têtes secrets, n'est donc pas lisible en Stream.
 
 ## Serveur de fichiers (`http_index`)
 

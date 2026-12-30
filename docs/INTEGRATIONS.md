@@ -66,25 +66,17 @@ téléchargement et l'import restent ceux de RDT.
 
 Addons → **Custom** → Manifest URL : l'URL complète affichée par
 `ddl-bridge keys`, qui se termine par `/manifest.json`. L'adresse doit être
-joignable par AIOStreams ; les liens de lecture doivent être joignables dans
-le périmètre autorisé du lecteur ou de son proxy externe. La cible remet
-les URL et en-têtes de lecture autorisés sans appeler MediaFlow.
-Vérifier la prise en charge effective des en-têtes et HLS avec la version
-installée d'AIOStreams avant de publier une configuration validée.
+joignable par AIOStreams ; les liens de lecture doivent l'être par le lecteur.
+Le bridge remet des adresses et, au besoin, des en-têtes sans secret.
+
+**N'appliquez pas le proxy d'AIOStreams à DDL Bridge** (*Proxied Addons* sans
+lui, ou proxy désactivé) : avec la v2.39.3, il casse le HLS à segments
+relatifs. Détail et cas vérifiés : [STREAM.md](STREAM.md).
 
 ## Stremio
 
 Ajouter la même URL de manifeste. L'addon ne fournit que des flux
 (`stream`) pour les identifiants IMDb.
-
-## Proxy externe de lecture (facultatif)
-
-AIOStreams ou le lecteur configure son proxy si nécessaire, y compris
-MediaFlow. La cible DDL Bridge n'appelle pas MediaFlow et ne gère pas son
-secret. Ne pas activer les réglages `MEDIAFLOW_*` historiques dans Bridge.
-Le Bridge fournit des URL et des conditions de lecture autorisées ; si un
-accès demande des secrets non transmissibles, il écarte explicitement la
-source. Voir [STREAM.md](STREAM.md).
 
 ## FlareSolverr (facultatif, désactivé) — SDK 1.1
 
