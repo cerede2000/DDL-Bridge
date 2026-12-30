@@ -8,7 +8,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-# 1.1 : rendu, langue et titres de recherche. 1.2 : sorties ``stream`` et ``download``.
+# 1.1 : rendu, langue et titres de recherche. 1.2 : sorties ``stream`` et
+# ``download``, préqualification ``debrid_inspection``.
 SDK_VERSION = "1.2"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -16,10 +17,12 @@ _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _SDK_RE = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(\.(0|[1-9]\d{0,3}))?$")
 # ``search_titles`` : la source sait chercher ``SearchQuery.search_title``.
 # ``stream`` et ``download`` : les sorties que la source alimente ; sans aucune
-# des deux, elle alimente les deux, comme avant.
+# des deux, elle alimente les deux, comme avant. ``debrid_inspection`` : la source
+# demande à vérifier des fichiers par le noyau ; l'administrateur doit l'autoriser.
 OUTPUTS = ("stream", "download")
+INSPECTION = "debrid_inspection"
 CAPABILITIES = frozenset(
-    {"search", "recent", "details", "links", "resolve", "search_titles", *OUTPUTS}
+    {"search", "recent", "details", "links", "resolve", "search_titles", INSPECTION, *OUTPUTS}
 )
 
 
@@ -82,8 +85,8 @@ class ProviderManifest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _check_outputs(self) -> ProviderManifest:
-        declared = set(self.capabilities) & set(OUTPUTS)
+    def _check_new_capabilities(self) -> ProviderManifest:
+        declared = set(self.capabilities) & {*OUTPUTS, INSPECTION}
         if declared and _sdk_version(self.sdk_version) < (1, 2):
             raise ValueError(f"les capacités {sorted(declared)} demandent le SDK 1.2")
         return self
