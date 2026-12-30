@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -362,3 +363,11 @@ async def test_the_mac_tool_measures_through_the_bridge(cached, debrid):  # noqa
     assert "diffèrent" not in text and "inattendu" not in text
     for secret in ("stremio-token", "admin-key", "/play/", "/dl/"):
         assert secret not in text
+
+
+async def test_the_player_rate_can_be_capped(cached, debrid):  # noqa: F811
+    bridge, url = await cached(stream_cache_max_mbps=80)  # 10 Mo/s
+    began = time.monotonic()
+    response = await bridge.client.get(url, headers={"Range": "bytes=0-4194303"})
+    assert response.status_code == 206 and len(response.content) == 4194304
+    assert time.monotonic() - began >= 0.3

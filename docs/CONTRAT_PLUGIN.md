@@ -1,8 +1,31 @@
 # Contrat pour l'agent d'un plugin : rendu et reprise sur la même page
 
-Noyau : DDL Bridge **0.6.0**, SDK **`1.1`**. Aucune signature du SDK n'a changé
-depuis la 0.4.0. Ce qui est nouveau tient dans la configuration de l'instance et
-dans ce que `render` refuse.
+Noyau : DDL Bridge **0.7.0**, SDK **`1.2`**. Aucune signature du SDK n'a changé
+depuis la 0.4.0 ; la 1.2 ajoute deux valeurs de `capabilities`. Un plugin 1.0 ou
+1.1 n'a rien à changer.
+
+## Nouveau en 0.7.0 : sorties `stream` et `download` (facultatif)
+
+Dans le manifeste, avec `sdk_version: "1.2"` :
+
+| `capabilities` contient | La source est interrogée pour |
+|---|---|
+| ni `stream` ni `download` | Stremio et Newznab (comme avant) |
+| `stream` seul | Stremio |
+| `download` seul | Newznab et la remise à RDT |
+| les deux | Stremio et Newznab |
+
+- Déclarer une de ces capacités avec un `sdk_version` antérieur à 1.2 est refusé
+  au chargement.
+- Versions : même majeure, mineure au plus égale à celle du bridge ; `X.Y` ou
+  `X.Y.Z`. Un bridge antérieur à la 0.7.0 refuse un plugin qui les déclare.
+- Rien à changer dans `resolve()` : un résultat `HOSTER_LINK` devient lisible par
+  le Stream AllDebrid quand l'installation l'active. Renseigner
+  `Candidate.filename` quand la source le connaît : sans nom de fichier, un lien
+  n'est reconnu à la lecture que par son adresse exacte.
+- Une source qui n'a rien à proposer renvoie une liste vide. Un compte expiré ou
+  une vérification humaine se signalent par leurs erreurs typées, pas par une
+  liste vide.
 
 ## Ce qui change par rapport à la 0.5.0
 

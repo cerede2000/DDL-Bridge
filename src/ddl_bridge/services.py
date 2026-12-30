@@ -206,7 +206,7 @@ class Services:
             )
         self.cache = None
         self.cache_refusal = ""  # pourquoi le cache demandé ne tourne pas
-        self.player = Meter()
+        self.player = Meter(max_bytes_per_second=settings.stream_cache_max_mbps * 125_000)
         if settings.stream_cache_enabled:
             gib = 1024**3
             self.cache = BlockCache(

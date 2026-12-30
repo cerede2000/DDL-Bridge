@@ -515,7 +515,8 @@ async function stream() {
       ["Octets servis du cache", size(cache.cache_bytes)], ["Octets lus en amont", size(cache.upstream_bytes)],
       ["Blocs évincés", cache.evictions], ["Blocs non gardés", cache.not_stored], ["Fichiers expirés", cache.expired_files],
       ["Adresses renouvelées", cache.renewals], ["Invalidations", cache.invalidations],
-      ["Lectures d'avance abandonnées", cache.cancelled_fetches], ["Erreurs disque", cache.disk_errors], ["Erreurs de lecture", list(cache.errors)]]))
+      ["Lectures d'avance abandonnées", cache.cancelled_fetches], ["Erreurs disque", cache.disk_errors], ["Erreurs de lecture", list(cache.errors)],
+      ["Débit amont (médiane)", median(cache.upstream_bytes_per_second) ? `${size(median(cache.upstream_bytes_per_second))}/s` : "—"]]))
     : card("Cache disque", h("p", { class: "dim" }, cache.refusal ? `Cache demandé mais désactivé : ${cache.refusal}.` : "Cache désactivé (STREAM_CACHE_ENABLED)."));
   const rate = median(data.player.player_bytes_per_second);
   return [
@@ -524,7 +525,12 @@ async function stream() {
     onDemand,
     disk,
     card("Lecteurs", pairs([["Réponses servies", data.player.responses], ["Octets envoyés", size(data.player.player_bytes)],
-      ["Premier octet (médiane)", seconds(median(data.player.first_byte_seconds))], ["Débit (médiane)", rate ? `${size(rate)}/s` : "—"]])),
+      ["Premier octet (médiane)", seconds(median(data.player.first_byte_seconds))], ["Débit (médiane)", rate ? `${size(rate)}/s` : "—"],
+      ["Débit maximal", data.player.max_bytes_per_second ? `${size(data.player.max_bytes_per_second)}/s` : "sans limite"],
+      ["Refus de lecture", list(data.player.refusals)]])),
+    card("Dernières demandes de lecture", table(["Heure", "Demande", "Source", "Session", "Méthode", "Trajet", "Résultat"],
+      [...data.player.recent].reverse().map((r) => [new Date(r.at * 1000).toLocaleTimeString("fr-FR"), r.id, r.source,
+        r.session, r.method, r.via, r.error || `HTTP ${r.status}`]), "Aucune.")),
     card("Dernière recherche Stremio", pairs([["État", data.last_search.status || "aucune"], ["Flux rendus", data.last_search.streams ?? "—"],
       ["Candidats écartés", list(data.last_search.excluded)]]),
       table(["Source", "Sorties", "Liens directs vérifiés", "Liens d'hébergeur"],

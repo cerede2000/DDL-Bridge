@@ -8,8 +8,9 @@ AIOStreams 2.39.3.
 
 1. Version **2.0.147 ou plus** (les « Direct downloads » n'existent pas avant).
    La branche `integration` du fork `cerede2000/rdt-client` ne les contient pas.
-2. Débrideur **AllDebrid** ou **Real-Debrid** : ce sont les seuls qui acceptent
-   l'ajout de liens.
+2. Débrideur qui accepte l'ajout de liens : AllDebrid ou Real-Debrid dès la
+   2.0.147, TorBox et Debrid-Link à partir de la 2.0.150. Le bridge le découvre
+   seul ([CAPACITES_RDT.md](CAPACITES_RDT.md)).
 3. Réglages → General → Categories : `sonarr,radarr`. **Sans cela, le test du
    client dans Sonarr et Radarr échoue** (« Category does not exist »).
 
@@ -20,8 +21,10 @@ RDT_LINK_DELIVERY_ENABLED=true
 RDT_BASE_URL=http://rdtclient:6500
 RDT_USERNAME=…
 RDT_PASSWORD=…            # ou RDT_PASSWORD_FILE
-RDT_DEBRID_PROVIDER=alldebrid
 ```
+
+Pour lire aussi les liens d'hébergeur dans Stremio, avec une clé AllDebrid
+propre au bridge : [STREAM.md](STREAM.md).
 
 ## Prowlarr
 

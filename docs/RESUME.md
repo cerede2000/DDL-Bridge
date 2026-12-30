@@ -15,19 +15,20 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-0.6.0 (mission « rendu réel et reprise » du 2026-12-29) : pages désignées,
-attente, clé Turnstile d'essai, exemple `recette_coquille`, `lab/recette_test.sh`,
-contrat [CONTRAT_PLUGIN.md](CONTRAT_PLUGIN.md). **Image non publiée** : demander
-avant `publish/…`.
-0.5.0 et SDK 1.1 intégrés dans `main` par la PR 2 : merge `59820f5`,
-avec le même arbre que la candidate `eae918b`. Publication de test réussie
-(`sha-eae918b`, digest `sha256:7b696b4330d3ef5485ce04cc5f9a4df8d2230894204d6ec61e2c18600ef65796`).
-La version stable et le déploiement serveur restent hors périmètre.
-Non démontré pour la 0.6.0 : l'appel depuis le plugin `recherche_ddl` (hors
-périmètre sur demande), une page HTTPS publique, le vrai RDT et un débrideur.
-Ensuite : la recette de l'utilisateur ([RECETTE-0.5.0.md](RECETTE-0.5.0.md)), puis
-l'adaptation des plugins s'il la demande ([LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin)).
-Point de retour : 0.3.0, commit `c3677b4` (`:sha-c3677b4`), validée chez lui.
+Mission « noyau, capacités RDT, Stream et cache 4K » (2026-12-30), version
+**0.7.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689` (PR 3).
+`main` = `a62db2c`. **Rien n'est fusionné, publié ni déployé** : demander avant.
+
+Faits : AUD-01 à AUD-11 corrigés, découverte RDT (`docs/CAPACITES_RDT.md`),
+Stream et cache (`docs/STREAM.md`), recettes `lab/recette_test.sh` et
+`lab/stream_test.sh`, outil Mac `contrib/mac/`. Résultats et limites :
+[PROGRESS.md](PROGRESS.md) et [AUDIT-a15601d.md](AUDIT-a15601d.md).
+
+Reste, sur son installation seulement : essai avec le vrai RDT Client et les
+vrais débrideurs, clé AllDebrid du Stream, AIOStreams, VLC, mesures 4K ; recette
+de l'outil Mac sur le Mac.
+
+Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).
 Plugins non modifiés, rien n'est déployé par la session.
 
 ## Branche isolée feature/interaction-delivery

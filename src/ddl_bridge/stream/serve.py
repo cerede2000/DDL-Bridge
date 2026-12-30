@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable
 
 from fastapi import Response
@@ -72,7 +73,10 @@ def requested_range(header: str | None, size: int) -> tuple[int, int] | None:
 class Meter:
     """Mesures de lecture, sans rien qui désigne un fichier."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_bytes_per_second: float = 0.0) -> None:
+        self.max_rate = max_bytes_per_second  # par lecture ; 0 : sans limite
+        self.refusals: Counter[str] = Counter()
+        self.recent: deque[dict] = deque(maxlen=50)  # dernières demandes de lecture
         self.first_byte: deque[float] = deque(maxlen=50)
         self.throughput: deque[float] = deque(maxlen=50)  # octets par seconde
         self.player_bytes = 0
@@ -84,7 +88,17 @@ class Meter:
             "player_bytes": self.player_bytes,
             "first_byte_seconds": list(self.first_byte),
             "player_bytes_per_second": [int(v) for v in self.throughput],
+            "max_bytes_per_second": int(self.max_rate),
+            "refusals": dict(self.refusals),
+            "recent": list(self.recent),
         }
+
+    async def pace(self, sent: int, began: float) -> None:
+        """Attendre ce qu'il faut pour ne pas dépasser le débit permis."""
+        if self.max_rate:
+            early = sent / self.max_rate - (time.monotonic() - began)
+            if early > 0:
+                await asyncio.sleep(early)
 
 
 def etag(found: CachedFile) -> str:
@@ -152,6 +166,7 @@ async def _body(
     try:
         yield first
         async for piece in chunks:
+            await meter.pace(sent, began)
             sent += len(piece)
             yield piece
     except CacheError as exc:

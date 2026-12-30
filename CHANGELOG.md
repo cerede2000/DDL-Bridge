@@ -1,5 +1,44 @@
 # Journal des versions
 
+## 0.7.0 — 2026-12-30 (image non publiée)
+
+SDK **`1.2`** : deux capacités facultatives, `stream` et `download`. Les plugins
+1.0 et 1.1 fonctionnent sans changement. Aucune migration de base.
+
+### Ajouté
+- Débrideur et hébergeurs de RDT Client découverts automatiquement, avec la
+  version officielle actuelle (mode compatible) ou l'endpoint de capacités quand
+  il existera ([docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md)). TorBox et
+  Debrid-Link ne sont plus refusés.
+- Stream AllDebrid : liens d'hébergeur débloqués à la lecture seulement, avec une
+  clé propre au bridge ; cache disque par blocs pour les fichiers progressifs
+  ([docs/STREAM.md](docs/STREAM.md), `compose.stream.yaml`). Désactivé par défaut.
+- Console : pages « Stream » et capacités RDT.
+- `contrib/mac/DDL-Bridge-4K-Test.command` et `lab/stream_test.sh`.
+
+### Corrigé (audit indépendant de la 0.6.0)
+- Réponses de RDT lues strictement : une tâche mal typée ou incohérente
+  n'autorise plus de remise. Reconnexions regroupées, verrous libérés.
+- Rendu : les clés d'essai Turnstile ne sont permises que sur des hôtes de
+  recette ; une navigation hors des pages désignées est refusée.
+- Publication : `test` ne peut plus reculer, une image publiée n'est plus
+  réécrite.
+- SDK : version mal formée ou trop récente refusée ; la session dérivée garde les
+  limites HTTP ; deux hébergeurs distincts ne sont plus confondus ;
+  `interaction_browser_hosts` n'invalide plus rien.
+
+### À savoir avant de mettre à jour
+- `RDT_DEBRID_PROVIDER` et `RDT_SUPPORTED_HOSTERS` deviennent un secours,
+  utilisé seulement si la découverte ne dit rien. `RDT_DISCOVERY=off` redonne le
+  comportement de la 0.6.0.
+- Le bridge fait maintenant transiter des octets de média, mais seulement pour la
+  lecture, et seulement si `STREAM_CACHE_ENABLED=true`.
+
+### Retour à la version précédente
+Retirer les variables `STREAM_*` et `RDT_DISCOVERY*` n'est pas nécessaire : une
+version antérieure les ignore. Le volume `stream-cache` peut être supprimé ; il
+ne contient rien à conserver.
+
 ## 0.6.0 — 2026-12-29 (image non publiée)
 
 SDK inchangé (`1.1`) : aucun plugin à adapter.

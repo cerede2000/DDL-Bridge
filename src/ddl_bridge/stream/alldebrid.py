@@ -26,6 +26,7 @@ ERROR_CODES = {
     "AUTH_MISSING_APIKEY": "cle_absente",
     "AUTH_BAD_APIKEY": "cle_invalide",
     "AUTH_BLOCKED": "cle_bloquee",
+    "NO_SERVER": "serveur_refuse",  # adresse de serveur ou de VPN
     "AUTH_USER_BANNED": "compte_suspendu",
     "MUST_BE_PREMIUM": "compte_non_premium",
     "LINK_HOST_NOT_SUPPORTED": "hebergeur_non_pris_en_charge",
@@ -33,7 +34,6 @@ ERROR_CODES = {
     "LINK_HOST_UNAVAILABLE": "hebergeur_indisponible",
     "LINK_TEMPORARY_UNAVAILABLE": "hebergeur_indisponible",
     "LINK_HOST_FULL": "hebergeur_indisponible",
-    "NO_SERVER": "hebergeur_indisponible",
     "LINK_HOST_LIMIT_REACHED": "quota_atteint",
     "LINK_TOO_MANY_DOWNLOADS": "quota_atteint",
     "FREE_TRIAL_LIMIT_REACHED": "quota_atteint",
@@ -45,7 +45,14 @@ ERROR_CODES = {
 }
 # La clé ou le compte ne permettront rien tant que rien ne change.
 ACCOUNT_ERRORS = frozenset(
-    {"cle_absente", "cle_invalide", "cle_bloquee", "compte_suspendu", "compte_non_premium"}
+    {
+        "cle_absente",
+        "cle_invalide",
+        "cle_bloquee",
+        "serveur_refuse",
+        "compte_suspendu",
+        "compte_non_premium",
+    }
 )
 
 

@@ -22,7 +22,7 @@ import math
 import os
 import shutil
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -151,6 +151,7 @@ class BlockCache:
         self.readers = 0
         self.stats: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
+        self.rates: deque[int] = deque(maxlen=50)  # débit amont, octets par seconde
         self._ids = itertools.count(1)
         self._slots = asyncio.Semaphore(PREFETCH_SLOTS)
         self._tasks: set[asyncio.Task] = set()
@@ -438,6 +439,12 @@ class BlockCache:
     async def _complete(self, found: CachedFile, fetch: _Fetch) -> None:
         """Recevoir le bloc ; reprendre où il s'est arrêté si la connexion casse,
         et renouveler une fois une adresse expirée."""
+        began = time.monotonic()
+        await self._receive(found, fetch)
+        if (elapsed := time.monotonic() - began) > 0.05:
+            self.rates.append(int(fetch.length / elapsed))
+
+    async def _receive(self, found: CachedFile, fetch: _Fetch) -> None:
         renewed, failures = False, 0
         while len(fetch.buffer) < fetch.length:
             source = found.source
@@ -592,6 +599,7 @@ class BlockCache:
             "blocks": sum(len(f.blocks) for f in self.files.values()),
             "active_readers": self.readers,
             "pending_blocks": sum(len(f.fetches) for f in self.files.values()),
+            "upstream_bytes_per_second": list(self.rates),
             "errors": dict(self.errors),
             **{
                 name: self.stats[name]

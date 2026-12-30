@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import Counter
@@ -469,6 +470,7 @@ _STREAM_STATUS = {
     "taille_incoherente": 502,
     "fichier_different": 409,
     "destination_refusee": 502,
+    "interaction_requise": 403,
 }
 
 
@@ -602,8 +604,39 @@ async def _direct(play: _Play, candidate: Candidate, url: str) -> Response:
 @router.api_route("/play/{opaque}/{filename}", methods=["GET", "HEAD"])
 async def play(opaque: str, filename: str, request: Request) -> Response:
     """Vérifie l'accès puis redirige, ou sert le fichier depuis le cache s'il est
-    activé."""
+    activé. Chaque demande autorisée est comptée, sans adresse ni titre."""
     services: Services = request.app.state.services
+    trace: dict[str, str] = {}
+    response = await _play(services, opaque, request, trace)
+    if not trace:
+        return response  # accès refusé : rien n'est retenu
+    ident = secrets.token_hex(4)
+    refusal = response.headers.get("x-ddl-stream-error", "")
+    if refusal:
+        services.player.refusals[refusal] += 1
+        log.info("lecture %s source=%s : %s", ident, trace["source"], refusal)
+    services.player.recent.append(
+        {
+            "id": ident,
+            "at": int(time.time()),
+            **trace,
+            "method": request.method,
+            "status": response.status_code,
+            "via": "cache"
+            if response.headers.get("x-ddl-stream-cache") == "on"
+            else "redirection"
+            if response.status_code == 302
+            else "bridge",
+            "error": refusal,
+        }
+    )
+    response.headers["X-DDL-Stream-Request"] = ident
+    return response
+
+
+async def _play(
+    services: Services, opaque: str, request: Request, trace: dict[str, str]
+) -> Response:
     try:
         encoded, signature = opaque.rsplit(".", 1)
         payload = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
@@ -628,6 +661,8 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     if not services.tokens.active(token_ref, profile_id):
         return Response(status_code=404)
     release = item.release
+    session = hashlib.sha256(str(token_ref).encode()).hexdigest()[:8]
+    trace.update(source=release.provider, session=session)
     is_pack = release.type == MediaType.SERIES and not release.episodes
 
     def play_request(candidate: Candidate, identity: str, link_key: str) -> _Play:
@@ -637,6 +672,7 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
             cached_as += f":{link_key}"
         return _Play(services, request, item, profile, token_ref, cached_as, episode)
 
+    refusal = ""  # pourquoi le fichier retrouvé ne peut pas être lu
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):
             # Même adresse d'abord ; renouvelée, le fichier signé doit s'y retrouver.
@@ -647,6 +683,10 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
             if is_pack and not (episode and _matches_episode(candidate, *episode)):
                 continue
             resolution = await services.resolver.resolve(item, candidate)
+            if resolution.state == ResolutionState.INTERACTION_REQUIRED:
+                refusal = "interaction_requise"
+            elif resolution.state == ResolutionState.HOSTER_LINK and services.stream is None:
+                refusal = "stream_desactive"
             if (
                 services.stream is not None
                 and resolution.url
@@ -671,4 +711,4 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
                     current = play_request(candidate, identity, link_key)
                     return await _direct(current, candidate, resolution.url)
                 return RedirectResponse(resolution.url, status_code=302)
-    return Response(status_code=404)
+    return _refused(refusal) if refusal else Response(status_code=404)

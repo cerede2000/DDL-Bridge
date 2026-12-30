@@ -251,7 +251,7 @@ def stream(services: Services) -> dict:
         "cache": {"enabled": True, **cache.status()}
         if cache
         else {"enabled": False, "refusal": services.cache_refusal},
-        "player": services.player.status(),
+        "player": services.player.status(),  # dont refus et dernières demandes
     }
 
 

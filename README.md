@@ -5,11 +5,14 @@ deux sorties indépendantes :
 
 - **Newznab**, ajouté dans Prowlarr puis synchronisé vers Sonarr et Radarr. Les
   liens sont remis à **RDT Client**, seul gestionnaire de téléchargement ;
-- **addon Stremio**, compatible AIOStreams, pour les flux HTTP et HLS lisibles.
+- **addon Stremio**, compatible AIOStreams, pour les flux HTTP et HLS lisibles
+  et, si vous l'activez, les liens d'hébergeur débloqués à la lecture par
+  AllDebrid.
 
-Le service ne télécharge, ne relaie et ne stocke aucun média. Aucune
-vérification humaine (CAPTCHA) n'est contournée. Aucun fournisseur n'est actif
-par défaut, et aucun adaptateur de site DDL n'est livré.
+Le service ne télécharge aucun média pour la bibliothèque et ne transcode rien.
+Il ne relaie et ne garde des octets que si vous activez le cache de lecture.
+Aucune vérification humaine (CAPTCHA) n'est contournée. Aucun fournisseur n'est
+actif par défaut, et aucun adaptateur de site DDL n'est livré.
 
 ```mermaid
 flowchart LR
@@ -23,14 +26,16 @@ flowchart LR
   R -- liens d'hébergeur --> D
   S[Stremio / AIOStreams] -- addon --> M
   S -- lecture directe --> H[(Hébergeur ou serveur de fichiers)]
+  S -. lecture avec cache, facultative .-> bridge
 ```
 
 ## Version de test
 
-La branche `main` contient DDL Bridge 0.5.0 et le SDK 1.1. Le tag GHCR
+La branche `main` contient DDL Bridge 0.5.0 et le SDK 1.1 ; la 0.7.0
+(SDK 1.2) est en revue, non publiée. Le tag GHCR
 `:test` est une version de recette, pas une version stable. Pour un
 déploiement reproductible, privilégier un tag `sha-…` ou le digest vérifié,
-et suivre la [recette 0.5.0](docs/RECETTE-0.5.0.md).
+et suivre la [recette](docs/RECETTE-0.7.0.md).
 
 ## Essai rapide, sans aucun secret tiers
 
@@ -54,7 +59,9 @@ série Pioneer One (`tt1748166`).
 | Fournisseurs : catalogue JSON, HTTP/WebDAV, Internet Archive, plugins | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
 | Rendu JavaScript avec un FlareSolverr existant | [docs/FLARESOLVERR.md](docs/FLARESOLVERR.md) |
 | Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
-| Recette de mise à jour et retour arrière | [docs/RECETTE-0.5.0.md](docs/RECETTE-0.5.0.md) |
+| Débrideur et hébergeurs de RDT Client, découverts | [docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md) |
+| Stream AllDebrid et cache disque 4K | [docs/STREAM.md](docs/STREAM.md) |
+| Recette de mise à jour et retour arrière | [docs/RECETTE-0.7.0.md](docs/RECETTE-0.7.0.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
 | Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |

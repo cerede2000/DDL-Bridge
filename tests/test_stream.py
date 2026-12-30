@@ -224,3 +224,34 @@ async def test_single_output_sources_only_serve_their_output(build, debrid):
     declare("stream")
     assert len(await bridge.streams(FILM)) == 1
     assert await bridge.items(t="movie", imdbid=FILM) == []
+
+
+async def test_play_says_why_and_the_console_keeps_the_request(build, debrid):
+    bridge = await build()
+    url = await offer(bridge)
+    stream, bridge.services.stream = bridge.services.stream, None  # éteint depuis la recherche
+    off = await bridge.client.get(url)
+    assert (off.status_code, off.headers["x-ddl-stream-error"]) == (503, "stream_desactive")
+    bridge.services.stream = stream
+    debrid.state.files[LINK].error = "NO_SERVER"
+    refused = await bridge.client.get(url)
+    assert refused.headers["x-ddl-stream-error"] == "serveur_refuse"
+    assert bridge.services.stream.unavailable() == "serveur_refuse"
+    view = bridge.services.player.status()
+    assert view["refusals"] == {"stream_desactive": 1, "serveur_refuse": 1}
+    assert [r["id"] for r in view["recent"]][-1] == refused.headers["x-ddl-stream-request"]
+    text = str(view)
+    assert "stremio-token" not in text and "rapidgator" not in text
+
+
+async def test_a_source_with_nothing_to_offer_is_named_apart(build, debrid):
+    bridge = await build([film(links=[{"url": LINK}])])
+    instance = next(iter(bridge.services.registry.instances.values()))
+
+    async def nothing(release):
+        return []
+
+    instance.provider.get_links = nothing
+    await bridge.streams(FILM)
+    excluded = bridge.services.last_qualification["stremio"]["excluded_candidates"]
+    assert excluded == {"aucun_lien": 1}

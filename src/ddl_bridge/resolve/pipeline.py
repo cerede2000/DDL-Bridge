@@ -1071,6 +1071,8 @@ class Resolver:
         if member.id in result.interactions:
             result.excluded[State.INTERACTION_REQUIRED.value] += 1
             result.transient = True
+        elif not links and not failed:  # la source répond, sans rien à proposer
+            result.excluded["aucun_lien"] += 1
         refreshed = False
         for name, candidates in split_packages(links)[:MAX_PACKAGES]:
             if not is_complete(candidates):

@@ -164,3 +164,18 @@ repart des verdicts acquis.
 | D66 | 0.6.0 : le rendu peut être limité à des pages désignées par l'instance, sans changer le SDK. Sans ce réglage, comportement et empreintes inchangés. | La politique d'éligibilité appartient à l'installation, pas au plugin ; aucun plugin à republier. |
 | D67 | Seuls les widgets Turnstile à clé d'essai officielle sont tolérés, sur option de l'instance et sur des pages désignées. Aucun défi réel n'est confié au navigateur, résolu ni rejoué. | La demande « faire valider les Turnstile » est lue comme une recette avec les clés de test ; automatiser un défi réel contournerait un contrôle d'accès (invariant 6). |
 | D68 | La recette passe par un fournisseur d'exemple et cinq faux sites sur un réseau coupé d'Internet, avec un double de RDT. | Le plugin réel est hors périmètre (demande de l'utilisateur) ; aucune tâche réelle ne doit être créée. |
+
+## D69 à D77 — capacités RDT, Stream et cache (0.7.0)
+
+| # | Décision | Raison |
+|---|---|---|
+| D69 | Seul un 404 sur l'endpoint de capacités ouvre le mode compatible ; un refus, un 429 ou une panne gardent leur propre diagnostic. | Une erreur n'est pas la preuve que l'API n'existe pas. |
+| D70 | Les réglages `RDT_DEBRID_PROVIDER` et `RDT_SUPPORTED_HOSTERS` restent en secours, seulement s'ils sont écrits et ne contredisent pas le débrideur lu. | Migration sans casse ; un défaut du bridge ne vaut pas « AllDebrid ». |
+| D71 | La clé d'API RDT de la PR 1100 n'est pas prise en charge. | Non publiée ; la session existante suffit. |
+| D72 | **L'invariant 5 (« le bridge ne transfère aucun média ») est levé pour la lecture seulement**, sur demande explicite de l'utilisateur, et seulement avec `STREAM_CACHE_ENABLED=true`. Toujours aucun téléchargement pour la bibliothèque, ni transcodage. | Un cache local impose que les octets passent par le bridge. `CLAUDE.md` n'est pas modifié par la session. |
+| D73 | Le Stream a sa propre clé AllDebrid et ne parle jamais à RDT Client. | Séparation demandée entre lecture et téléchargement. |
+| D74 | Aucun déblocage pendant la recherche, ni sur `HEAD`. | Pas de résolution massive ; les quotas ne sont consommés que par une lecture. |
+| D75 | Un bloc n'est sur disque que complet ; au moindre doute sur l'identité d'un fichier, son cache est jeté. | Ne jamais mélanger les octets de deux fichiers. |
+| D76 | Une source qui ignore les plages est rendue au lecteur par redirection, sans cache. | Ne pas télécharger tout un remux pour atteindre une position. |
+| D77 | Une source qui répond sans aucun lien est comptée « aucun_lien ». | La distinguer d'un compte expiré ou d'une vérification humaine. |
+

@@ -137,6 +137,8 @@ class Settings(BaseModel):
     stream_cache_readahead_seconds: int = Field(90, ge=0, le=3600)
     stream_cache_min_free_gib: float = Field(10, ge=0, le=100_000)
     stream_cache_idle_ttl_seconds: int = Field(1800, ge=60, le=30 * 86400)
+    # Débit maximal vers un lecteur servi par le cache, en Mbit/s ; 0 : sans limite.
+    stream_cache_max_mbps: float = Field(0, ge=0, le=100_000)
 
     mediaflow_url: str = ""
     mediaflow_api_password: str = ""
