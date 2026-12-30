@@ -439,3 +439,19 @@ def test_the_dry_run_command_reports_without_any_address(tmp_path, debrid, monke
     assert KEY not in out and "://" not in out
     assert debrid.calls("/v4/link/unlock") == 0
     assert not (tmp_path / "data" / "ddl-bridge.sqlite").exists()
+
+
+async def test_each_part_of_a_multipart_edition_is_read_from_its_own_page(build, debrid, rdt):
+    releases = one(debrid)
+    stem = episode(1)
+    pages = [debrid.page(f"partie{n}", (f"{stem}.part{n}.rar", 1_500_000_000)) for n in (1, 2)]
+    releases[0]["mirrors"] = [
+        {**mirror(url), "package": "lot", "part": n, "parts_total": 2}
+        for n, url in enumerate(pages, 1)
+    ]
+    bridge = await build(releases, rdt=rdt)
+    (item,) = (await search(bridge)).findall("channel/item")
+    assert int(item.find("enclosure").get("length")) == 3_000_000_000
+    rdt.add_file((await bridge.nzb(item)).content, "sonarr")
+    await process(bridge)
+    assert rdt.link_posts[0]["links"].count("/virtual/") == 2

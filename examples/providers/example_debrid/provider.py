@@ -50,6 +50,9 @@ class Mirror(BaseModel):
 
     url: str
     kind: Literal["standard", "redirector"] = "redirector"
+    package: str = ""  # édition découpée : mêmes package et parts_total
+    part: int | None = None
+    parts_total: int | None = None
 
 
 class Entry(BaseModel):
@@ -119,6 +122,9 @@ class ExampleDebrid(Provider):
                     origin_ref=_mirror_id(mirror.url),
                     kind=mirror.kind,
                     url=mirror.url,
+                    package=mirror.package,
+                    part=mirror.part,
+                    parts_total=mirror.parts_total,
                 ),
                 intent="search",
             )
@@ -141,7 +147,7 @@ class ExampleDebrid(Provider):
         entry = self._entries().get(release.ref)
         if entry is None or edition_key(self._release(entry)) != edition_key(release):
             return []
-        return [Candidate(url=mirror.url, kind=mirror.kind) for mirror in entry.mirrors]
+        return [Candidate.model_validate(mirror.model_dump()) for mirror in entry.mirrors]
 
     async def healthcheck(self) -> HealthStatus:
         found = self.config.path.is_file()
