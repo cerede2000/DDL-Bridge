@@ -23,7 +23,7 @@ Trois niveaux, à ne pas confondre :
 | HEAD vide puis 206, faux MP4, 416, 401 à 429, boucles | contrat | `test_resolve.py` |
 | SSRF, rebinding, métadonnées cloud, lectures bornées | contrat | `test_net.py`, `test_review.py` |
 | Fournisseurs JSON, HTTP/WebDAV, Internet Archive, distant, plugin externe | contrat | `test_providers.py` |
-| Le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
+| Sans cache de lecture, le bridge ne transfère aucun média | contrat | `test_outputs.py`, sondes de 1 Kio |
 | Image non root, lecture seule, démarrage sans secret | conteneurs | `scripts/smoke.sh`, CI |
 | Cache de résolution et profils suivent la configuration, après redémarrage | contrat | `test_audit_00f212e.py` |
 | Fichier d'une autre œuvre ou remplacé sous la même référence refusé | contrat | `test_audit_00f212e.py` |
@@ -56,6 +56,32 @@ Trois niveaux, à ne pas confondre :
 | Cinq faux sites : dédoublonnage, raisons d'échec, réponse perdue, redémarrage, quota | contrat, navigateur **simulé** | `test_recette.py` |
 | Même chose avec un vrai FlareSolverr 3.5.2 (29 rendus), RDT **simulé**, Turnstile **simulé** | conteneurs (manuel) | `lab/recette_test.sh`, 2026-12-29 |
 | Widget Turnstile réel à clé d'essai exécuté par FlareSolverr, hors filtre du bridge | navigateur (manuel) | FlareSolverr seul, 2026-12-29 |
+
+| Découverte du débrideur, natif et compatible, pannes distinctes | contrat, conteneurs (double) | `test_capabilities.py`, `lab/recette_test.sh` |
+| Stream AllDebrid : rien débloqué avant la lecture, aucune tâche RDT | contrat, conteneurs (double) | `test_stream.py`, `lab/stream_test.sh` |
+| Cache disque : plages, sauts, redémarrage, disque plein, identité | contrat, conteneurs (fichier synthétique) | `test_stream_cache.py`, `test_review_070.py`, `lab/stream_test.sh` |
+| Outil Mac contre un bridge servi, sans trousseau ni VLC | contrat (Linux) | `test_stream_cache.py` |
+
+## 0.7.0 : sources et usages
+
+| Source | Stream | Download | Résolution requise | Compte requis | Formats | Test simulé | Test réel | Limite connue |
+|---|---|---|---|---|---|---|---|---|
+| Catalogue JSON (`json_catalog`) | oui : direct, ou hébergeur par AllDebrid | oui : liens d'hébergeur | selon le lien | AllDebrid pour les hébergeurs en Stream | MKV, MP4, HLS | oui | non | contenu du catalogue |
+| Index HTTP / WebDAV (`http_index`) | oui : direct | seulement d'éventuels liens d'hébergeur | non | celui du serveur | MKV, MP4, HLS | oui | non | source à en-têtes : MediaFlow, sans cache |
+| Internet Archive (`internet_archive`) | oui : direct | non | non | non | MP4, MKV selon l'objet | oui | non | — |
+| API distante (`remote_http`) | selon ses réponses | selon ses réponses | selon ses réponses | selon l'API | selon l'API | oui | non | — |
+| Plugins externes (`recherche_ddl`, Loadix, FS24…) | inchangé | inchangé | inconnu | inconnu | inconnu | non | non | ni modifiés ni évalués |
+
+Une source ne devient « Stream seul » ou « Download seul » que si son plugin le
+déclare (SDK 1.2) ; sinon elle sert les deux, comme avant.
+
+## 0.7.0 : mesures de lecture
+
+| Parcours | Première image | Saut 80 % | Retour 25 % | Second saut 80 % | Octets amont | Cache | Interruptions | Transcodage |
+|---|---|---|---|---|---|---|---|---|
+| **Simulé** : image du bridge, faux CDN sur la même machine, fichier synthétique de 400 Mio (`lab/stream_test.sh`), lectures de 8 Mio | début du fichier : 0,04 s (aucune image décodée) | 0,04 s | 0,07 s | 0,02 s | non relevés | second saut entièrement servi du cache, conservé après redémarrage | sans objet (pas de lecteur) | aucun |
+| Mac → bridge → source réelle, 4K | non mesuré | non mesuré | non mesuré | non mesuré | non mesuré | — | non mesuré | aucun dans le bridge |
+| Lecteur → AIOStreams → bridge, 4K | non mesuré | non mesuré | non mesuré | non mesuré | non mesuré | — | non mesuré | aucun dans le bridge |
 
 La 0.6.0 n'a été essayée ni avec le plugin `recherche_ddl`, ni sur un domaine
 HTTPS public, ni avec le vrai RDT Client ou un débrideur.
