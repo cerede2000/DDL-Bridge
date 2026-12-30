@@ -21,8 +21,10 @@ aucun transport média ([ARCHITECTURE.md](ARCHITECTURE.md), D86 à D105), revue
 indépendante traitée ([AUDIT-0.8.0.md](AUDIT-0.8.0.md)). **Rien
 n'est fusionné, publié ni déployé** : demander avant.
 
-Dernière image publiée (0.7.0, avec transport) : `:sha-92cdd04`
-(`sha256:4669251c…`). Procédure de mise à jour : [RECETTE-0.8.0.md](RECETTE-0.8.0.md).
+Dernière image publiée (0.8.0) : `:sha-3448c6c` (`sha256:7607bdd6…`), lancée à
+la main (`publish.yml`, run 52735672051), sans `test` ni `latest`. Précédente
+(0.7.0, avec transport) : `:sha-92cdd04` (`sha256:4669251c…`). Procédure de mise
+à jour : [RECETTE-0.8.0.md](RECETTE-0.8.0.md).
 
 Reste : essais réels chez le mainteneur (AIOStreams, lecteur, AllDebrid, RDT),
 état des PR rdt-client 1097/1100 à revérifier, migration des plugins par leurs

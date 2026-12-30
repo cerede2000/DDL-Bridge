@@ -1,14 +1,15 @@
 # Recette 0.8.0 (Cockpit, Docker Compose, Mac)
 
 La 0.8.0 ne transporte plus aucun média ([ARCHITECTURE.md](ARCHITECTURE.md)).
-Aucune image n'est publiée : `IMAGE` ci-dessous sera le tag `sha-…` annoncé après
-votre accord. Rien n'est déployé par la session.
+Image publiée le 30/12/2026 (commit `3448c6c`) :
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-3448c6c`
+(`sha256:7607bdd684268f66619cfd2b49cf5bf47f312334ef9f494d23a204db7e17802c`), sans tag `test` ni `latest`. Rien n'est déployé par la session.
 
 ## 1. Mettre à jour
 
 ```bash
 cd /server/stacks/ddlbridge
-bash update.sh IMAGE                                  # scripts/stack
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-3448c6c   # scripts/stack
 curl -fsS http://127.0.0.1:8787/version               # 0.8.0
 docker compose exec ddl-bridge ddl-bridge check
 ```

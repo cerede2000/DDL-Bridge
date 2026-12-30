@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 0.8.0 — 2026-12-30 (non publiée)
+## 0.8.0 — 2026-12-30 (image `sha-3448c6c`)
 
 Le Bridge devient un indexeur seul ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 D86 à D105). SDK `1.2` inchangé, aucune migration de base.

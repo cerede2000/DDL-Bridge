@@ -230,5 +230,6 @@ aucun serveur, aucune image ni branche principale modifiés.
       bilan AUD-01 à AUD-11 ([AUDIT-0.8.0.md](AUDIT-0.8.0.md)). Suite : 1327
       réussis (dont deux relancés seuls après correction) puis un essai ajouté,
       1 ignoré, couverture 91 %.
-- [ ] Essais réels ; fusion et publication sur accord.
-
+- [x] Image `sha-3448c6c` publiée avec l'accord du mainteneur ; mise à jour
+      depuis `92cdd04` et retour arrière essayés.
+- [ ] Essais réels ; fusion sur accord.
