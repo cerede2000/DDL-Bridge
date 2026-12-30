@@ -8,7 +8,7 @@ réels** des bancs. Rien n'a été vérifié sur le laboratoire de l'utilisateur
 
 | Point | Constat sur la 0.8.1 | Preuve dans le code | Correction | Essai | Limite restante |
 |---|---|---|---|---|---|
-| REUSE-01 Wikidata | absent | `metadata/resolver.py` : TMDB et Cinemeta seuls | `metadata/wikidata.py`, fusion par fiabilité | `test_metadata.py` | réponses réelles de Wikidata non vérifiées depuis la session |
+| REUSE-01 Wikidata | absent | `metadata/resolver.py` : TMDB et Cinemeta seuls | `metadata/wikidata.py`, fusion par fiabilité | `test_metadata.py` | réel : neuf requêtes, voir plus bas |
 | REUSE-02 repli des métadonnées | **confirmé** : TMDB et Cinemeta dans un même `try` | `MetadataResolver.resolve` | une isolation par source, budget commun, appels partagés | `test_a_failing_tmdb_does_not_prevent_the_others` | |
 | REUSE-03 fonctions communes | en partie : elles existaient, non publiées ; les exemples importaient des modules internes | `examples/providers/*` | SDK 1.3 (`sdk/naming.py`) | `test_sdk_surface.py` | plugins réels à migrer par leurs agents |
 | REUSE-04 titres | en partie : « LArnacoeur », « Spiderman », « Rocky 2 » refusés | `search/matching.py` | `title_key`, égalité seule | `test_title_corpus.py` | un article omis (« Matrix ») dépend d'un alias |
