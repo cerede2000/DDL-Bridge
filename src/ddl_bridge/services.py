@@ -70,9 +70,13 @@ def one_package_per_hoster(
             continue
         used |= hosts
         links.extend(url for url in urls if url not in links)
+        links.resolutions += [r for r in package.resolutions if r.url]
         if urls:
             links.sources[package.member.id] = package.member.release.provider
     return links
+
+
+ACCOUNT_DIFFERS = "rdt:account_differs"
 
 
 def accept_download(policy: DownloadPolicy) -> Accept | None:
@@ -262,11 +266,13 @@ class Services:
             poll=settings.rdt_poll_seconds,
             notify=self.notify if self._webhook else None,
             refusal=self.refusal,
+            recheck=self.handoff_refusal,
             config_lease=self.configuration.read,
             # Un envoi sans réponse peut encore aboutir chez RDT.
             uncertain_hold=max(30.0, 3 * settings.rdt_timeout),
         )
-        self._accounts_differ = False
+        row = self.db.fetchone("SELECT value FROM kv WHERE key = ?", (ACCOUNT_DIFFERS,))
+        self._accounts_differ = row is not None and row["value"] == self._difference_scope()
         self.excluded: Counter[str] = Counter()
         self.last_qualification: dict[str, dict] = {}
         self._stop = asyncio.Event()
@@ -309,7 +315,7 @@ class Services:
         prévaut jamais sur une différence observée."""
         theirs = caps.account if caps else ""
         if mine and theirs:
-            self._accounts_differ = mine != theirs
+            self._remember_difference(mine != theirs)
             check = "different" if mine != theirs else "same"
         elif self._accounts_differ:  # observée, et rien depuis ne l'infirme
             check = "different"
@@ -322,6 +328,38 @@ class Services:
         else:
             check = "unknown"
         return replace(policy, account_check=check)
+
+    def handoff_refusal(self, links: list[str]) -> str:
+        """Juste avant l'envoi, sans appel : la politique du moment accepte-t-elle
+        toujours ce qui a été vérifié ?"""
+        if not isinstance(links, SelectedLinks):
+            return ""
+        policy = self.known_download_policy()
+        if not policy.allowed:
+            return policy.reason
+        accept = accept_download(policy)
+        for resolution in links.resolutions:
+            if accept and (reason := accept(resolution)[0]):
+                return reason
+        return ""
+
+    def _difference_scope(self) -> str:
+        """Une différence observée vaut pour cette clé et cette instance de RDT."""
+        generation = self.inspection.generation if self.inspection else ""
+        raw = f"{generation}|{self.settings.rdt_base_url}"
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def _remember_difference(self, differ: bool) -> None:
+        if differ == self._accounts_differ:
+            return
+        self._accounts_differ = differ
+        if differ:  # retenue après un redémarrage : ni nom ni empreinte de compte
+            self.db.execute(
+                "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, NULL)",
+                (ACCOUNT_DIFFERS, self._difference_scope()),
+            )
+        else:
+            self.db.execute("DELETE FROM kv WHERE key = ?", (ACCOUNT_DIFFERS,))
 
     def hoster_directory(self) -> HosterDirectory:
         if self.capabilities is None:

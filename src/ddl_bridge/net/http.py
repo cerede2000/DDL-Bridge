@@ -205,7 +205,8 @@ class DomainLimiter:
     def pause(self, host: str, seconds: float) -> None:
         # Un jour au plus : au-delà d'une heure, reprendre plus tôt que demandé
         # aggraverait le refus.
-        self._cooldown[host] = time.monotonic() + min(seconds, 86400)
+        until = time.monotonic() + min(seconds, 86400)
+        self._cooldown[host] = max(until, self._cooldown.get(host, 0))
 
 
 class SafeHttp:
@@ -355,6 +356,8 @@ class SafeHttp:
                     if clock is not None:
                         clock.leave()
                 try:
+                    # Refusé pendant l'attente d'une place : ne pas partir.
+                    self.limiter.check(host)
                     result = await self._once(
                         method, url, headers, json_body, data, content, max_bytes, truncate
                     )

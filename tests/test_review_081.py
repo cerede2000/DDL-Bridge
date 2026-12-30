@@ -14,7 +14,9 @@ from ddl_bridge.integrations.alldebrid import AllDebridClient, AllDebridError
 from ddl_bridge.integrations.debrid_account import DebridAccount
 from ddl_bridge.net.http import parse_retry_after
 from ddl_bridge.testing.debrid_server import File
+from test_capabilities import native
 from test_debrid_wiring import debrid, one, plugin, search, settings  # noqa: F401
+from test_rdt import process
 from test_stream import LINK, film, offer, stream_settings
 from test_stream import Debrid as HosterDebrid
 
@@ -538,3 +540,258 @@ async def test_other_verification_services_are_not_loaded(renderer, host):
     scoped, _ = renderer()
     scoped.policy = HostPolicy(("recette.example", host))
     assert not scoped._filter_allows(host)
+
+
+# -- revue indépendante de la 0.8.1 -----------------------------------------
+
+
+def compatible(rdt, clock=None, **options):
+    from ddl_bridge.integrations.capabilities import CapabilityService, PublicHosterLists
+    from ddl_bridge.integrations.rdt import RdtClient
+
+    client = RdtClient(rdt.url, "bridge", "secret-rdt", timeout=2)
+    public = PublicHosterLists({"alldebrid": rdt.url}, timeout=2)
+    found = CapabilityService(client, public, clock=clock or Clock(), lists_ttl=0, **options)
+    return found, client
+
+
+async def test_an_account_read_before_a_list_failure_is_kept(rdt):
+    from ddl_bridge.integrations.debrid_account import account_identity
+
+    found, client = compatible(rdt)
+    try:
+        await found.refresh()
+        rdt.user_name = "autre"
+        rdt.replies["/v4/hosts"] = (500, b"", {})
+        await found.refresh()
+        assert found.current().account == account_identity("autre")
+    finally:
+        await found.close()
+        await client.close()
+
+
+async def test_native_mode_without_hoster_discovery_still_reads_the_account(rdt):
+    rdt.capabilities = native(status="discovery_unsupported", hosters=[])
+    found, client = compatible(rdt, read_account=True)
+    try:
+        assert (await found.refresh()).account
+    finally:
+        await found.close()
+        await client.close()
+
+
+async def test_an_observed_difference_survives_a_restart(bridge_factory, tmp_path, rdt, debrid):  # noqa: F811
+    rdt.user_name = "un-autre-compte"
+    values = settings(debrid, rdt, debrid_inspection_same_account_as_rdt=True)
+    first = await bridge_factory([plugin(tmp_path, one(debrid))], **values)
+    assert (await first.services.download_policy()).account_check == "different"
+    rdt.user_name = None
+    second = await bridge_factory([plugin(tmp_path, one(debrid))], **values)
+    assert (await second.services.download_policy()).account_check == "different"
+
+
+async def test_the_account_is_checked_again_just_before_the_hand_off(
+    bridge_factory,
+    tmp_path,
+    rdt,
+    debrid,  # noqa: F811
+):
+    bridge = await bridge_factory([plugin(tmp_path, one(debrid))], **settings(debrid, rdt))
+    (item,) = (await search(bridge)).findall("channel/item")
+    response = await bridge.nzb(item)
+    rdt.add_file(response.content, "sonarr")
+    resolver = bridge.services.resolver
+    original = resolver.qualify
+
+    async def changed(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        rdt.user_name = "un-autre-compte"
+        await bridge.services.capabilities.refresh()
+        return result
+
+    resolver.qualify = changed
+    await process(bridge)
+    assert not rdt.link_posts
+
+
+async def test_an_unnamed_link_is_never_replaced_by_another(bridge_factory, tmp_path, media):
+    data = {
+        "id": "f",
+        "name": "Film.2020.FRENCH.1080p.WEB.x264-GRP",
+        "imdb_id": FILM,
+        "links": [
+            {"url": f"{media}/sized/{size}/{name}", "package": name, "expires_at": 4_000_000_000}
+            for size, name in ((1100, "aaa"), (2200, "bbb"))
+        ],
+    }
+    bridge = await bridge_factory([catalog_provider(tmp_path, [data])])
+    streams = await bridge.streams(FILM)
+    path = streams[0]["url"].removeprefix("http://bridge.test")
+    chosen = (await bridge.client.get(path)).headers["location"]
+    resolver = bridge.services.resolver
+    original = resolver.candidates
+
+    async def gone(item, *, fresh=False):
+        return [c for c in await original(item, fresh=fresh) if c.url != chosen]
+
+    resolver.candidates = gone
+    response = await bridge.client.get(path)
+    assert response.status_code != 302
+
+
+async def test_the_announced_size_is_the_size_handed_over(bridge_factory, tmp_path):
+    fake = HosterDebrid()
+    provider = catalog_provider(tmp_path, [film(links=[{"url": LINK, "size": 4_300_000_000}])])
+    bridge = await bridge_factory([provider], **stream_settings(fake))
+    response = await bridge.client.get(await offer(bridge))
+    fake.server.shutdown()
+    fake.server.server_close()
+    assert response.headers.get("x-ddl-stream-error") == "fichier_different"
+
+
+async def test_two_mirrors_of_different_sizes_can_both_be_opened(bridge_factory, tmp_path):
+    fake = HosterDebrid()
+    other = "https://1fichier.com/?abcdef/Film.2020.FRENCH.1080p.WEB.x264-GRP.mkv"
+    fake.state.files[other] = File(size=4 * 1024 * 1024)
+    links = [{"url": LINK}, {"url": other}]  # deux miroirs, sans nom annoncé
+    provider = catalog_provider(tmp_path, [film(links=links)])
+    bridge = await bridge_factory([provider], **stream_settings(fake))
+    streams = await bridge.streams(FILM)
+    codes = []
+    for found in streams:
+        path = found["url"].removeprefix("http://bridge.test")
+        codes.append((await bridge.client.get(path)).status_code)
+    fake.server.shutdown()
+    fake.server.server_close()
+    assert codes == [302, 302]
+
+
+async def test_a_verification_seen_by_the_browser_is_the_source_s(renderer):
+    from ddl_bridge.resolve.renderer import Verdict, rendering
+    from test_render_policy import fetched
+
+    scoped, _ = renderer()
+    for url in ("https://recette.example/inter/a", "https://recette.example/inter/b"):
+        with rendering(None) as trace:
+            await scoped.render(fetched(url))
+        assert trace.source_statuses() == {Verdict.INTERACTION_REQUIRED}
+
+
+def test_a_shorter_pause_never_shortens_a_longer_one():
+    from ddl_bridge.net.http import DomainLimiter, RateLimited
+
+    limiter = DomainLimiter()
+    limiter.pause("source.example", 3600)
+    limiter.pause("source.example", 30)
+    with pytest.raises(RateLimited) as caught:
+        limiter.check("source.example")
+    assert caught.value.retry_after > 3500
+
+
+async def test_a_queued_request_is_not_sent_to_a_host_that_just_refused():
+    from ddl_bridge.net.http import DomainLimiter, RateLimited, SafeHttp
+    from ddl_bridge.net.safety import HostPolicy
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            hits.append(1)
+            self.send_response(429)
+            self.send_header("Retry-After", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server, url = start_server(Handler)
+    http = SafeHttp(
+        HostPolicy(("127.0.0.1",), frozenset({"127.0.0.1"})), DomainLimiter(1), max_attempts=1
+    )
+    try:
+        found = await asyncio.gather(http.get(url), http.get(url), return_exceptions=True)
+    finally:
+        await http.close()
+        server.shutdown()
+        server.server_close()
+    assert len(hits) == 1
+    assert any(isinstance(f, RateLimited) for f in found)
+
+
+def test_an_opaque_token_in_a_referer_path_is_refused():
+    from ddl_bridge.resolve.stream_offer import playback_headers
+
+    token = "Zm9vYmFyQmF6MTIzNDU2Nzg5MEFCQ0RFRmdoaWprbG0"
+    assert playback_headers({"Referer": f"https://source.example/e/{token}"}) is None
+    slug = "https://source.example/film/le-seigneur-des-anneaux-le-retour-du-roi-2003"
+    assert playback_headers({"Referer": slug}) == {"Referer": slug}
+
+
+async def test_a_dead_link_does_not_reschedule_the_account_refresh(player):
+    bridge, fake = player
+    url = await offer(bridge)
+    stream = bridge.services.stream
+    await stream.ensure()
+    before = stream._next_refresh
+    fake.state.files[LINK] = File(error="LINK_DOWN")
+    await bridge.client.get(url)
+    assert stream._next_refresh == before
+
+
+async def test_only_the_probed_address_is_forgotten(player):
+    bridge, fake = player
+    await offer(bridge)
+    stream = bridge.services.stream
+    old = await stream.unlock(LINK)
+    stream.invalidate(LINK)
+    fake.state.expire(LINK)
+    new = await stream.unlock(LINK)
+    stream.invalidate(LINK, old)
+    assert stream.known(LINK) == new
+
+
+async def test_a_delayed_file_is_not_asked_again_at_once(player):
+    bridge, fake = player
+    fake.state.files[LINK] = File(delayed=50)
+    await offer(bridge)
+    stream = bridge.services.stream
+    await stream.ensure()
+    pauses: list[float] = []
+
+    async def pause(seconds):
+        pauses.append(seconds)
+
+    stream.sleep, stream.delayed_wait = pause, 0
+    stream.clock = lambda: 100.0 + sum(pauses)
+    for _ in range(3):
+        with pytest.raises(Exception) as caught:
+            await stream.unlock(LINK)
+        assert caught.value.code == "preparation_en_cours"
+    assert fake.calls("/v4/link/delayed") == 1
+
+
+async def test_a_token_revoked_during_the_search_gets_no_answer(bridge_factory, tmp_path, media):
+    bridge = await direct(bridge_factory, tmp_path, f"{media}/media/demo.mp4")
+    engine = bridge.services.engine
+    original = engine.search
+
+    async def revoke(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        tokens = bridge.services.tokens
+        tokens.revoke(tokens.reference("stremio-token-0123456789"))
+        return result
+
+    engine.search = revoke
+    response = await bridge.client.get("/stremio-token-0123456789/stream/movie/tt0000001.json")
+    assert response.status_code == 404
+
+
+async def test_the_identity_is_not_waited_for_forever():
+    class Stuck(Users):
+        async def user(self):
+            await asyncio.sleep(30)
+
+    shared = account(Stuck())
+    assert await asyncio.wait_for(shared.identity(wait=0.05), 1) == ""
+    await shared.close()

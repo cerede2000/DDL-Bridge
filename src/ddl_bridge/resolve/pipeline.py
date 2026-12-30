@@ -739,7 +739,8 @@ class Resolver:
     def changed_file(self, item: Stored, candidate: Candidate, size: int | None) -> bool:
         """L'adresse débloquée désigne-t-elle un fichier d'une autre taille que
         celle constatée auparavant, ou que celle annoncée pour ce seul fichier ?"""
-        if self._changed_size(item, f"remise{_probe_slot(candidate)}", size):
+        # Par lien : deux miroirs sans nom peuvent peser différemment.
+        if self._changed_size(item, f"remise:{self._key(candidate)}", size):
             return True
         return bool(
             candidate.part is None

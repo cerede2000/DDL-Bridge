@@ -65,6 +65,7 @@ class _Pending:
     filename: str
     size: int | None
     created: float
+    asked: float | None = None  # dernière question à « delayed »
 
 
 @dataclass(frozen=True)
@@ -281,8 +282,11 @@ class DebridDelivery:
         found = self._ready.get(_link_key(link))
         return found if found and found.expires_at > self.clock() else None
 
-    def invalidate(self, link: str) -> None:
-        self._ready.pop(_link_key(link), None)
+    def invalidate(self, link: str, only: Unlocked | None = None) -> None:
+        """``only`` : n'oublier que cette adresse-là, pas celle qui l'a remplacée."""
+        key = _link_key(link)
+        if only is None or self._ready.get(key) is only:
+            self._ready.pop(key, None)
 
     async def revoked(self, found: Unlocked) -> bool:
         """L'adresse n'est plus servie. Une panne passagère ne le prouve pas."""
@@ -336,8 +340,9 @@ class DebridDelivery:
             self.errors[exc.code] += 1
             raise
         except AllDebridError as exc:
+            # Le compte a déjà retenu ce qui le vise ; un lien mort ne
+            # déplace pas le prochain relevé.
             self.errors[exc.code] += 1
-            self._account_failed(exc)
             raise StreamError(exc.code, exc.retry_after) from None
         self.unlocks += 1
         self.delays.append(round(self.clock() - started, 3))
@@ -370,6 +375,12 @@ class DebridDelivery:
         """Préparation différée : au plus une question toutes les cinq secondes."""
         deadline = self.clock() + self.delayed_wait
         while True:
+            early = 0.0 if pending.asked is None else pending.asked + DELAY_POLL - self.clock()
+            if early > 0:  # une autre demande vient de poser la question
+                if self.clock() + early > deadline or self._abandoned(key):
+                    raise StreamError("preparation_en_cours", early)
+                await self.sleep(early)
+            pending.asked = self.clock()
             try:
                 data = await self._call(self.client.delayed, pending.ident)
             except AllDebridError as exc:
@@ -388,7 +399,6 @@ class DebridDelivery:
             left = _integer(data.get("time_left"))
             if self.clock() + DELAY_POLL > deadline or self._abandoned(key):
                 raise StreamError("preparation_en_cours", float(max(left or 0, DELAY_POLL)))
-            await self.sleep(DELAY_POLL)
 
     async def _verify(self, url: str, name: str, announced: int | None) -> Unlocked:
         if not name:

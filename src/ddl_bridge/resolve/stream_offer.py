@@ -51,6 +51,12 @@ _ACCEPT_LANGUAGE = re.compile(rf"{_LANGUAGE}(\s*,\s*{_LANGUAGE})*")
 _ARCHIVE_EXT = re.compile(r"\.(rar|r\d\d|zip|7z|tar|gz|iso|img)$", re.IGNORECASE)
 
 
+def _looks_random(run: str) -> bool:
+    """Un titre en toutes lettres n'est pas un jeton : celui-ci mêle majuscules,
+    minuscules et chiffres."""
+    return all(any(test(c) for c in run) for test in (str.isupper, str.islower, str.isdigit))
+
+
 def url_name(url: str) -> str:
     return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
 
@@ -112,6 +118,10 @@ def playback_headers(headers: dict[str, str]) -> dict[str, str] | None:
         if _SECRET.search(value):
             return None
         if known == "User-Agent" and _OPAQUE.search(value):
+            return None
+        if known == "Referer" and any(
+            _looks_random(run) for run in _OPAQUE.findall(urlsplit(value).path)
+        ):
             return None
         if known == "Accept" and not _ACCEPT.fullmatch(value):
             return None

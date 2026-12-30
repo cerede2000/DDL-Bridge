@@ -26,7 +26,14 @@ from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
-from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, one_file, part_number
+from ddl_bridge.resolve.pipeline import (
+    DECLARED_TOLERANCE,
+    Accept,
+    Package,
+    Qualification,
+    one_file,
+    part_number,
+)
 from ddl_bridge.resolve.stream_offer import (
     Offer,
     hoster_name,
@@ -38,6 +45,7 @@ from ddl_bridge.resolve.stream_offer import (
 )
 from ddl_bridge.sdk import Candidate, MediaType, Release, Resolution, ResolutionState, SearchQuery
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
+from ddl_bridge.sdk.identity import substituted
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.services import Services
 
@@ -110,6 +118,7 @@ def _play_url(
     filename: str,
     access: tuple[str, str],
     episode: tuple[int, int] | None,
+    size: int | None,
 ) -> str:
     expires = int(time.time()) + 6 * 3600
     token_ref, profile = access
@@ -118,6 +127,8 @@ def _play_url(
     key = services.resolver._key(candidate)
     identity = _file_identity(item.release, candidate)
     number = f"{episode[0]}x{episode[1]}" if episode else ""
+    if size:  # la taille annoncée au lecteur est celle qu'il devra recevoir
+        number += f"~{size}"
     payload = f"{item.id}.{key}.{expires}.{token_ref}.{identity}.{number}.{profile}"
     opaque = urlsafe_b64encode(payload.encode()).decode().rstrip("=")
     signature = services.signer.sign("play", payload)
@@ -161,15 +172,15 @@ def _stream(
         filename = resolution.filename or hoster_name(candidate, resolution.url or "")
     else:
         filename = _label(candidate, resolution, release.name)
+    size = resolution.size or candidate.size
+    if not size and candidate.part is None and one_file(release):
+        size = release.size
     # Rien n'est débloqué avant que le lecteur ouvre ce fichier.
     url = (
-        _play_url(services, item, candidate, filename or "video", access, episode)
+        _play_url(services, item, candidate, filename or "video", access, episode, size)
         if found.deferred
         else resolution.url or ""
     )
-    size = resolution.size
-    if not size and candidate.part is None and one_file(release):
-        size = release.size
     details = [
         " ".join(release.languages) or "langue inconnue",
         _size_text(size),
@@ -396,6 +407,9 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         streams += added
     if rules.max_results:
         streams = streams[: rules.max_results]
+    # La recherche a pu durer : un jeton retiré entre-temps n'obtient rien.
+    if not services.tokens.active(*access) or services.profiles.get(profile.id) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
     services.last_qualification["stremio"] = {
         "status": status,
         "request_id": request_id,
@@ -477,6 +491,10 @@ class _Play:
     token_ref: str
     episode: tuple[int, int] | None
     configuration: str  # empreinte de l'instance quand la demande est arrivée
+    size: int | None = None  # taille annoncée à la recherche
+
+    def another_size(self, size: int | None) -> bool:
+        return substituted(self.size, size, DECLARED_TOLERANCE)
 
     @property
     def head(self) -> bool:
@@ -545,6 +563,7 @@ async def _on_demand(
         if (
             other
             or names_another_episode(play.episode, url_name(found.url), found.filename)
+            or play.another_size(found.size)
             or services.resolver.changed_file(play.item, candidate, found.size)
         ):
             stream.invalidate(link)
@@ -590,6 +609,8 @@ async def _play(
         release_id, link_key, expires, token_ref, identity, number, profile_id = payload.split(
             ".", 6
         )
+        number, _, signed_size = number.partition("~")
+        announced = int(signed_size) if signed_size else None
         season, _, wanted = number.partition("x")
         episode = (int(season), int(wanted)) if number else None
         valid = services.signer.verify(signature, "play", payload) and int(expires) > time.time()
@@ -613,19 +634,34 @@ async def _play(
     trace.update(source=release.provider, session=session)
     is_pack = release.type == MediaType.SERIES and not release.episodes
     current = _Play(
-        services, request, item, profile, token_ref, episode, _configuration(services, item)
+        services,
+        request,
+        item,
+        profile,
+        token_ref,
+        episode,
+        _configuration(services, item),
+        announced,
     )
 
     refusal = ""  # pourquoi le fichier retrouvé ne peut pas être lu
     found_again = False
     for fresh in (False, True):
-        for candidate in await services.resolver.candidates(item, fresh=fresh):
+        same = [
+            candidate
+            for candidate in await services.resolver.candidates(item, fresh=fresh)
+            if _file_identity(release, candidate) == identity
+            and not (is_pack and not (episode and matches_episode(candidate, *episode)))
+        ]
+        for candidate in same:
             # Même adresse d'abord ; renouvelée, le fichier signé doit s'y retrouver.
-            if services.resolver._key(candidate) != link_key and not fresh:
+            renewed = services.resolver._key(candidate) != link_key
+            if renewed and not fresh:
                 continue
-            if _file_identity(release, candidate) != identity:
-                continue
-            if is_pack and not (episode and matches_episode(candidate, *episode)):
+            # Sans nom, rien ne le distingue d'un autre : il doit être le seul,
+            # et peser ce qui a été annoncé.
+            unnamed = renewed and not _identity_name(candidate)
+            if unnamed and (len(same) > 1 or not current.size):
                 continue
             found_again = True
             resolution = await services.resolver.resolve(item, candidate)
@@ -641,10 +677,11 @@ async def _play(
                 continue
             if not resolution.url or not (hosted or resolution.state in PLAYABLE_STATES):
                 continue
-            # Un lien sans nom de fichier ne se reconnaît qu'à son adresse.
-            if hosted and not (
-                _identity_name(candidate) or services.resolver._key(candidate) == link_key
-            ):
+            # Un lien d'hébergeur sans nom ne se reconnaît qu'à son adresse.
+            if hosted and unnamed:
+                continue
+            if current.another_size(resolution.size) or (unnamed and not resolution.size):
+                refusal = "fichier_different"
                 continue
             answer = offer(
                 Package(item, release.name, [candidate], [resolution]),

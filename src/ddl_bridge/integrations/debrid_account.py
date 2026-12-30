@@ -158,9 +158,10 @@ class DebridAccount:
         """Elle a été lue, mais trop tôt pour prouver encore quelque chose."""
         return bool(self._identity) and not self.known_identity()
 
-    async def identity(self) -> str:
+    async def identity(self, wait: float = 5.0) -> str:
         """Empreinte du compte de cette clé, sinon "" s'il ne peut pas être lu.
-        Des demandes simultanées partagent la même lecture."""
+        Des demandes simultanées partagent la même lecture, attendue ``wait``
+        secondes au plus ; elle continue et servira la suivante."""
         if found := self.known_identity():
             return found
         if not self.configured or self.refusal("inspection"):
@@ -173,7 +174,8 @@ class DebridAccount:
             task = self._identity_flight = asyncio.create_task(
                 self._read_identity(), context=Context()
             )
-        return await asyncio.shield(task)
+        done, _ = await asyncio.wait({task}, timeout=wait)
+        return task.result() if done else ""
 
     async def _read_identity(self) -> str:
         try:

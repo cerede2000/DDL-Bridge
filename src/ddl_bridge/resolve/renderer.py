@@ -759,7 +759,6 @@ class ScopedRenderer:
             call.service_fault = refused.verdict is Verdict.NOT_ALLOWED
             return refused
         if self.service.verifications.get((self.provider, _host(url)), 0) > time.monotonic():
-            call.service_fault = True
             return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine_recente")
         try:
             self.service.limiter.check(_host(url))
@@ -924,7 +923,10 @@ class ScopedRenderer:
         """Ce qui revient du navigateur repasse les contrôles."""
         url = source.url
         if outcome.verdict is not Verdict.OK:
-            call.service_fault = outcome.verdict is not Verdict.FORBIDDEN
+            call.service_fault = outcome.verdict not in (
+                Verdict.FORBIDDEN,
+                Verdict.INTERACTION_REQUIRED,
+            )
             return outcome
         if outcome.solved:
             return Outcome(Verdict.INTERACTION_REQUIRED, "defi_automatique_ecarte")

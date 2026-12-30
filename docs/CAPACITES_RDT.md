@@ -14,7 +14,8 @@ quels hébergeurs il accepte. Ce relevé ne concerne que le **Download**
 
 Aucune version non publiée de RDT Client n'est requise : le mode compatible
 fonctionne avec la 2.0.150 officielle. L'endpoint natif vient de la PR
-rogerfar/rdt-client 1097, pas encore publiée ; le bridge l'utilisera tout seul
+rogerfar/rdt-client 1097, pas encore publiée (vérifié le 30/12/2026 : PR 1097
+et 1100 ouvertes, absentes de la branche principale, 2.0.150) ; le bridge l'utilisera tout seul
 quand elle le sera. La clé d'API proposée par la PR 1100 n'est **pas** prise en
 charge : le bridge s'authentifie avec `RDT_USERNAME` / `RDT_PASSWORD`, comme
 avant.
@@ -28,6 +29,26 @@ comparer à celui de la clé de préqualification
 ([CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md)). Ni le nom ni
 l'empreinte ne sont écrits ou journalisés. En mode natif, ce profil est lu à
 part ; son échec ne change rien aux capacités.
+
+### Quel compte ?
+
+Le code de RDT Client 2.0.150 remplit `userName` avec le nom rendu par
+AllDebrid (`/v4/user`). AllDebrid ne documente pas que ce nom soit unique : la
+comparaison prouve une **différence** à coup sûr, et l'identité seulement dans
+la mesure où deux comptes ne partagent pas un nom.
+
+| Constat (console) | Sens | Lien virtuel remis à RDT |
+|---|---|---|
+| identique (constaté) | mêmes noms, lus récemment | oui |
+| identique (déclaré) | `DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT=true`, rien n'a été observé | oui |
+| différent | noms différents observés ; une déclaration n'y change rien | non |
+| constat périmé | lu auparavant, plus confirmé depuis | non (passager) |
+| inconnu | RDT ne dit pas son compte | non (passager) |
+
+Le nom lu sur RDT disparaît dès qu'un relevé échoue et au plus tard après deux
+périodes de relevé (10 min au moins) ; celui de la clé de préqualification vaut
+15 minutes, et s'efface si la clé est refusée. Une différence observée reste
+retenue jusqu'à l'observation contraire.
 
 ## Débrideurs
 
@@ -56,7 +77,7 @@ date du relevé et les hébergeurs.
 | `not_configured`, `authentication_failed`, `access_denied` | RDT signale un compte débrideur refusé (mode natif) |
 | `rdt_auth_failed` | RDT refuse l'identifiant ou le mot de passe (401) |
 | `rdt_forbidden` | compte accepté mais accès interdit (403) |
-| `rate_limited` | 429 : `Retry-After` respecté |
+| `rate_limited` | 429 : `Retry-After`, ou `retryAtUtc` en mode natif, jamais raccourci |
 | `rdt_unreachable` | pas de réponse, ou statut inattendu |
 | `invalid_response` | réponse illisible ou champs essentiels absents |
 | `expired` | dernier relevé de plus de 6 h : il ne compte plus |

@@ -402,6 +402,9 @@ class CapabilityService:
                 error=error.status,
                 account_stale=bool(before.account) or before.account_stale,
             )
+        if known is not None and known.account:  # lu pendant ce relevé
+            value = replace(value, account=known.account, account_stale=False)
+            self._account_at = self.clock()
         self._publish(before, value)
 
     def _publish(self, before: Capabilities, value: Capabilities) -> None:
@@ -444,7 +447,7 @@ class CapabilityService:
                 # Sans la liste, rester sur CE débrideur, sans les hébergeurs d'un autre.
                 known = replace(native, listing=HosterList())
                 raise DiscoveryError(exc.status, exc.retry_after, known) from None
-            return replace(native, status="available", listing=listing)
+            native = replace(native, status="available", listing=listing)
         if self.read_account and native.provider == "alldebrid" and native.status not in REFUSED:
             return replace(native, account=await self._account(native.provider))
         return native

@@ -156,10 +156,21 @@ doit joindre Internet). Cette variante n'a pas été essayée à travers le filt
 - Seule une page HTML publique, obtenue en 200 par un GET sans cookie ni
   identifiant, est confiée au navigateur. Une réponse 401, 403, 429 ou une
   vérification humaine ne l'est pas (seule exception : la clé d'essai ci-dessus).
+- Un service de vérification (Turnstile, hCaptcha, reCAPTCHA, Arkose, GeeTest,
+  DataDome) n'est jamais chargé. Une page qui le demande est refusée
+  (`interaction_required`), même si le reste semble complet, et l'hôte n'est plus
+  présenté au service de rendu pendant 10 minutes
+  (`verification_humaine_recente`). Exception : une instance de recette à clés
+  d'essai.
 - FlareSolverr sait passer certains défis Cloudflare de lui-même : quand il dit
   l'avoir fait (« Challenge solved! »), **le résultat est jeté** et la source est
   signalée en vérification humaine. Une source protégée par un tel défi ne
   fonctionnera donc pas par ce moyen.
+- Limite : FlareSolverr n'offre aucun réglage pour ne pas résoudre, et un défi
+  servi par le site lui-même ne peut pas être filtré en HTTPS. Le bridge ne
+  confie au navigateur que des pages dont le GET direct n'en montre pas ; si le
+  site en oppose un au navigateur seul, FlareSolverr peut le passer avant que le
+  bridge jette le résultat. Aucun cookie obtenu n'est repris.
 - Aucun cookie, en-tête, jeton de session ou de clearance n'est transmis ni
   repris. Une page réservée à un utilisateur connecté ne peut pas être rendue :
   le bridge le dit au lieu d'annoncer « aucun résultat ».

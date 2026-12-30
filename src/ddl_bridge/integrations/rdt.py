@@ -314,6 +314,7 @@ class SelectedLinks(list[str]):
     def __init__(self) -> None:
         super().__init__()
         self.sources: dict[str, str] = {}  # release_id → provider_id
+        self.resolutions: list = []  # ce qui a été vérifié, pour le dernier contrôle
 
 
 # (release_id, profil) → liens d'hébergeur à jour, ou raison de l'échec.
@@ -334,6 +335,7 @@ class DeliveryService:
         notify: Notifier | None = None,
         refusal: Callable[[str, str], str] | None = None,
         uncertain_hold: float = 30.0,
+        recheck: Callable[[list[str]], str] | None = None,
         config_lease: Callable[[], AbstractAsyncContextManager] | None = None,
     ) -> None:
         self.db = db
@@ -344,6 +346,7 @@ class DeliveryService:
         self.poll = poll
         self.notify = notify
         self.refusal = refusal
+        self.recheck = recheck
         self.uncertain_hold = uncertain_hold
         self.config_lease = config_lease
         self._locks: dict[str, tuple[asyncio.Lock, int]] = {}  # postUrl → (verrou, usagers)
@@ -584,6 +587,10 @@ class DeliveryService:
                 if reason := self.refusal(ident, delivery.profile):
                     await self._refused(delivery, reason)
                     return
+        # Le débrideur de RDT ou son compte ont pu changer pendant la vérification.
+        if self.recheck and (reason := self.recheck(links)):
+            await self._refused(delivery, reason)
+            return
         # Trace avant l'envoi : après une coupure, on relit la tâche d'abord.
         self._transition(
             delivery,
