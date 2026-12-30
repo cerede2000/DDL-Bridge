@@ -1,0 +1,49 @@
+# Essai des lecteurs : le bridge, AIOStreams et MediaFlow réels, et un serveur
+# de médias synthétiques (noms « .test » : un lecteur refuse un nom sans point). Rien ne transite par le bridge ; MediaFlow n'est
+# configuré que dans AIOStreams. Lancé par run.py (réseau « ddl-lab »).
+name: ddl-bridge-players
+
+services:
+  players-media:
+    networks: {default: {aliases: [players-media.test]}}
+    image: ${DDL_BRIDGE_IMAGE:?image du bridge à éprouver}
+    entrypoint: [python, /lab/media.py]
+    volumes: ["./media.py:/lab/media.py:ro", "${MEDIA_DIR:?}:/media:ro"]
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck: {disable: true}
+
+  ddl-bridge:
+    networks: {default: {aliases: [ddl-bridge.test]}}
+    image: ${DDL_BRIDGE_IMAGE:?}
+    environment:
+      PUBLIC_URL: http://ddl-bridge.test:8787
+      INTERNAL_URL: http://ddl-bridge.test:8787
+      STREMIO_TOKEN: lab-stremio-token-000000
+      ADMIN_API_KEY: lab-admin-key-000000
+      CONFIG_DIR: /config
+      NO_PROXY: localhost,127.0.0.1,players-media.test
+    volumes: ["./config:/config:ro"]
+    tmpfs: ["/data:mode=1777"]
+    ports: ["127.0.0.1:8787:8787"]
+
+  aiostreams:
+    networks: {default: {aliases: [aiostreams.test]}}
+    image: viren070/aiostreams:v2.39.3@sha256:64e22915c03535155aae11b11f8b9cd9e2560d8278a3854f5ca639f0836cced5
+    environment:
+      SECRET_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
+      BASE_URL: http://aiostreams.test:3000
+      AIOSTREAMS_AUTH: "lab:lab-proxy-password"
+      DISABLE_RATE_LIMITS: "true" # essai en rafale
+    ports: ["127.0.0.1:3000:3000"]
+
+  mediaflow:
+    networks: {default: {aliases: [mediaflow.test]}}
+    image: mhdzumair/mediaflow-proxy@sha256:48baa7a425f5cb85733677505f417b2330784c12359de0f5c991b433bc280b87
+    environment:
+      API_PASSWORD: lab-mediaflow-password
+    ports: ["127.0.0.1:8888:8888"]
+
+networks:
+  default:
+    external: true
+    name: ddl-lab

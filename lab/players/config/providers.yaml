@@ -1,0 +1,8 @@
+# Source de l'essai des lecteurs : médias synthétiques du réseau du banc.
+providers:
+  - id: lab-lecteurs
+    type: json_catalog
+    enabled: true
+    private_hosts: [players-media.test]
+    config:
+      path: /config/catalog.json
