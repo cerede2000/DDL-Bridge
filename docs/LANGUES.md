@@ -60,7 +60,8 @@ L'ordre est TMDB, puis Wikidata si TMDB est absent, en panne ou incomplet, puis
 Cinemeta s'il manque encore le titre ou l'année. Une source moins fiable ne fait
 que compléter la précédente ; la panne de l'une n'empêche pas les autres ; une
 réponse amputée n'est gardée que cinq minutes. `METADATA_BUDGET_SECONDS` (8)
-borne l'ensemble. Wikidata n'est interrogé que par identifiant IMDb ou TMDB ;
+borne l'ensemble. Quand Wikidata connaît plusieurs années de sortie, Cinemeta
+tranche ; à défaut, la première est retenue. Wikidata n'est interrogé que par identifiant IMDb ou TMDB ;
 s'il désigne deux éléments ou un autre type, la réponse est ignorée.
 
 **Sans clé TMDB**, la traduction vient de Wikidata : une œuvre qui n'y a pas de

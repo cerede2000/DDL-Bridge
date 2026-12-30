@@ -69,9 +69,11 @@ def _alias(value: str) -> bool:
     return len(normalize_title(value)) >= 4 and not (value.isupper() and " " not in value)
 
 
-def interpret(media: Media, data: object) -> Media | None:
+def interpret(media: Media, data: object) -> tuple[Media, int | None] | None:
     """La réponse SPARQL en ``Media`` ; None si l'œuvre n'y est pas, ou si la
-    réponse désigne deux éléments (identifiant ambigu) ou un autre type."""
+    réponse désigne deux éléments (identifiant ambigu), un autre type ou un autre
+    identifiant. La seconde valeur est la première année connue quand les sorties
+    s'étalent sur plusieurs : le ``Media`` n'en affirme alors aucune."""
     rows = data["results"]["bindings"]  # type: ignore[index]
     if not rows or len({row["item"]["value"] for row in rows}) != 1:
         return None
@@ -107,6 +109,9 @@ def interpret(media: Media, data: object) -> Media | None:
     identifiers: dict = {}
     for kind, name in (("imdb", "imdb_id"), (mine, "tmdb_id")):
         values = {v for v, _ in found.get(kind, [])}
+        asked = getattr(media, name)
+        if asked and values and str(asked) not in values:
+            return None  # l'élément désigne une autre œuvre
         if len(values) != 1:
             continue
         value = next(iter(values))
@@ -114,7 +119,7 @@ def interpret(media: Media, data: object) -> Media | None:
             identifiers[name] = value
         elif name == "tmdb_id" and value.isdigit():
             identifiers[name] = int(value)
-    return media.model_copy(
+    answer = media.model_copy(
         update={
             "imdb_id": media.imdb_id or identifiers.get("imdb_id"),
             "tmdb_id": media.tmdb_id or identifiers.get("tmdb_id"),
@@ -125,13 +130,16 @@ def interpret(media: Media, data: object) -> Media | None:
             "english_title": english,
             # Une langue sans région : aucune variante régionale n'est supposée.
             "localized": {tag: names[tag] for tag in _LANGUAGES if tag in names},
-            "year": min(years) if years else None,
+            "year": years[0] if len(set(years)) == 1 else None,
             "provenance": "wikidata",
         }
     )
+    return answer, min(years) if len(set(years)) > 1 else None
 
 
-async def lookup(http: SafeHttp, url: str, user_agent: str, media: Media) -> Media | None:
+async def lookup(
+    http: SafeHttp, url: str, user_agent: str, media: Media
+) -> tuple[Media, int | None] | None:
     """``http.get`` peut lever ; un statut autre que 200 aussi."""
     query = build_query(media)
     if query is None:

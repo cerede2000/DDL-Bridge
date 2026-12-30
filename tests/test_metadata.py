@@ -159,7 +159,9 @@ async def test_wikidata_gives_titles_without_any_key(world):
     assert media.localized == {"fr": "Heat", "en": "Heat"}
     assert media.localized_title("fr-FR") == "Heat"
     assert "LOTR" not in media.titles and "Heat : six ans après" in media.titles
-    assert fake.calls == ["wikidata"] and fake.agents == ["ddl-bridge/essai"]
+    # Deux années de sortie chez Wikidata : Cinemeta est consulté pour trancher.
+    assert fake.calls == ["wikidata", "cinemeta"]
+    assert fake.agents[0] == "ddl-bridge/essai"
     assert f'wdt:P345 "{IMDB}"' in fake.queries[0]
 
 
@@ -172,7 +174,7 @@ async def test_a_failing_tmdb_does_not_prevent_the_others(world, failure):
         fake.tmdb[f"/find/{IMDB}"] = failure
     resolver = build()
     media = await movie(resolver)
-    assert media.title == "Heat" and media.provenance == "wikidata"
+    assert media.title == "Heat" and media.provenance.startswith("wikidata")
     assert "tmdb" in resolver.status()["last_failures"]
     assert 0 < lifetime(db) <= 300  # réponse amputée : gardée peu de temps
 
@@ -291,10 +293,10 @@ def test_several_original_titles_are_not_guessed():
         binding("label", "English name", "en"),
         binding("article", "Nom français (film, 1997)", "fr"),
     ]
-    media = wikidata.interpret(
+    media, _ = wikidata.interpret(
         Media(type=MediaType.MOVIE, imdb_id=IMDB), {"results": {"bindings": rows}}
     )
-    assert media is not None and media.original_title is None
+    assert media.original_title is None
     assert media.localized["fr"] == "Nom français"
 
 
@@ -306,3 +308,32 @@ def test_only_a_well_formed_identifier_enters_the_query(imdb):
 def test_a_tmdb_identifier_is_enough():
     query = wikidata.build_query(Media(type=MediaType.SERIES, tmdb_id=42))
     assert query and 'wdt:P4983 "42"' in query
+
+
+async def test_several_release_years_are_settled_by_cinemeta(world):
+    fake, build, _ = world
+    fake.body["cinemeta"] = {"meta": {"name": "Heat", "year": "1996", "moviedb_id": 949}}
+    assert (await movie(build(sources=("wikidata", "cinemeta")))).year == 1996
+    # Sans personne pour trancher, la première sortie connue reste.
+    assert (await movie(build(sources=("wikidata",)))).year == 1995
+
+
+@pytest.mark.parametrize("source", ["wikidata", "cinemeta"])
+async def test_a_source_naming_another_work_is_ignored(world, source):
+    fake, build, _ = world
+    del fake.tmdb["/movie/949"]["translations"]
+    fake.tmdb["/movie/949"]["release_date"] = ""  # TMDB incomplet : on complète
+    fake.body["wikidata"] = {
+        "results": {
+            "bindings": [
+                binding("label", "Autre œuvre", "fr"),
+                binding("label", "Other work", "en"),
+                binding("date", "2001-01-01T00:00:00Z"),
+                binding("tmdb_movie", "1000"),
+            ]
+        }
+    }
+    fake.body["cinemeta"] = {"meta": {"name": "Other", "year": "2001", "moviedb_id": 1000}}
+    media = await movie(build(sources=("tmdb", source)))
+    assert media.tmdb_id == 949 and media.year is None and media.provenance == "tmdb"
+    assert not [t for t in media.titles if "Other" in t or "Autre" in t]

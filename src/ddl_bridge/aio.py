@@ -59,12 +59,12 @@ class Flights[T]:
                 if not flight.waiters and not flight.task.done():
                     await self.drop(flight.task)
 
-    async def drop(self, task: asyncio.Task) -> None:
+    async def drop(self, task: asyncio.Task, grace: float | None = None) -> None:
         """Interrompre un travail sans attendre indéfiniment qu'il rende la main."""
         task.cancel()
         self._lingering.add(task)
         task.add_done_callback(self._forget)
-        await asyncio.wait([task], timeout=CANCEL_GRACE)
+        await asyncio.wait([task], timeout=CANCEL_GRACE if grace is None else grace)
 
     def _forget(self, task: asyncio.Task) -> None:
         self._lingering.discard(task)

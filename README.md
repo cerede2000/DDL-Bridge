@@ -69,6 +69,8 @@ série Pioneer One (`tt1748166`).
 | Remise Stream à AIOStreams | [docs/STREAM.md](docs/STREAM.md) |
 | Recette 0.8.1 et retour arrière | [docs/RECETTE-0.8.1.md](docs/RECETTE-0.8.1.md) |
 | Bilan de la revue corrective | [docs/AUDIT-0.8.1.md](docs/AUDIT-0.8.1.md) |
+| Recette 0.9.0 et retour arrière | [docs/RECETTE-0.9.0.md](docs/RECETTE-0.9.0.md) |
+| Revue de la 0.9.0 | [docs/AUDIT-0.9.0.md](docs/AUDIT-0.9.0.md) |
 | Guide des agents des plugins (SDK 1.3) | [docs/PLUGINS-SDK13.md](docs/PLUGINS-SDK13.md) |
 | Étude de DDLArr Suite | [docs/ETUDE-DDLARR.md](docs/ETUDE-DDLARR.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |

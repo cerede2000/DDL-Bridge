@@ -85,9 +85,29 @@ async def test_the_deadline_holds_even_if_a_source_refuses_to_stop(
     result = await services.engine.search(Profile(), FILM)
     assert time.monotonic() - started < 2
     assert names(result) == ["Film.2020.FRENCH.2160p.WEB"]
-    assert errors(result)["source1"] == "delai_global_depasse"
+    # La source est jugée à son délai : le coupe-circuit apprend son échec.
+    assert errors(result)["source1"] == "delai_depasse"
+    assert services.engine.breaker.state("source1")["last_failure_kind"] == "timeout"
     release.set()
     await asyncio.sleep(0.05)
+
+
+async def test_the_common_deadline_covers_a_stuck_engine_step(
+    bridge_factory, tmp_path, monkeypatch
+):
+    services = await build(bridge_factory, tmp_path, 2, search_budget_seconds=0.2)
+    original = services.engine.provider_results
+
+    async def stuck(instance, query, **options):
+        if instance.id == "source1":
+            await asyncio.sleep(60)
+        return await original(instance, query, **options)
+
+    monkeypatch.setattr(services.engine, "provider_results", stuck)
+    result = await services.engine.search(Profile(), FILM)
+    assert errors(result)["source1"] == "delai_global_depasse"
+    assert {r.provider: r.status for r in result.reports}["source1"] == "timeout"
+    assert names(result) == ["Film.2020.FRENCH.2160p.WEB"]
 
 
 async def test_a_slow_source_is_waited_for_when_the_budget_allows_it(bridge_factory, tmp_path):
@@ -168,6 +188,12 @@ async def test_simultaneous_resolutions_of_one_link_call_once(bridge_factory, tm
     assert len(calls) == 3
 
 
+async def test_links_just_obtained_count_as_known(bridge_factory, tmp_path):
+    services = await build(bridge_factory, tmp_path, 1)
+    item, _ = await found(services)
+    assert services.resolver.known(item)
+
+
 async def test_links_of_the_previous_configuration_are_not_served_again(bridge_factory, tmp_path):
     services = await build(bridge_factory, tmp_path, 1)
     item, _ = await found(services)
@@ -178,3 +204,14 @@ async def test_links_of_the_previous_configuration_are_not_served_again(bridge_f
     instance.fingerprint = "rechargee"  # ce que change un rechargement
     await services.resolver.candidates(item)
     assert len(calls) == 1
+
+
+async def test_a_joined_search_counts_like_a_cached_one(bridge_factory, tmp_path):
+    services = await build(bridge_factory, tmp_path, 1)
+    delayed(services, "source0", 0.2)
+    first, second = await asyncio.gather(
+        services.engine.search(Profile(), FILM), services.engine.search(Profile(), FILM)
+    )
+    assert sorted((first.cached, second.cached)) == [False, True]
+    metrics = services.engine.metrics.provider("source0")
+    assert (metrics.cache_misses, metrics.cache_hits) == (1, 1)

@@ -47,6 +47,7 @@ log = logging.getLogger("ddl_bridge.search")
 MAX_PREVIEWS = 100  # réponses de diagnostic gardées en mémoire
 # Chaque source s'arrête d'elle-même à son délai ; l'échéance commune vient après.
 DEADLINE_GRACE = 0.5
+SOURCE_GRACE = 0.2  # temps laissé à un appel interrompu, avant l'échéance commune
 
 
 @dataclass
@@ -101,6 +102,7 @@ class ProviderReport:
         if not self.ok:
             return {
                 "delai_depasse": "timeout",
+                "delai_global_depasse": "timeout",
                 "resultat_partiel": "partial",
                 "verification_required": "verification_required",
                 "circuit_ouvert": "circuit_open",
@@ -517,7 +519,7 @@ class SearchEngine:
                             if variants and search
                             else call(instance)
                         )
-                        raw = await asyncio.wait_for(pending, limit)
+                        raw = await self._limited(pending, limit)
                     if isinstance(raw, SearchOutcome):
                         if raw.status == "verification_required":
                             report.ok, report.error = False, "verification_required"
@@ -586,6 +588,22 @@ class SearchEngine:
             if not judged:  # requête abandonnée : aucun verdict sur la source
                 self.breaker.release(circuit, ticket)
         return releases, report
+
+    async def _limited(self, call: Awaitable, limit: float):
+        """Comme ``wait_for``, sans attendre qu'un appel interrompu finisse : la
+        source est jugée à son délai, avant l'échéance commune."""
+        task = asyncio.ensure_future(call)
+        try:
+            done, _ = await asyncio.wait([task], timeout=limit)
+        except asyncio.CancelledError:
+            await self._flights.drop(task, SOURCE_GRACE)
+            raise
+        if not done:
+            await self._flights.drop(task, SOURCE_GRACE)
+            raise TimeoutError
+        if task.cancelled():  # interrompu par le plugin lui-même
+            raise RuntimeError("tache_interrompue")
+        return task.result()
 
     async def _with_fallbacks(
         self,
@@ -727,6 +745,12 @@ class SearchEngine:
         )
         if not joined:
             return result
+        if not refresh and (cached := self._cached(key, publish=publish)) is not None:
+            if publish:
+                metrics.cache_hits += 1
+            else:
+                metrics.diagnostic_cache_hits += 1
+            return cached
         # Obtenu par la demande d'un autre : une copie, comme depuis le cache.
         report = replace(result.report, rejected=dict(result.report.rejected))
         return ProviderResult(_detached(result.items), report, key)

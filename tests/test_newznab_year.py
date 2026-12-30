@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ddl_bridge.api.newznab import build_query
+from ddl_bridge.api.newznab import _pages_key, build_query
 from ddl_bridge.sdk import Media, MediaType
 
 
@@ -59,3 +59,12 @@ async def test_a_series_year_is_not_used_for_matching():
 async def test_an_impossible_year_is_refused(value):
     with pytest.raises(ValueError):
         await asked(q="Heat", year=value)
+
+
+def test_each_year_has_its_own_page_cursors():
+    engine = SimpleNamespace(fingerprint=lambda profile: "p")
+    services_ = SimpleNamespace(engine=engine, arr_profile=None)
+    keys = {
+        _pages_key(services_, "movie", {"q": "Dune", "year": year}) for year in ("1984", "2021")
+    }
+    assert len(keys) == 2

@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.db.database import Database
-from ddl_bridge.integrations.debrid_service import PrivateLink, operation_budget
+from ddl_bridge.integrations.debrid_service import (
+    PrivateLink,
+    budget_scope,
+    operation_budget,
+)
 from ddl_bridge.net.http import (
     DomainLimiter,
     Fetched,
@@ -492,9 +496,10 @@ class Resolver:
         return await self._once(key, lambda: self._ask(instance, item, resume, epoch))
 
     @staticmethod
-    def _usage(instance: Instance) -> bool | None:
-        """Recherche et remise consultent le débrideur sous des quotas différents."""
-        return _SEARCH.get() if instance.hub is not None else None
+    def _usage(instance: Instance) -> tuple | None:
+        """Recherche et remise consultent le débrideur sous des quotas différents,
+        et chaque vérification a son propre nombre de consultations."""
+        return (_SEARCH.get(), budget_scope()) if instance.hub is not None else None
 
     async def _once(self, key: tuple, call: Callable[[], Coroutine]):
         """Les demandes simultanées d'une même clé attendent le même appel ; il
@@ -731,7 +736,7 @@ class Resolver:
             cached
             and instance is not None
             and cached[0] > time.monotonic()
-            and cached[2] == instance.secrets() + instance.inspection_key(item.release.type)
+            and cached[2] == self._link_tag(instance, item, instance.secrets())
         )
 
     def retired(self, item: Stored) -> bool:

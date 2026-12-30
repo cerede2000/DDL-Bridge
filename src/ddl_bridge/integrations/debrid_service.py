@@ -115,6 +115,12 @@ def allowed_by_profile(media_type: MediaType | str | None = None) -> bool:
     return profile is None or profile.for_type(media_type or asked).debrid_inspection
 
 
+def budget_scope() -> int | None:
+    """Ce qui distingue les consultations permises à une vérification."""
+    budget = _BUDGET.get()
+    return None if budget is None else id(budget)
+
+
 @contextmanager
 def operation_budget(limit: int | None) -> Iterator[None]:
     """Borne les appels réels d'une vérification ; les constats connus sont

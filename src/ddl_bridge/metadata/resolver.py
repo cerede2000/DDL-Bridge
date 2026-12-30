@@ -182,6 +182,7 @@ class MetadataResolver:
         deadline = time.monotonic() + self.budget
         found: Media | None = None
         failed = False
+        earliest: int | None = None  # années multiples chez Wikidata
         for name in self.sources():
             known = found or media
             if found is not None:
@@ -203,11 +204,15 @@ class MetadataResolver:
                 log.warning("métadonnées %s indisponibles (%s)", name, type(exc).__name__)
                 continue
             self.failures.pop(name, None)
+            if isinstance(answer, tuple):
+                answer, earliest = answer
             if answer is None:
                 continue
             found = answer if found is None else merge(found, answer)
         if found is None:
             return media  # rien n'est gardé : la prochaine demande réessaiera
+        if not found.year and earliest:  # personne pour trancher : la première sortie
+            found = found.model_copy(update={"year": earliest})
         ttl = min(self.ttl, PARTIAL_TTL) if failed else self.ttl
         self.db.execute(
             "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
@@ -215,7 +220,7 @@ class MetadataResolver:
         )
         return found
 
-    async def _ask(self, name: str, media: Media) -> Media | None:
+    async def _ask(self, name: str, media: Media) -> Media | tuple[Media, int | None] | None:
         # La question ne porte que les identifiants : la réponse d'une source ne
         # doit rien devoir à une autre.
         asked = Media(type=media.type, imdb_id=media.imdb_id, tmdb_id=media.tmdb_id)
@@ -240,6 +245,8 @@ class MetadataResolver:
             return None
         year = re.match(r"\d{4}", str(meta.get("year") or meta.get("releaseInfo") or ""))
         tmdb_id = meta.get("moviedb_id")
+        if media.tmdb_id and tmdb_id and int(tmdb_id) != media.tmdb_id:
+            return None  # identifiant contradictoire : une autre œuvre
         return media.model_copy(
             update={
                 "title": title,

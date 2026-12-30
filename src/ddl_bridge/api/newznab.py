@@ -496,7 +496,8 @@ def _pages_key(services: Services, mode: str, params) -> str:
     """Une même recherche, sous les mêmes filtres, partage ses reprises de page,
     quelle que soit la taille demandée. La liste des versions n'en fait pas
     partie : la reprise les désigne par leur identifiant."""
-    criteria = [params.get(k) or "" for k in ("q", "imdbid", "tmdbid", "season", "ep", "cat")]
+    names = ("q", "imdbid", "tmdbid", "season", "ep", "cat", "year")
+    criteria = [params.get(k) or "" for k in names]
     raw = json.dumps([5, services.engine.fingerprint(services.arr_profile), mode, *criteria])
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
