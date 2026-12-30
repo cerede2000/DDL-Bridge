@@ -196,3 +196,11 @@ Docker à faire. Aucune publication/deploiement.
 - [ ] Essai réel : RDT Client, débrideurs, AllDebrid, AIOStreams, VLC, 4K.
 - [ ] Fusion et publication, sur accord.
 
+### 0.7.0 — préqualification des débrideurs (2026-12-30)
+
+Socle `b02c25c` fusionné et raccordé au noyau (SDK 1.2, D78 à D85) : service
+AllDebrid propre au téléchargement, `context.debrid`, candidats `redirector`,
+exemple de plugin, essais de contrat, `inspect-check`. Revue indépendante et
+corrections. 1340 essais réussis, 1 ignoré, couverture 91 % ; image construite et
+recettes `stream`, `recette`, `flaresolverr`, `compose`, `rollback` réussies.
+Rien n'est fusionné, publié ni déployé.

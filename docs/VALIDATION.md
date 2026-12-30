@@ -62,6 +62,25 @@ Trois niveaux, à ne pas confondre :
 | Cache disque : plages, sauts, redémarrage, disque plein, identité | contrat, conteneurs (fichier synthétique) | `test_stream_cache.py`, `test_review_070.py`, `lab/stream_test.sh` |
 | Outil Mac contre un bridge servi, sans trousseau ni VLC | contrat (Linux) | `test_stream_cache.py` |
 
+## 0.7.0 : préqualification des débrideurs (SDK 1.2)
+
+Tout est **simulé** : faux AllDebrid, faux RDT Client, données synthétiques.
+Aucun compte, aucun lien réel, aucun téléchargement.
+
+| Point | Nature | Preuve |
+|---|---|---|
+| Service, portées, délais, annulations | contrat | `test_debrid_inspection.py` |
+| Recherche, NZB, remise unique, Stream sans tâche RDT, autorisations, cloisonnement, débit, 41 occurrences / 33 pages / 8 épisodes | contrat de bout en bout | `test_debrid_wiring.py` |
+| Essais remis aux plugins, plugin direct SDK 1.0 inchangé | contrat | `test_debrid_contract.py` |
+| `link/redirector` et `link/infos` sur le vrai AllDebrid | **non vérifié** | — |
+| Lien virtuel accepté et débridé par le vrai RDT Client | **non vérifié** (rapporté par la recette de l'utilisateur avec son plugin) | — |
+
+Revue indépendante du 2026-12-30 : ni fuite de clé, ni SSRF, ni double remise
+relevés ; défauts corrigés avec un essai qui échoue d'abord. Laissés en l'état :
+le NZB répond encore 410 (et non 503) quand la vérification est momentanément
+impossible, comme pour tout autre empêchement ; la lecture Stremio répond 404
+dans le même cas.
+
 ## 0.7.0 : sources et usages
 
 | Source | Stream | Download | Résolution requise | Compte requis | Formats | Test simulé | Test réel | Limite connue |

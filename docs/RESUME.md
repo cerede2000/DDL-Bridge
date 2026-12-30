@@ -15,21 +15,20 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Mission « noyau, capacités RDT, Stream et cache 4K » (2026-12-30), version
-**0.7.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689` (PR 3).
-`main` = `a62db2c`. **Rien n'est fusionné, publié ni déployé** : demander avant.
+Version **0.7.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689`
+(PR 3). `main` = `a62db2c`. **Rien n'est fusionné, publié ni déployé** : demander
+avant.
 
-Faits : AUD-01 à AUD-11 corrigés, découverte RDT (`docs/CAPACITES_RDT.md`),
-Stream et cache (`docs/STREAM.md`), recettes `lab/recette_test.sh` et
-`lab/stream_test.sh`, outil Mac `contrib/mac/`. Résultats et limites :
-[PROGRESS.md](PROGRESS.md) et [AUDIT-a15601d.md](AUDIT-a15601d.md).
+Fait : AUD-01 à AUD-11, découverte RDT, Stream et cache, puis la préqualification
+des débrideurs (`CONTRAT-PLUGINS-DEBRID.md`, socle `b02c25c` intégré). Recettes
+`lab/*_test.sh`. Résultats et limites : [VALIDATION.md](VALIDATION.md) et
+[PROGRESS.md](PROGRESS.md).
 
-Reste, sur son installation seulement : essai avec le vrai RDT Client et les
-vrais débrideurs, clé AllDebrid du Stream, AIOStreams, VLC, mesures 4K ; recette
-de l'outil Mac sur le Mac.
+Reste, avec son accord ou sur son installation : publier une image de test ;
+essai avec le vrai AllDebrid (`inspect-check`) et le vrai RDT Client ; clé du
+Stream, AIOStreams, VLC, mesures 4K ; migration des plugins par leurs agents.
 
 Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).
-Plugins non modifiés, rien n'est déployé par la session.
 
 ## Branche isolée feature/interaction-delivery
 
