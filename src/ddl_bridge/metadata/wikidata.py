@@ -100,8 +100,18 @@ def interpret(media: Media, data: object) -> tuple[Media, int | None] | None:
         # Plusieurs titres (travail, renommage) : aucun n'est tenu pour sûr.
         original = titles[0] if len(titles) == 1 else names.get(original_language)
     english, french = names.get("en"), names.get("fr")
-    aliases = [v for v, _ in found.get("alias", []) if _alias(v)][:MAX_ALIASES]
-    titles_ = tuple(dict.fromkeys(t for t in (english, original, french, *aliases) if t))[:8]
+    # Deux graphies qui ne diffèrent que par les accents ou la ponctuation ne
+    # prennent qu'une place. Un titre non latin se normalise en vide : gardé tel quel.
+    aliases = [v for v, _ in found.get("alias", []) if _alias(v)]
+    distinct: dict[str, str] = {}
+    for value in (english, original, french):
+        if value:
+            distinct.setdefault(normalize_title(value) or value, value)
+    limit = len(distinct) + MAX_ALIASES
+    for value in aliases:
+        if len(distinct) < limit:
+            distinct.setdefault(normalize_title(value) or value, value)
+    titles_ = tuple(distinct.values())
     title = english or original or french
     if title is None:
         return None

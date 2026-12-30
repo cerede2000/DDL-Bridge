@@ -285,6 +285,32 @@ def test_an_absent_ambiguous_or_wrong_kind_answer_is_refused(rows):
     assert wikidata.interpret(media, {"results": {"bindings": rows}}) is None
 
 
+def test_aliases_that_differ_only_by_accents_take_one_place():
+    """Vu sur le vrai Wikidata : « A l'ombre… » et « À l'ombre… » prenaient deux
+    des quatre places d'alias."""
+    rows = [
+        binding("label", "The Shawshank Redemption", "en"),
+        binding("label", "Les Évadés", "fr"),
+        binding("alias", "A l'ombre de Shawshank", "fr"),
+        binding("alias", "À l'ombre de Shawshank", "fr"),
+        binding("alias", "Les Evades", "fr"),
+        binding("alias", "Rita Hayworth and Shawshank Redemption", "en"),
+        binding("alias", "刑務所のリタ・ヘイワース", "en"),
+        binding("imdb", IMDB),
+    ]
+    found = wikidata.interpret(
+        Media(type=MediaType.MOVIE, imdb_id=IMDB), {"results": {"bindings": rows}}
+    )
+    assert found is not None
+    assert found[0].titles == (
+        "The Shawshank Redemption",
+        "Les Évadés",
+        "A l'ombre de Shawshank",
+        "Rita Hayworth and Shawshank Redemption",
+        "刑務所のリタ・ヘイワース",
+    )
+
+
 def test_several_original_titles_are_not_guessed():
     rows = [
         binding("language", "ja"),

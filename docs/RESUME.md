@@ -29,7 +29,7 @@ Dernière image publiée (0.8.1) : `:sha-565bd31` (`sha256:d47ed498…`),
 (`sha256:4669251c…`). Recette : [RECETTE-0.9.0.md](RECETTE-0.9.0.md).
 
 Reste : essais du laboratoire utilisateur (AIOStreams, lecteur, AllDebrid,
-RDT, Wikidata réel) ; signalement HLS à proposer à AIOStreams
+RDT, Wikidata depuis le Bridge) ; signalement HLS à proposer à AIOStreams
 ([STREAM.md](STREAM.md), sur accord) ; PR rdt-client 1097/1100 à suivre ;
 migration des plugins par leurs agents ; pistes étudiées seulement dans
 [ROADMAP.md](ROADMAP.md).

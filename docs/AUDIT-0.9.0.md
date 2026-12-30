@@ -57,8 +57,10 @@ plusieurs années, Cinemeta tranche désormais
 
 ## Validation finale
 
-Sur le code de `616faaa` (les commits suivants ne touchent que la documentation),
-le 2026-12-30, avec des doubles et des données synthétiques.
+Sur le code de `616faaa`, le 2026-12-30, avec des doubles et des données
+synthétiques. Le correctif d'alias ci-dessous, postérieur, a été vérifié par les
+essais des zones touchées (143), Ruff, Mypy, l'image et son smoke test ; la
+suite complète n'a pas été relancée ici.
 
 | Contrôle | Résultat |
 |---|---|
@@ -73,11 +75,31 @@ le 2026-12-30, avec des doubles et des données synthétiques.
 | Banc Prowlarr, Sonarr, Radarr, RDT Client | OK |
 
 Verdict : **prêt pour la recette**. Pas encore prêt pour la fusion : la PR 3
-(0.8.1) attend d'abord, et Wikidata réel n'a pas été joint.
+(0.8.1) attend d'abord.
+
+## Wikidata réel (2026-12-30)
+
+Neuf identifiants publics (films, série, IMDb et TMDB, un inexistant), requête
+du Bridge envoyée par `curl` avec `ddl-bridge/0.9.0` puis lue par
+`wikidata.interpret` : la sortie du conteneur passe par un proxy que `SafeHttp`
+n'utilise pas, le trajet HTTP du Bridge lui-même n'est donc essayé qu'avec un
+double.
+
+- Neuf réponses 200, forme conforme ; titres français corrects (*Les Évadés*,
+  *Le Voyage de Chihiro*, *Le Retour du roi*) ; l'identifiant inexistant ne
+  donne rien.
+- Huit réponses en 0,1 à 2,4 s ; une première requête à 6,1 s, au-delà des 5 s
+  accordées à une source (0,1 à 0,3 s ensuite). Dans ce cas la recherche
+  continue avec les autres sources et la réponse partielle n'est gardée que
+  5 min.
+- Défaut relevé et corrigé : des alias ne différant que par les accents
+  prenaient plusieurs des quatre places
+  (`test_aliases_that_differ_only_by_accents_take_one_place`).
 
 ## Limites
 
-- Wikidata, TMDB, Cinemeta, AllDebrid et RDT réels non joints par les essais.
+- TMDB, Cinemeta, AllDebrid et RDT réels non joints par les essais ; Wikidata
+  réel seulement comme ci-dessus.
 - Un article omis ou une traduction absente des sources de titres n'est pas
   deviné.
 - Un plugin qui avale l'annulation garde sa tâche jusqu'à ce qu'elle finisse ;
