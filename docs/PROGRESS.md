@@ -183,3 +183,16 @@ Docker à faire. Aucune publication/deploiement.
 - [x] Contrat pour l'agent du plugin (`CONTRAT_PLUGIN.md`).
 - [ ] Publication de la 0.6.0, sur accord.
 - [ ] Essai par l'utilisateur avec son plugin et un domaine HTTPS de recette.
+
+### 0.7.0 — noyau, capacités RDT, Stream et cache 4K (2026-12-30)
+
+- [x] AUD-01 à AUD-11 ([AUDIT-a15601d.md](AUDIT-a15601d.md)).
+- [x] Découverte du débrideur et des hébergeurs, natif et compatible.
+- [x] Stream AllDebrid à la demande ; cache disque par blocs.
+- [x] Console, `compose.stream.yaml`, outil Mac (essayé sous Linux seulement).
+- [x] Recettes dans l'image sur doubles (`lab/recette_test.sh`,
+      `lab/stream_test.sh`).
+- [x] Revue indépendante : treize défauts corrigés.
+- [ ] Essai réel : RDT Client, débrideurs, AllDebrid, AIOStreams, VLC, 4K.
+- [ ] Fusion et publication, sur accord.
+

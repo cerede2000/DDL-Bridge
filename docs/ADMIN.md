@@ -19,7 +19,8 @@ docker compose exec ddl-bridge ddl-bridge keys      # « Clé de diagnostic »
 | Recherche | même moteur que Newznab et Stremio : critères, bilan par source, classement expliqué, résultats écartés et pourquoi ; vérification facultative des liens |
 | Cache | liste filtrable, statistiques, suppression d'une entrée, invalidation par fournisseur ou média, purge des expirées |
 | Profils | profils effectifs, comparaison, vérification, enregistrement ou export |
-| RDT Client | état, test de connexion, historique des remises, relecture de l'avancement d'une tâche |
+| RDT Client | état, débrideur et hébergeurs découverts, test de connexion, historique des remises, relecture de l'avancement d'une tâche |
+| Stream | compte AllDebrid, sources, cache disque, lecteurs, refus et dernières demandes de lecture, sans titre ni adresse |
 | Maintenance | base, réglages effectifs, journal d'administration, export de diagnostic |
 
 La console observe RDT : elle ne crée, n'alimente et ne relance aucune tâche.
