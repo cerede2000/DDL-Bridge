@@ -220,6 +220,16 @@ Ce lot est documentaire exclusivement ; les résultats des anciennes suites
 ne prouvent pas la conformité de la future architecture. Aucun plugin,
 aucun serveur, aucune image ni branche principale modifiés.
 
+### 30/12/2026 — revue corrective (0.8.1)
+
+- [x] REV-01 à REV-09 : comptes, quotas, réponses AllDebrid, contrat Stream,
+      identité du fichier, rendu, robustesse, métadonnées.
+- [x] Banc des lecteurs avec de vrais AIOStreams, MediaFlow et ffmpeg.
+- [x] Deux revues indépendantes : treize puis huit défauts, corrigés avec un
+      essai chacun ([AUDIT-0.8.1.md](AUDIT-0.8.1.md)). Suite : 1399 réussis,
+      1 ignoré, couverture 91 % ; bancs rejoués sur l'image de `b2b5028`.
+- [ ] Recette du laboratoire utilisateur ; publication et fusion sur accord.
+
 ### 30/12/2026 — recentrage appliqué (0.8.0)
 
 - [x] Transport retiré ; remise Stream par adresse ou redirection, en-têtes sans

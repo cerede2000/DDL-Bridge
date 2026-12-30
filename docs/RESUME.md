@@ -15,22 +15,21 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Version **0.8.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689`
-(PR 3). `main` = `a62db2c`. Recentrage du 30/12/2026 appliqué : indexeur seul,
-aucun transport média ([ARCHITECTURE.md](ARCHITECTURE.md), D86 à D105), revue
-indépendante traitée ([AUDIT-0.8.0.md](AUDIT-0.8.0.md)). **Rien
-n'est fusionné, publié ni déployé** : demander avant.
+Version **0.8.1** (candidate), SDK 1.2, branche
+`claude/recette-rendu-17985851919689` (PR 3). `main` = `a62db2c`. Revue
+corrective de la 0.8.0 faite ([AUDIT-0.8.1.md](AUDIT-0.8.1.md), D106 à D117).
+**Rien n'est fusionné, publié ni déployé** : demander avant.
 
-Dernière image publiée (0.8.0) : `:sha-3448c6c` (`sha256:7607bdd6…`), lancée à
-la main (`publish.yml`, run 52735672051), sans `test` ni `latest`. Précédente
-(0.7.0, avec transport) : `:sha-92cdd04` (`sha256:4669251c…`). Procédure de mise
-à jour : [RECETTE-0.8.0.md](RECETTE-0.8.0.md).
+Dernière image publiée (0.8.0) : `:sha-3448c6c` (`sha256:7607bdd6…`), sans
+`test` ni `latest`. Précédente (0.7.0, avec transport) : `:sha-92cdd04`
+(`sha256:4669251c…`). Procédure : [RECETTE-0.8.1.md](RECETTE-0.8.1.md).
 
-Reste : essais réels chez le mainteneur (AIOStreams, lecteur, AllDebrid, RDT),
-état des PR rdt-client 1097/1100 à revérifier, migration des plugins par leurs
-agents.
+Reste : accord pour publier ; essais du laboratoire utilisateur (AIOStreams,
+lecteur, AllDebrid, RDT) ; signalement HLS à proposer à AIOStreams
+([STREAM.md](STREAM.md), sur accord) ; PR rdt-client 1097/1100 à suivre ;
+migration des plugins par leurs agents.
 
-Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).
+Point de retour : 0.8.0 (`3448c6c`), puis 0.5.0 (`a62db2c`, `:sha-a62db2c`).
 
 ## Branche isolée feature/interaction-delivery
 

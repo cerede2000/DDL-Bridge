@@ -112,7 +112,27 @@ ignoré.
 
 ## Résultats
 
-RESULTATS
+30/12/2026, image locale construite sur `b2b5028` (non publiée). Les commits
+suivants ne changent que la documentation.
+
+| Contrôle | Nature | Résultat |
+|---|---|---|
+| Suite `pytest` avec couverture | doubles | 1399 réussis, 1 ignoré, 91 % |
+| Dont : compatibilité SDK 1.0/1.1/1.2, absence de transport de média | doubles | compris dans la suite |
+| Ruff, format, Mypy, `node --check`, ShellCheck, `uv lock --check` | statique | sans erreur |
+| `docker compose config` sur chaque fichier Compose | statique | valides |
+| Construction de l'image et essai de démarrage (`scripts/image.sh`) | composants réels | réussi |
+| `lab/stream_test.sh` | image réelle, faux AllDebrid | OK |
+| `lab/recette_test.sh` (recette complète) | vrai FlareSolverr, faux sites et faux RDT | OK |
+| `lab/flaresolverr_test.sh` | vrai FlareSolverr, sans Internet | OK |
+| `lab/compose_test.sh 3448c6c` (mise à jour) | Docker réel, depuis la 0.8.0 | OK |
+| `lab/rollback_test.sh 3448c6c` (retour arrière) | Docker réel | OK |
+| `lab/setup.py headers` | AIOStreams 2.39.3 réel | en-tête transmis dans les trois cas |
+| `lab/players/run.py` | AIOStreams, MediaFlow, ffmpeg réels | tableau ci-dessus : quatre échecs, attendus |
+
+Non rejoué : `lab/run_lab.sh` (Prowlarr, Sonarr, Radarr et RDT Client réels) ;
+la sortie Newznab et la pagination n'ont pas changé et sont couvertes par la
+suite.
 
 ## Limites qui restent
 
