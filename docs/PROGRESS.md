@@ -16,6 +16,19 @@
 - [ ] Recette isolée par l'utilisateur (`recette/`)
 - [ ] Retours de l'essai par l'utilisateur
 
+### Lot 0.9.0 — noyau et réutilisation de DDLArr (2026-12-30)
+
+- [x] DDLArr Suite (76e9982) étudiée ; consigne permanente dans `CLAUDE.md`,
+      décisions dans `ETUDE-DDLARR.md`
+- [x] Métadonnées : TMDB, Wikidata, Cinemeta, sources isolées, budget commun
+- [x] SDK 1.3 : fonctions de nommage publiques, correspondance des titres, année
+- [x] Recherches et résolutions dédupliquées, échéance globale, annulation
+- [x] Revue indépendante : six défauts, un septième relevé par la suite
+      complète, tous corrigés avec un essai
+- [x] Recettes simulées, mise à jour et retour arrière depuis 565bd31, banc
+      Prowlarr/Sonarr/Radarr/RDT
+- [ ] Recette par l'utilisateur, fusion et publication sur son accord
+
 ### Lot local — métadonnées et configuration à chaud
 
 Base : 4b7eb07. Métadonnées déclarées normalisées, affichage des codecs et de

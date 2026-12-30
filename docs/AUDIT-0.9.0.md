@@ -55,6 +55,26 @@ compris) pouvait différer de celle des releases : quand Wikidata connaît
 plusieurs années, Cinemeta tranche désormais
 (`test_several_release_years_are_settled_by_cinemeta`).
 
+## Validation finale
+
+Sur le code de `616faaa` (les commits suivants ne touchent que la documentation),
+le 2026-12-30, avec des doubles et des données synthétiques.
+
+| Contrôle | Résultat |
+|---|---|
+| `uv lock --check`, `uv sync --frozen` | OK |
+| Ruff (check et format), Mypy, `node --check`, ShellCheck | OK |
+| Suite complète avec couverture | 1500 réussis, 1 ignoré, 91 % |
+| Fichiers Compose (`config -q` ou exécution du banc) | OK |
+| Image locale et smoke test | OK |
+| Recettes Stream, simulée et FlareSolverr | OK |
+| Mise à jour (`compose_test.sh 565bd31`) et retour arrière (`rollback_test.sh 565bd31`) | OK |
+| En-têtes de lecture via AIOStreams, lecteurs | OK ; le HLS à chemins relatifs ou à en-tête reste illisible à travers les proxys d'AIOStreams (limite connue, [STREAM.md](STREAM.md)) |
+| Banc Prowlarr, Sonarr, Radarr, RDT Client | OK |
+
+Verdict : **prêt pour la recette**. Pas encore prêt pour la fusion : la PR 3
+(0.8.1) attend d'abord, et Wikidata réel n'a pas été joint.
+
 ## Limites
 
 - Wikidata, TMDB, Cinemeta, AllDebrid et RDT réels non joints par les essais.

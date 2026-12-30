@@ -15,22 +15,26 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Version **0.8.1** (candidate), SDK 1.2, branche
-`claude/recette-rendu-17985851919689` (PR 3). `main` = `a62db2c`. Revue
-corrective de la 0.8.0 faite ([AUDIT-0.8.1.md](AUDIT-0.8.1.md), D106 à D117).
-**Rien n'est fusionné ni déployé** : demander avant.
+Version **0.9.0** (candidate), SDK 1.3, branche
+`claude/noyau-ddlarr-1798646607`, empilée sur la PR 3 (0.8.1,
+`claude/recette-rendu-17985851919689`). `main` = `a62db2c`. Évolutions du noyau
+et réutilisation de DDLArr : [ETUDE-DDLARR.md](ETUDE-DDLARR.md), D118 à D128,
+revue et validation dans [AUDIT-0.9.0.md](AUDIT-0.9.0.md), guide des plugins
+[PLUGINS-SDK13.md](PLUGINS-SDK13.md). **Rien n'est fusionné, publié ni
+déployé** : demander avant. Ordre de fusion : PR 3, puis la 0.9.0.
 
 Dernière image publiée (0.8.1) : `:sha-565bd31` (`sha256:d47ed498…`),
 `publish.yml` run 52780833743, sans `test` ni `latest`. Précédentes : 0.8.0
 `:sha-3448c6c` (`sha256:7607bdd6…`), 0.7.0 avec transport `:sha-92cdd04`
-(`sha256:4669251c…`). Procédure : [RECETTE-0.8.1.md](RECETTE-0.8.1.md).
+(`sha256:4669251c…`). Recette : [RECETTE-0.9.0.md](RECETTE-0.9.0.md).
 
-Reste : essais du laboratoire utilisateur (AIOStreams,
-lecteur, AllDebrid, RDT) ; signalement HLS à proposer à AIOStreams
+Reste : essais du laboratoire utilisateur (AIOStreams, lecteur, AllDebrid,
+RDT, Wikidata réel) ; signalement HLS à proposer à AIOStreams
 ([STREAM.md](STREAM.md), sur accord) ; PR rdt-client 1097/1100 à suivre ;
-migration des plugins par leurs agents.
+migration des plugins par leurs agents ; pistes étudiées seulement dans
+[ROADMAP.md](ROADMAP.md).
 
-Point de retour : 0.8.0 (`3448c6c`), puis 0.5.0 (`a62db2c`, `:sha-a62db2c`).
+Point de retour : 0.8.1 (`565bd31`), puis 0.8.0 (`3448c6c`).
 
 ## Branche isolée feature/interaction-delivery
 
