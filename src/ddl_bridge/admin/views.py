@@ -137,6 +137,7 @@ def provider(services: Services, instance) -> dict:
         "last_search": last.public() if last else None,
         "exclusions": _exclusions(services, instance.id),
         "resolutions": dict(services.resolver.stats.get(instance.id, {})),
+        "debrid_inspection": instance.hub is not None,
     }
 
 
@@ -201,6 +202,18 @@ def capabilities(services: Services) -> dict:
     }
 
 
+def inspection(services: Services) -> dict:
+    """Préqualification des fichiers : état du compte et compteurs, aucune adresse."""
+    hub = services.inspection
+    if hub is None:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        **hub.status(),
+        "providers": sorted(i.id for i in services.registry.instances.values() if i.hub),
+    }
+
+
 def rdt(services: Services, limit: int = 100) -> dict:
     deliveries = []
     for item in services.delivery.list(limit):
@@ -218,6 +231,7 @@ def rdt(services: Services, limit: int = 100) -> dict:
         "categories": list(services.settings.rdt_categories),
         "supported_hosters": sorted(services.known_download_policy().domains),
         "capabilities": capabilities(services),
+        "inspection": inspection(services),
         "by_state": deliveries_by_state(services),
         "deliveries": deliveries,
     }

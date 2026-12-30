@@ -203,6 +203,10 @@ class Candidate(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)  # secrets, jamais exposés
     needs_render: bool = False
     expires_at: float | None = None  # epoch
+    # SDK 1.2 : « redirector » désigne une page intermédiaire que seul le noyau
+    # peut lire, par l'API officielle du débrideur, si l'administrateur l'autorise.
+    # Elle n'est jamais suivie, rendue ni prise pour un lien d'hébergeur.
+    kind: Literal["standard", "redirector"] = "standard"
 
     @field_validator("url")
     @classmethod
@@ -252,6 +256,11 @@ class Resolution(BaseModel):
     needs_headers: bool = False
     interaction: InteractionSignal | None = None
     operation: OperationSignal | None = None
+    # Posés par le noyau seul pour un lien virtuel d'un débrideur : son nom, le
+    # domaine de l'hébergeur réel et le fichier qu'il désigne.
+    via: str = ""
+    host: str = ""
+    filename: str = ""
 
 
 class LinkDelivery(BaseModel):

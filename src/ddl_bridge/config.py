@@ -22,6 +22,7 @@ SECRET_NAMES = (
     "TMDB_API_KEY",
     "RDT_PASSWORD",
     "STREAM_ALLDEBRID_API_KEY",
+    "DEBRID_INSPECTION_ALLDEBRID_API_KEY",
     "NOTIFY_WEBHOOK_URL",
     "MEDIAFLOW_API_PASSWORD",
 )
@@ -128,6 +129,12 @@ class Settings(BaseModel):
     # au bridge. Jamais celle de RDT Client, et rien n'est envoyé à RDT.
     stream_alldebrid_enabled: bool = False
     stream_alldebrid_api_key: str = ""
+    # Préqualification des fichiers (SDK 1.2) : une clé distincte, pour les seules
+    # instances de providers.yaml qui l'autorisent. Rien n'est débloqué.
+    debrid_inspection_enabled: bool = False
+    debrid_inspection_alldebrid_api_key: str = ""
+    debrid_inspection_max_per_search: int = Field(64, ge=4, le=1000)
+    debrid_inspection_cache_seconds: int = Field(900, ge=60, le=3600)
     # Cache disque des lectures progressives : sur un volume à part.
     stream_cache_enabled: bool = False
     stream_cache_dir: Path = Path("/stream-cache")
@@ -216,7 +223,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             path = Path(env[f"{key}_FILE"])
             # La clé du Stream est facultative : absente, l'intégration le dit
             # et le reste du service démarre.
-            if key != "STREAM_ALLDEBRID_API_KEY" or path.is_file():
+            optional = ("STREAM_ALLDEBRID_API_KEY", "DEBRID_INSPECTION_ALLDEBRID_API_KEY")
+            if key not in optional or path.is_file():
                 raw = path.read_text(encoding="utf-8").strip()
         if raw != "":
             values[name] = raw

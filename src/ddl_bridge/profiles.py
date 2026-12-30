@@ -132,6 +132,8 @@ class Profile(BaseModel):
     exclude_packs: bool = False
     exclude_cam: bool = False  # CAM, TS, TC, screener…
     equivalent_editions: StrictBool = False  # Newznab, avant publication seulement
+    # Les opérations de ce profil peuvent-elles préqualifier des fichiers ?
+    debrid_inspection: StrictBool = True
     # -- classement --------------------------------------------------------
     language_order: tuple[str, ...] = ()
     resolution_order: tuple[str, ...] = ()

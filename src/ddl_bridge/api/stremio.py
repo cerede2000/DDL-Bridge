@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from ddl_bridge import __version__
+from ddl_bridge.integrations.debrid_service import request_profile
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
@@ -185,7 +186,9 @@ async def _stream(
     hls = resolution.state == ResolutionState.PLAYABLE_HLS
     on_demand = resolution.state == ResolutionState.HOSTER_LINK
     if on_demand:
-        filename = _hoster_name(candidate, resolution.url or "", release.name)
+        filename = resolution.filename or _hoster_name(
+            candidate, resolution.url or "", release.name
+        )
     else:
         filename = _label(candidate, resolution, release.name)
     url: str | None
@@ -276,7 +279,9 @@ def _playable(
         if _names_another_episode(resolution.url or "", episode):
             continue
         if resolution.state == ResolutionState.HOSTER_LINK:
-            name = _hoster_name(candidate, resolution.url or "", release.name)
+            name = resolution.filename or _hoster_name(
+                candidate, resolution.url or "", release.name
+            )
             if services.stream is None or ARCHIVE_NAME.search(name):
                 continue
         elif resolution.needs_headers:
@@ -301,11 +306,16 @@ def _accept_stream(services: Services) -> Accept | None:
     def accept(resolution: Resolution) -> tuple[str, bool]:
         if resolution.state != ResolutionState.HOSTER_LINK or not resolution.url:
             return "", False
-        if reason := stream.eligible(resolution.url):
+        if reason := stream.eligible(_hoster_url(resolution)):
             return f"stream_{reason}", reason != "hebergeur_non_pris_en_charge"
         return "", False
 
     return accept
+
+
+def _hoster_url(resolution: Resolution) -> str:
+    """Ce qui dit l'hébergeur : pour un lien virtuel, son hébergeur réel."""
+    return f"https://{resolution.host}/" if resolution.via else resolution.url or ""
 
 
 async def group_streams(
@@ -347,6 +357,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         season=int(match.group(2)) if match.group(2) else None,
         episode=int(match.group(3)) if match.group(3) else None,
     )
+    request_profile(profile.for_type(media_type).debrid_inspection)
     states = PLAYABLE_STATES
     if services.stream is not None:
         await services.stream.ensure()
@@ -531,12 +542,14 @@ def _bypass(url: str) -> Response:
     return RedirectResponse(url, status_code=302, headers={"X-DDL-Stream-Cache": "bypass"})
 
 
-async def _on_demand(play: _Play, link: str, filename: str) -> Response:
+async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") -> Response:
     """Débloque le seul fichier demandé. Un HEAD ne débloque rien : le lecteur
     sonde souvent avant d'ouvrir, et chaque déblocage compte dans les quotas."""
     services = play.services
     stream = services.stream
     assert stream is not None
+    # Un lien virtuel ne dit pas son hébergeur : il est donné à part.
+    virtual = {"hoster": hoster} if hoster else {}
     await stream.ensure()
     found = stream.known(link)
     if found is None and play.head:
@@ -546,7 +559,7 @@ async def _on_demand(play: _Play, link: str, filename: str) -> Response:
         return answer
     if found is None:
         try:
-            found = await stream.unlock(link)
+            found = await stream.unlock(link, **virtual)
         except StreamError as exc:
             return _refused(exc.code, exc.retry_after)
     async with services.configuration.read():
@@ -576,7 +589,7 @@ async def _on_demand(play: _Play, link: str, filename: str) -> Response:
 
     async def renew() -> Source:
         stream.invalidate(link)
-        return source(await stream.unlock(link))
+        return source(await stream.unlock(link, **virtual))
 
     return await play.serve(source(found), renew, found.content_type)
 
@@ -677,6 +690,7 @@ async def _play(
     if not services.tokens.active(token_ref, profile_id):
         return Response(status_code=404)
     release = item.release
+    request_profile(profile.for_type(release.type).debrid_inspection)
     session = hashlib.sha256(str(token_ref).encode()).hexdigest()[:8]
     trace.update(source=release.provider, session=session)
     is_pack = release.type == MediaType.SERIES and not release.episodes
@@ -715,7 +729,8 @@ async def _play(
                     _on_demand,
                     play_request(candidate, identity, link_key),
                     resolution.url,
-                    _hoster_name(candidate, resolution.url, release.name),
+                    resolution.filename or _hoster_name(candidate, resolution.url, release.name),
+                    _hoster_url(resolution) if resolution.via else "",
                 )
             if (
                 resolution.url

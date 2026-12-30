@@ -471,6 +471,13 @@ async function rdt() {
       table(["Hébergeur", "État", "Domaines", "Compte", "Quota"],
         caps.hosters.map((x) => [x.name, x.status, x.domains, known(x.account), known(x.quota)]),
         "Aucune liste d'hébergeurs."));
+  const pre = data.inspection;
+  const counts = (values) => Object.entries(values || {}).map(([k, v]) => `${k} : ${v}`).join(", ") || "aucun";
+  const prequalification = pre.enabled
+    ? card("Préqualification des fichiers", pairs([["État", pre.state], ["Instances autorisées", pre.providers],
+      ["Appels à AllDebrid", counts(pre.calls)], ["Constats", counts(pre.results)],
+      ["Consultations regroupées", pre.reused], ["Reprise dans", pre.retry_in_seconds ? `${pre.retry_in_seconds} s` : "—"]]))
+    : card("Préqualification des fichiers", h("p", { class: "dim" }, "Désactivée (DEBRID_INSPECTION_ENABLED)."));
   return [
     h("h1", null, "RDT Client"),
     h("p", { class: "dim" }, "RDT Client reste le seul gestionnaire de téléchargement : cette page observe, elle ne crée ni ne relance aucune tâche."),
@@ -482,6 +489,7 @@ async function rdt() {
         status.className = r.ok ? "good" : "bad";
       }) }, "Tester la connexion"), status)),
     discovery,
+    prequalification,
     card("Historique des remises", table(["Titre", "État", "Détail", "GUID / tâche", "Essais", "Créée", "Durée", "Avancement"],
       data.deliveries.map((d) => {
         const cell = h("span", { class: "dim" }, "—");

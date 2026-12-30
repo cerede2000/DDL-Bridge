@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 from fastapi import APIRouter, Request, Response
 
 from ddl_bridge import __version__
+from ddl_bridge.integrations.debrid_service import profile_allows, request_profile
 from ddl_bridge.metadata.resolver import normalize_imdb
 from ddl_bridge.parsing.release import parse_episode, parse_release
 from ddl_bridge.parsing.text import dotted
@@ -541,6 +542,7 @@ async def search(services: Services, mode: str, params) -> Response:
         return error(201, "Incorrect parameter")
     wanted = _wanted_categories(params.get("cat"))
     profile = services.arr_profile
+    request_profile(profile.for_type(query.media_type if query else None).debrid_inspection)
     search_result = None
     if query is None:
         groups = await services.engine.recent(profile, output="download")
@@ -661,11 +663,12 @@ async def nzb(release_id: str, request: Request) -> Response:
     if not policy.allowed:
         why = _GRAB_REFUSALS.get(policy.reason, "RDT Client capabilities unknown")
         return error(900, f"Automated grab unavailable: {why}", 503)
-    result = await services.resolver.qualify(
-        services.siblings(stored, wanted),
-        frozenset({ResolutionState.HOSTER_LINK}),
-        accept=accept_download(policy),
-    )
+    with profile_allows(wanted.for_type(stored.release.type).debrid_inspection):
+        result = await services.resolver.qualify(
+            services.siblings(stored, wanted),
+            frozenset({ResolutionState.HOSTER_LINK}),
+            accept=accept_download(policy),
+        )
     if not result.usable:
         services.excluded.update(result.excluded)
         return error(300, "Release currently unavailable", 410)

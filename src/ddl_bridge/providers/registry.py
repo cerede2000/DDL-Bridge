@@ -17,7 +17,8 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,11 +27,20 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from ddl_bridge.integrations.debrid_inspection import InspectionBinding
+from ddl_bridge.integrations.debrid_service import (
+    CountingSession,
+    DebridHub,
+    PrivateLink,
+    allowed_by_profile,
+)
 from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
-from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.renderer import RenderRules, RenderService, ScopedRenderer, page_key
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
+from ddl_bridge.sdk.debrid import DebridSource, Inspection, InspectionIntent
+from ddl_bridge.sdk.manifest import INSPECTION
 
 log = logging.getLogger("ddl_bridge.providers")
 BUILTIN_DIR = Path(__file__).parent / "builtin"
@@ -52,6 +62,10 @@ class InstanceConfig(BaseModel):
     private_hosts: tuple[str, ...] = ()
     timeout_seconds: float | None = Field(default=None, gt=0, le=60)
     allow_render: bool = False
+    # Préqualification des fichiers par le noyau (SDK 1.2). Les domaines des pages
+    # intermédiaires sont désignés par l'administrateur, jamais par le plugin.
+    allow_debrid_inspection: StrictBool = False
+    debrid_inspection_hosts: tuple[str, ...] = Field(default=(), max_length=50)
     # Politique de rendu (0.6.0), facultative et seulement restrictive, sauf
     # ``render_turnstile_test`` qui ne tolère que les clés d'essai de Cloudflare.
     render_pages: tuple[str, ...] = Field(default=(), max_length=20)
@@ -70,6 +84,16 @@ class InstanceConfig(BaseModel):
     @classmethod
     def _search_language(cls, value: str | None) -> str | None:
         return normalize_language(value) if value and value.strip() else None
+
+    @field_validator("debrid_inspection_hosts")
+    @classmethod
+    def _inspection_hosts(cls, hosts: tuple[str, ...]) -> tuple[str, ...]:
+        found = tuple(host.strip().lower().rstrip(".") for host in hosts)
+        for host in found:
+            # Un nom de domaine public : ni adresse, ni nom local, ni joker.
+            if not re.fullmatch(r"(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}", host):
+                raise ValueError("debrid_inspection_hosts : des noms de domaine")
+        return found
 
     @field_validator("render_pages")
     @classmethod
@@ -192,6 +216,67 @@ class Instance:
     source_fingerprint: str = ""  # ce que les images précédentes comparent
     source_variants: frozenset[str] = frozenset()  # la même source, rendu ou non
     render_cache_key: str = ""  # réglages du rendu : hors de l'identité des releases
+    hub: DebridHub | None = None  # préqualification autorisée pour cette instance
+    inspection: InspectionBinding | None = None  # sa façade SDK
+    inspection_hosts: tuple[str, ...] = ()
+    active: bool = True  # faux dès que l'instance est retirée
+
+    def inspection_key(self) -> str:
+        """Ce qui sépare les résultats obtenus avec ou sans préqualification ;
+        vide pour les instances qui n'en ont pas, dont les clés ne changent pas."""
+        if self.hub is None:
+            return ""
+        return f"inspection:{self.hub.generation}:{int(allowed_by_profile())}"
+
+    def inspection_session(
+        self,
+        intent: InspectionIntent,
+        timeout: float,
+        *,
+        private: dict[str, PrivateLink] | None = None,
+        reuse: bool = True,
+    ) -> CountingSession | None:
+        """Une portée d'opération ; ``private`` reçoit les liens que seul le
+        noyau peut utiliser."""
+        hub = self.hub
+        if hub is None or not allowed_by_profile():
+            return None
+        generation = hub.generation
+        scope = f"{self.id}:{self.fingerprint}"
+
+        async def authorize(source: DebridSource) -> bool:
+            host = (urlsplit(source.url).hostname or "").lower()
+            declared = any(host_matches(host, d) for d in self.inspection_hosts)
+            # Une page intermédiaire : seulement les domaines désignés.
+            return declared or (source.kind == "standard" and hub.allows_standard(host))
+
+        async def backend(source: DebridSource) -> Inspection:
+            record = await hub.lookup(scope, source, reuse=reuse)
+            if private is not None:
+                private.update(record.links)
+            return record.inspection
+
+        return CountingSession(
+            intent=intent,
+            authorize=authorize,
+            backend=backend,
+            is_current=lambda: self.active and not hub.closed and hub.generation == generation,
+            timeout_seconds=min(max(timeout, 0.1), 60.0),
+            max_requests=hub.max_per_operation,
+        )
+
+    @asynccontextmanager
+    async def inspecting(
+        self, intent: InspectionIntent, timeout: float
+    ) -> AsyncIterator[CountingSession | None]:
+        """Ouvrir ``context.debrid`` au plugin le temps d'une opération du noyau.
+        Sans autorisation, il répond « disabled »."""
+        session = self.inspection_session(intent, timeout) if self.inspection else None
+        if session is None:
+            yield None
+            return
+        async with self.inspection.use(session):  # type: ignore[union-attr]
+            yield session
 
 
 def _load_class(directory: Path, entrypoint: str, module_name: str) -> type[Provider]:
@@ -251,8 +336,10 @@ class ProviderRegistry:
         limiter: DomainLimiter,
         renderer: RenderService | None = None,
         search_language: str = DEFAULT_SEARCH_LANGUAGE,
+        hub: DebridHub | None = None,
     ) -> None:
         self.limiter = limiter
+        self.hub = hub
         self.renderer = renderer or RenderService()
         self.search_language = search_language
         self.instances: dict[str, Instance] = {}
@@ -384,24 +471,32 @@ class ProviderRegistry:
             raise RegistryError("render_turnstile_test : recette sur private_hosts uniquement")
         rules = RenderRules(conf.render_pages, conf.render_wait_seconds, conf.render_turnstile_test)
         renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, rules)
+        declares = INSPECTION in manifest.capabilities
+        if conf.allow_debrid_inspection and not declares:
+            raise RegistryError("allow_debrid_inspection : le plugin ne le demande pas")
+        hub = self.hub if conf.allow_debrid_inspection else None
+        binding = InspectionBinding() if hub is not None else None
         context = ProviderContext(
             conf.id,
             config,
             http,
             logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
             renderer,
+            binding.inspector if binding else None,
         )
 
         # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
         # Absente des empreintes tant qu'elle n'est pas définie : une instance
         # existante garde la sienne à la mise à jour.
         render_policy = {"render_pages", "render_wait_seconds", "render_turnstile_test"}
+        inspection_policy = {"allow_debrid_inspection", "debrid_inspection_hosts"}
 
         def digest(declared: InstanceConfig, *, source: bool = False) -> str:
-            unset = {n for n in render_policy if getattr(declared, n) in ((), 0, False)}
+            later = render_policy | inspection_policy
+            unset = {n for n in later if getattr(declared, n) in ((), 0, False)}
             conf_json = declared.model_dump_json(
                 exclude={"interaction_url", "interaction_browser_hosts", "search_language"}
-                | (render_policy if source else unset)
+                | (later if source else unset)
             )
             material = f"{conf_json}{manifest.model_dump_json()}{_secrets_digest(conf)}"
             return hashlib.sha256(material.encode()).hexdigest()
@@ -445,6 +540,9 @@ class ProviderRegistry:
             source_fingerprint=source_fingerprint,
             source_variants=source_variants,
             render_cache_key=render_cache_key,
+            hub=hub,
+            inspection=binding,
+            inspection_hosts=conf.debrid_inspection_hosts,
         )
 
     async def start(self) -> None:
@@ -463,6 +561,7 @@ class ProviderRegistry:
 
     @staticmethod
     async def close_instance(instance: Instance) -> None:
+        instance.active = False
         if instance.renderer is not None:
             instance.renderer.revoke()
         try:

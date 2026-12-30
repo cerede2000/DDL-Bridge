@@ -58,19 +58,20 @@ def canonical_query(query: SearchQuery) -> dict:
 def provider_key(instance: Instance, query: SearchQuery, secrets: str = "") -> str:
     """``secrets`` : contenu actuel des fichiers de secrets, relus par les sources
     à chaque appel."""
-    raw = json.dumps(
-        [
-            CACHE_FORMAT,
-            instance.id,
-            instance.manifest.version,
-            instance.fingerprint,
-            instance.code_digest,
-            instance.render_cache_key,
-            secrets,
-            canonical_query(query),
-        ],
-        sort_keys=True,
-    )
+    parts = [
+        CACHE_FORMAT,
+        instance.id,
+        instance.manifest.version,
+        instance.fingerprint,
+        instance.code_digest,
+        instance.render_cache_key,
+        secrets,
+        canonical_query(query),
+    ]
+    # Ajouté seulement aux instances préqualifiées : les clés des autres restent.
+    if inspection := instance.inspection_key():
+        parts.append(inspection)
+    raw = json.dumps(parts, sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

@@ -20,6 +20,7 @@ from ddl_bridge.integrations.capabilities import (
     download_policy,
 )
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS, PublicHosterLists
+from ddl_bridge.integrations.debrid_service import DebridHub, profile_allows, request_profile
 from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
@@ -61,7 +62,10 @@ def one_package_per_hoster(
     used: set[str] = set()
     for package in result.packages:
         urls = [r.url for r in package.resolutions if r.url]
-        hosts = set().union(*(directory.keys(url) for url in urls))
+        # Un lien virtuel compte pour son hébergeur réel autant que pour
+        # l'adresse que RDT regroupera.
+        real = [f"https://{r.host}/" for r in package.resolutions if r.host]
+        hosts = set().union(*(directory.keys(url) for url in urls + real))
         if hosts & used:
             continue
         used |= hosts
@@ -81,6 +85,11 @@ def accept_download(policy: DownloadPolicy) -> Accept | None:
     def accept(resolution: Resolution) -> tuple[str, bool]:
         if resolution.state != ResolutionState.HOSTER_LINK or not resolution.url:
             return "", False
+        if resolution.via:
+            # Un lien virtuel n'est lisible que par le débrideur qui l'a émis.
+            if policy.provider != resolution.via:
+                return "debrideur_incompatible", False
+            return policy.verdict(f"https://{resolution.host}/")
         return policy.verdict(resolution.url)
 
     return accept
@@ -125,7 +134,24 @@ class Services:
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
-        self.registry = ProviderRegistry(self.limiter, self.renderer, settings.ddl_search_language)
+        self.inspection = None
+        if settings.debrid_inspection_enabled:
+            api = urlsplit(settings.alldebrid_api_url).hostname or ""
+            virtual: tuple[str, ...] = ("alldebrid.com",)
+            if settings.alldebrid_api_url != OFFICIAL_APIS["alldebrid"]:
+                virtual += (api,)  # recette : les liens virtuels du faux service
+            key = settings.debrid_inspection_alldebrid_api_key
+            self.inspection = DebridHub(
+                AllDebridClient(settings.alldebrid_api_url, key),
+                key=key,
+                virtual_hosts=virtual,
+                hosters=lambda: self.resolver.hosters,
+                cache_seconds=settings.debrid_inspection_cache_seconds,
+                max_per_operation=settings.debrid_inspection_max_per_search,
+            )
+        self.registry = ProviderRegistry(
+            self.limiter, self.renderer, settings.ddl_search_language, self.inspection
+        )
         self.registry.load(
             settings.config_dir, self._extra_providers, content=self._config_snapshot[1]
         )
@@ -422,6 +448,8 @@ class Services:
                 return
             success = False
             try:
+                asking = self.profiles.get(row["profile"])
+                request_profile(asking.debrid_inspection if asking else True)
                 if row["kind"] == "search":
                     query = SearchQuery.model_validate_json(row["payload"])
                     profile = self.profiles[row["profile"]]
@@ -548,13 +576,14 @@ class Services:
                 if resume is not None:
                     resumes[member.id] = resume
             eligible.append(member)
-        result = await self.resolver.qualify(
-            eligible,
-            frozenset({ResolutionState.HOSTER_LINK}),
-            fresh=True,
-            accept=accept_download(policy),
-            **({"resumes": resumes} if resumes else {}),
-        )
+        with profile_allows(profile.for_type(item.release.type).debrid_inspection):
+            result = await self.resolver.qualify(
+                eligible,
+                frozenset({ResolutionState.HOSTER_LINK}),
+                fresh=True,
+                accept=accept_download(policy),
+                **({"resumes": resumes} if resumes else {}),
+            )
         # Une confirmation arrive parfois après l'expiration ou l'annulation.
         late = {
             member for member, request in resumes.items() if not self.interactions.checking(request)
@@ -724,7 +753,7 @@ class Services:
             if observed == self._config_snapshot:
                 return False
             staged = ProviderRegistry(
-                self.limiter, self.renderer, self.settings.ddl_search_language
+                self.limiter, self.renderer, self.settings.ddl_search_language, self.inspection
             )
             retired: list[Instance] = []
             try:
@@ -847,6 +876,8 @@ class Services:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.registry.close()
         await self.resolver.close()
+        if self.inspection is not None:
+            await self.inspection.close()
         await self.metadata.close()
         if self.capabilities is not None:
             await self.capabilities.close()

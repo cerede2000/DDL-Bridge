@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, fields, replace
 
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.debrid_service import CountingSession, profile_allows
 from ddl_bridge.net.http import observe
 from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.profiles import Profile
@@ -90,6 +91,7 @@ class ProviderReport:
     language: str = ""  # langue de recherche effective de la source
     queries: list[str] = field(default_factory=list)  # titres demandés, dans l'ordre
     operation: dict | None = None
+    inspection: dict[str, int] = field(default_factory=dict)  # constats de préqualification
 
     @property
     def status(self) -> str:
@@ -277,6 +279,19 @@ def _account_rendering(
     refused = statuses <= {Verdict.DISABLED, Verdict.NOT_ALLOWED}
     report.ok, report.error_kind = False, "renderer"
     report.error = "rendu_refuse" if refused else "rendu_indisponible"
+
+
+def _account_inspection(report: ProviderReport, session: CountingSession | None) -> None:
+    """Un fichier qui n'a pas pu être vérifié n'est pas un résultat vide : le
+    bilan est partiel, sans que la source en soit tenue pour fautive."""
+    if session is None or not session.seen:
+        return
+    report.inspection = dict(session.seen)
+    if not session.incomplete():
+        return
+    if report.ok or report.error_kind == "partial":
+        report.ok, report.error, report.error_kind = False, "resultat_partiel", "partial"
+        report.retry_after = session.retry_after
 
 
 def localized_queries(instance: Instance, query: SearchQuery) -> list[SearchQuery]:
@@ -496,15 +511,19 @@ class SearchEngine:
         failure: BaseException | None = None
         judged = False
         limit = min(instance.timeout, self.budget)
+        inspected = None
         try:
             with observe() as exchanges, rendering(started + limit) as renders:
                 try:
-                    pending = (
-                        self._with_fallbacks(search, variants, exchanges, renders, report)
-                        if variants and search
-                        else call(instance)
-                    )
-                    raw = await asyncio.wait_for(pending, limit)
+                    # La préqualification s'arrête avant le délai de la source,
+                    # pour qu'elle rende un résultat partiel plutôt que rien.
+                    async with instance.inspecting("search", limit * 0.9) as inspected:
+                        pending = (
+                            self._with_fallbacks(search, variants, exchanges, renders, report)
+                            if variants and search
+                            else call(instance)
+                        )
+                        raw = await asyncio.wait_for(pending, limit)
                     if isinstance(raw, SearchOutcome):
                         if raw.status == "verification_required":
                             report.ok, report.error = False, "verification_required"
@@ -559,6 +578,7 @@ class SearchEngine:
                 report.ok, report.error, report.error_kind = False, "reponse_en_erreur", kind
                 report.retry_after = exchanges[-1].retry_after
             _account_rendering(report, renders, failure is not None, bool(releases))
+            _account_inspection(report, inspected)
             if isinstance(failure, TimeoutError):
                 log.warning(
                     "fournisseur %s : délai de recherche dépassé (%dms)",
@@ -903,11 +923,15 @@ class SearchEngine:
 
     def fingerprint(self, profile: Profile) -> str:
         """Ce dont dépend un résultat mis en cache, hors la requête."""
-        sources = sorted(
-            f"{i.fingerprint}:{i.search_language}" for i in self.instances_for(profile, None)
-        )
+        with profile_allows(profile.debrid_inspection):
+            sources = sorted(
+                f"{i.fingerprint}:{i.search_language}{i.inspection_key()}"
+                for i in self.instances_for(profile, None)
+            )
+        # Un réglage ajouté depuis, laissé par défaut, ne change pas l'empreinte.
+        later = {"debrid_inspection"}
         rules = [
-            p.model_dump(mode="json")
+            p.model_dump(mode="json", exclude=later if p.debrid_inspection else None)
             for p in (profile, *dict(sorted(profile.variants.items())).values())
         ]
         raw = json.dumps([CACHE_FORMAT, rules, sources])
@@ -923,9 +947,10 @@ class SearchEngine:
     ) -> SearchResult:
         self.metrics.requests += 1
         instances = self.instances_for(profile, query.media_type, output)
-        results = await asyncio.gather(
-            *(self.provider_results(i, query, refresh=refresh) for i in instances)
-        )
+        with profile_allows(profile.for_type(query.media_type).debrid_inspection):
+            results = await asyncio.gather(
+                *(self.provider_results(i, query, refresh=refresh) for i in instances)
+            )
         kept: list[Stored] = []
         reports = []
         for result in results:

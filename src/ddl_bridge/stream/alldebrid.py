@@ -40,6 +40,9 @@ ERROR_CODES = {
     "LINK_DOWN": "fichier_introuvable",
     "LINK_ERROR": "fichier_introuvable",
     "LINK_PASS_PROTECTED": "lien_protege",
+    "LINK_IS_MISSING": "reponse_invalide",
+    "REDIRECTOR_NOT_SUPPORTED": "redirecteur_non_pris_en_charge",
+    "REDIRECTOR_ERROR": "redirecteur_en_echec",
     "DELAYED_INVALID_ID": "lien_expire",
     "STREAM_INVALID_GEN_ID": "lien_expire",
 }
@@ -79,7 +82,7 @@ class AllDebridClient:
         await self.http.close()
 
     async def _call(
-        self, method: str, path: str, data: dict[str, str] | None = None
+        self, method: str, path: str, data: dict[str, str | list[str]] | None = None
     ) -> dict[str, Any]:
         if not self._key:
             raise AllDebridError("cle_absente")
@@ -120,6 +123,14 @@ class AllDebridClient:
 
     async def delayed(self, ident: str) -> dict[str, Any]:
         return await self._call("POST", "/v4/link/delayed", {"id": ident})
+
+    async def redirector(self, link: str) -> dict[str, Any]:
+        """Liens « virtuels » d'une page de redirection ; rien n'est débloqué."""
+        return await self._call("POST", "/v4/link/redirector", {"link": link})
+
+    async def infos(self, links: list[str]) -> dict[str, Any]:
+        """Nom, taille et hébergeur de chaque lien ; rien n'est débloqué."""
+        return await self._call("POST", "/v4/link/infos", {"link[]": links})
 
     async def user(self) -> dict[str, Any]:
         return await self._call("GET", "/v4/user")

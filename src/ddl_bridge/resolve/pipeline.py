@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.debrid_service import PrivateLink
 from ddl_bridge.net.http import (
     DomainLimiter,
     Fetched,
@@ -46,6 +47,7 @@ from ddl_bridge.sdk import (
     substituted,
 )
 from ddl_bridge.sdk import ResolutionState as State
+from ddl_bridge.sdk.debrid import DebridSource, Inspection, InspectionIntent
 from ddl_bridge.search.engine import Stored, supersede
 
 log = logging.getLogger("ddl_bridge.resolve")
@@ -59,6 +61,24 @@ PAUSE_SECONDS = 30
 RESOLUTION_FORMAT = 4  # à incrémenter quand les contrôles d'une résolution changent
 SUBSTITUTED = "fichier_substitue"
 CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
+DEBRIDER = "alldebrid"  # seul débrideur dont le noyau sait lire une page intermédiaire
+PRIVATE_SECONDS = 60  # un lien virtuel n'est repris que pour les demandes rapprochées
+# Constat de préqualification → verdict sur le lien.
+_INSPECTION_VERDICTS = {
+    "disabled": (State.UNAVAILABLE, "inspection_desactivee"),
+    "denied": (State.UNAVAILABLE, "domaine_non_autorise"),
+    "unsupported_host": (State.UNAVAILABLE, "hebergeur_non_pris_en_charge"),
+    "not_found": (State.UNAVAILABLE, "fichier_introuvable"),
+    "ambiguous": (State.UNAVAILABLE, "fichier_ambigu"),
+    "authentication_required": (State.AUTH_REQUIRED, "compte_debrideur_refuse"),
+    "rate_limited": (State.RATE_LIMITED, "limite_de_debit"),
+    "unavailable": (State.ERROR, "erreur_reseau"),
+    "timeout": (State.ERROR, "delai_depasse"),
+    "budget_exhausted": (State.ERROR, "delai_depasse"),
+    "expired": (State.ERROR, "delai_depasse"),
+    "invalid_response": (State.ERROR, "reponse_invalide"),
+    "human_verification": (State.INTERACTION_REQUIRED, "verification_humaine"),
+}
 # Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
 RENDER_DOWN = "rendu_indisponible"
 TRANSIENT = frozenset(
@@ -286,6 +306,8 @@ class Resolver:
         self.titles = titles  # titres connus d'une œuvre, demandés au besoin
         self._probes: dict[str, SafeHttp] = {}
         self._links: dict[str, tuple[float, list[Candidate], str]] = {}
+        # Verdicts sur des liens virtuels de débrideur : en mémoire seulement.
+        self._private: dict[tuple[str, str], tuple[float, Resolution]] = {}
         self._credentials: dict[str, str] = {}
         self._failures: dict[str, tuple[int, float]] = {}  # source → (échecs, reprise)
         self._stalls: dict[str, tuple[int, float]] = {}  # idem, pour les délais dépassés
@@ -317,6 +339,7 @@ class Resolver:
         view = copy.copy(self)
         view.db = ReadOnly(self.db)  # type: ignore[assignment]
         view._links = {}
+        view._private = {}
         view._credentials = dict(self._credentials)
         view._failures = dict(self._failures)
         view._stalls = dict(self._stalls)
@@ -335,6 +358,7 @@ class Resolver:
     async def reset_provider_state(self, changed: set[str]) -> None:
         """Vider les candidats et les clients liés à l'ancienne politique réseau."""
         self._links.clear()
+        self._private.clear()
         self._flights.clear()  # les attentes en cours finissent sur l'ancien appel
         for name in changed:
             self.forget_failures(name)
@@ -383,7 +407,7 @@ class Resolver:
         cached = self._links.get(item.id)
         if (
             cached
-            and cached[2] == epoch
+            and cached[2] == epoch + instance.inspection_key()
             and resume is None
             and not fresh
             and cached[0] > time.monotonic()
@@ -424,7 +448,7 @@ class Resolver:
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         """Les demandes simultanées d'une même version attendent le même appel ;
         il n'est interrompu que lorsque plus personne ne l'attend."""
-        key = (item.id, fresh, resume.id if resume else "", epoch)
+        key = (item.id, fresh, resume.id if resume else "", epoch + instance.inspection_key())
         flight = self._flights.get(key)
         if flight is None:
             clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
@@ -491,17 +515,20 @@ class Resolver:
         epoch: str = "",
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
         renders = RenderTrace(label=item.id[:12])
+        intent: InspectionIntent = "search" if _SEARCH.get() else "grab"
+        inspected = None
         try:
-            current = await self._bounded(
-                instance.provider.details(item.release), instance.timeout, renders
-            )
-            links = await self._bounded(
-                instance.provider.resume_interaction(item.release, resume)
-                if resume is not None
-                else instance.provider.get_links(item.release),
-                instance.timeout,
-                renders,
-            )
+            async with instance.inspecting(intent, instance.timeout * 0.9) as inspected:
+                current = await self._bounded(
+                    instance.provider.details(item.release), instance.timeout, renders
+                )
+                links = await self._bounded(
+                    instance.provider.resume_interaction(item.release, resume)
+                    if resume is not None
+                    else instance.provider.get_links(item.release),
+                    instance.timeout,
+                    renders,
+                )
         except Crowded:
             log.warning("quota réseau occupé pour %s", instance.id)
             return [], False, None
@@ -545,6 +572,8 @@ class Resolver:
         if not links and (renders.statuses() or renders.interrupted):
             # Un rendu impossible n'est pas « aucun lien » : rien n'est retenu.
             return self._unrendered(instance, item, renders, epoch)
+        if not links and inspected is not None and inspected.incomplete():
+            return [], False, None  # non vérifié n'est pas « aucun lien »
         self._failures.pop(instance.id, None)
         self.last_operation.pop(instance.id, None)
         self._awaiting.pop(instance.id, None)
@@ -554,7 +583,8 @@ class Resolver:
             self._links.clear()
         partial = renders.statuses() - {Verdict.DISABLED, Verdict.NOT_ALLOWED}
         if not item.superseded and not partial:  # une liste vide aussi remplace l'ancienne
-            self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links), epoch)
+            tag = epoch + instance.inspection_key()
+            self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links), tag)
         return links, True, None
 
     def _unrendered(
@@ -731,6 +761,8 @@ class Resolver:
         """Un résultat en cache repasse les contrôles de destination."""
         if not result.url:
             return True
+        if result.via:  # posé par le noyau, l'adresse déjà contrôlée
+            return instance.hub is not None and bool(result.host)
         policy = self._probe_client(instance).policy
         try:
             if result.state == State.HOSTER_LINK:
@@ -760,6 +792,9 @@ class Resolver:
         key = self._cache_key(instance, candidate)
         offline = _OFFLINE.get()
         if not fresh or offline:
+            held = self._private.get((item.id, key))
+            if held is not None and held[0] > time.monotonic():
+                return held[1]
             row = self.db.fetchone(
                 "SELECT payload FROM resolutions WHERE release_id = ? AND link_key = ? "
                 "AND expires_at > ?",
@@ -783,7 +818,9 @@ class Resolver:
         renders = RenderTrace(label=item.id[:12])
         try:
             result = await self._bounded(
-                self._resolve(instance, item.release, candidate), instance.timeout * 2, renders
+                self._resolve(item, instance, candidate, fresh=fresh),
+                instance.timeout * 2,
+                renders,
             )
         except InteractionRequired as exc:
             result = Resolution(
@@ -850,6 +887,12 @@ class Resolver:
         )
         if result.state == State.INTERACTION_REQUIRED or result.operation is not None:
             return result  # no persistent refusal, never an empty result
+        if result.via:  # un lien virtuel n'est jamais écrit sur le disque
+            if len(self._private) > 2000:
+                self._private.clear()
+            held_for = min(self.ttl, PRIVATE_SECONDS)
+            self._private[(item.id, key)] = (time.monotonic() + held_for, result)
+            return result
         ttl = self.ttl
         if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS, State.HOSTER_LINK):
             passing = result.state in (State.ERROR, State.RATE_LIMITED)
@@ -865,14 +908,113 @@ class Resolver:
         return result
 
     async def _resolve(
-        self, instance: Instance, release: Release, candidate: Candidate
+        self, item: Stored, instance: Instance, candidate: Candidate, *, fresh: bool = False
     ) -> Resolution:
         if _expired(candidate.expires_at):
             return Resolution(state=State.EXPIRED, detail="url_temporaire_expiree")
-        unwrapped = await instance.provider.resolve(release, candidate)
+        intent: InspectionIntent = "search" if _SEARCH.get() else "grab"
+        async with instance.inspecting(intent, instance.timeout * 0.9):
+            unwrapped = await instance.provider.resolve(item.release, candidate)
         if isinstance(unwrapped, Resolution):
-            return unwrapped
+            # Seul le noyau désigne un lien virtuel.
+            return unwrapped.model_copy(update={"via": "", "host": "", "filename": ""})
+        if unwrapped.kind == "redirector":
+            # À la remise et à la lecture, un nouvel appel ; en recherche, le
+            # constat récent suffit.
+            reuse = _SEARCH.get() or not fresh
+            return await self._redirected(item, instance, unwrapped, intent, reuse=reuse)
         return await self._follow(instance, unwrapped)
+
+    async def _redirected(
+        self,
+        item: Stored,
+        instance: Instance,
+        candidate: Candidate,
+        intent: InspectionIntent,
+        *,
+        reuse: bool,
+    ) -> Resolution:
+        """Une page intermédiaire désignée par le plugin, lue par l'API officielle
+        du débrideur : ni suivie, ni rendue. Rien n'est débloqué ni envoyé."""
+        private: dict[str, PrivateLink] = {}
+        session = instance.inspection_session(
+            intent, instance.timeout * 0.9, private=private, reuse=reuse
+        )
+        if session is None:
+            return Resolution(state=State.UNAVAILABLE, detail="inspection_non_autorisee")
+        package = candidate.package
+        try:
+            source = DebridSource(
+                release_ref=item.release.ref[:512],
+                origin_ref=package[:512] or self._key(candidate),
+                kind="redirector",
+                url=candidate.url,
+                package=package[:256],
+                part=candidate.part,
+                parts_total=candidate.parts_total,
+            )
+        except ValueError:
+            return Resolution(state=State.ERROR, detail="reference_invalide")
+        try:
+            found = await session.inspect(source, intent=intent)
+        finally:
+            await session.close()
+        if found.state != "ready":
+            state, detail = _INSPECTION_VERDICTS.get(
+                found.state, (State.ERROR, "erreur_inspection")
+            )
+            return Resolution(state=state, detail=detail)
+        link = await self._chosen(item, candidate, found, private)
+        if isinstance(link, Resolution):
+            return link
+        chosen, size = link
+        if (
+            candidate.part is None
+            and _one_episode(item.release)
+            and substituted(item.size_ref, size, DECLARED_TOLERANCE)
+        ):
+            self._retire(item)
+            return Resolution(state=State.ERROR, detail=SUBSTITUTED)
+        return Resolution(
+            state=State.HOSTER_LINK,
+            url=chosen.url,
+            size=size or candidate.size,
+            expires_at=candidate.expires_at,
+            via=DEBRIDER,
+            host=chosen.host,
+            filename=chosen.filename,
+        )
+
+    async def _chosen(
+        self,
+        item: Stored,
+        candidate: Candidate,
+        found: Inspection,
+        private: dict[str, PrivateLink],
+    ) -> tuple[PrivateLink, int | None] | Resolution:
+        """Le seul fichier de la page qui est cette édition ; sinon un refus."""
+        files = [f for f in found.files if f.available and f.opaque_id in private]
+        if candidate.filename:
+            wanted = candidate.filename.casefold()
+            files = [f for f in files if f.filename.casefold() == wanted]
+        matching = []
+        refusal = None
+        for file in files:
+            name = file.filename.casefold()
+            if "sample" in name and "sample" not in item.release.name.casefold():
+                continue
+            if other := await self.other_edition(item, file.filename):
+                refusal = other
+                continue
+            matching.append(file)
+        if len(matching) == 1:
+            return private[matching[0].opaque_id], matching[0].size
+        if not matching and refusal is not None:
+            return refusal
+        return Resolution(
+            state=State.UNAVAILABLE,
+            detail="fichier_ambigu" if matching else "fichier_introuvable",
+        )
 
     async def _follow(self, instance: Instance, candidate: Candidate) -> Resolution:
         url, headers = candidate.url, dict(candidate.headers)

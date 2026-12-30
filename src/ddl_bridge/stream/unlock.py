@@ -245,13 +245,15 @@ class StreamUnlocker:
     def invalidate(self, link: str) -> None:
         self._ready.pop(_link_key(link), None)
 
-    async def unlock(self, link: str) -> Unlocked:
+    async def unlock(self, link: str, *, hoster: str | None = None) -> Unlocked:
+        """``hoster`` : l'adresse qui dit l'hébergeur quand ``link`` est un lien
+        virtuel du débrideur."""
         if found := self.known(link):
             return found
         key = _link_key(link)
         task = self._flights.get(key)
         if task is None or task.done():
-            task = self._flights[key] = asyncio.create_task(self._unlock(key, link))
+            task = self._flights[key] = asyncio.create_task(self._unlock(key, link, hoster))
             task.add_done_callback(lambda t: self._landed(key, t))
         return await asyncio.shield(task)
 
@@ -261,11 +263,11 @@ class StreamUnlocker:
         if not task.cancelled():
             task.exception()  # lue par ceux qui attendent ; sinon sans suite
 
-    async def _unlock(self, key: str, link: str) -> Unlocked:
+    async def _unlock(self, key: str, link: str, hoster: str | None = None) -> Unlocked:
         started = self.clock()
         try:
             await self.ensure()
-            if reason := self.eligible(link):
+            if reason := self.eligible(hoster or link):
                 raise StreamError(reason)
             found = await self._resolve(key, link)
         except StreamError as exc:

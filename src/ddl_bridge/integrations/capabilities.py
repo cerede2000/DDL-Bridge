@@ -96,6 +96,7 @@ class DownloadPolicy:
     reason: str = ""
     domains: tuple[str, ...] = ()
     blocked: tuple[tuple[str, str], ...] = ()  # (domaine, motif passager)
+    provider: str = ""  # débrideur de RDT, pour les liens propres à l'un d'eux
 
     def verdict(self, url: str) -> tuple[str, bool]:
         """(motif du refus ou "", refus passager)."""
@@ -118,7 +119,10 @@ _REFUSALS = {
 def declared_policy(settings: Settings) -> DownloadPolicy:
     allowed = settings.grab_supported
     reason = "" if allowed else "debrideur_sans_ddl"
-    return DownloadPolicy(allowed, "declared", reason, settings.rdt_supported_hosters)
+    name = normalize_provider(settings.rdt_debrid_provider) or ""
+    return DownloadPolicy(
+        allowed, "declared", reason, settings.rdt_supported_hosters, provider=name
+    )
 
 
 def download_policy(caps: Capabilities | None, settings: Settings) -> DownloadPolicy:
@@ -142,7 +146,9 @@ def download_policy(caps: Capabilities | None, settings: Settings) -> DownloadPo
             else:
                 continue
             blocked += [(d, why) for d in hoster.domains]
-        return DownloadPolicy(True, "rdt", "", caps.domains, tuple(blocked))
+        return DownloadPolicy(
+            True, "rdt", "", caps.domains, tuple(blocked), provider=caps.provider or ""
+        )
     explicit = settings.model_fields_set
     hosters = settings.rdt_supported_hosters
     if caps.provider:
@@ -151,7 +157,7 @@ def download_policy(caps: Capabilities | None, settings: Settings) -> DownloadPo
             or normalize_provider(settings.rdt_debrid_provider) == caps.provider
         )
         if same and "rdt_supported_hosters" in explicit:
-            return DownloadPolicy(True, "declared", "", hosters)
+            return DownloadPolicy(True, "declared", "", hosters, provider=caps.provider)
         return DownloadPolicy(False, "none", "hebergeurs_inconnus")
     if explicit & {"rdt_debrid_provider", "rdt_supported_hosters"}:
         return declared_policy(settings)
