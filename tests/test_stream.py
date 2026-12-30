@@ -86,7 +86,8 @@ async def test_play_unlocks_the_chosen_file_once(build, debrid):
     bridge = await build()
     url = await offer(bridge)
     head = await bridge.client.head(url)
-    assert head.status_code == 200 and head.headers["accept-ranges"] == "bytes"
+    # Le bridge ne sert pas le fichier : il n'annonce pas de plages.
+    assert head.status_code == 200 and "accept-ranges" not in head.headers
     assert debrid.calls("/v4/link/unlock") == 0  # un HEAD ne débloque rien
     answers = await asyncio.gather(*(bridge.client.get(url) for _ in range(5)))
     assert {a.status_code for a in answers} == {302}
@@ -150,11 +151,11 @@ async def test_each_failure_has_its_own_diagnostic(build, debrid, caplog, change
         assert secret not in caplog.text
 
 
-async def test_a_server_ignoring_ranges_is_noticed(build, debrid):
+async def test_a_server_ignoring_ranges_is_still_redirected_to(build, debrid):
     debrid.state.files[LINK] = File(ranges=False)
     bridge = await build()
-    assert (await bridge.client.get(await offer(bridge))).status_code == 302
-    assert bridge.services.stream.known(LINK).ranges is False
+    response = await bridge.client.get(await offer(bridge), headers={"Range": "bytes=0-99"})
+    assert response.status_code == 302 and response.content == b""
 
 
 @pytest.mark.parametrize(
@@ -237,7 +238,7 @@ async def test_play_says_why_and_the_console_keeps_the_request(build, debrid):
     refused = await bridge.client.get(url)
     assert refused.headers["x-ddl-stream-error"] == "serveur_refuse"
     assert bridge.services.stream.unavailable() == "serveur_refuse"
-    view = bridge.services.player.status()
+    view = bridge.services.plays.status()
     assert view["refusals"] == {"stream_desactive": 1, "serveur_refuse": 1}
     assert [r["id"] for r in view["recent"]][-1] == refused.headers["x-ddl-stream-request"]
     text = str(view)

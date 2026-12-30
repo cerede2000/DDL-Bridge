@@ -1,5 +1,5 @@
-# Source du banc seulement : un média qui exige un en-tête secret, pour vérifier
-# la lecture à travers MediaFlow. Aucune valeur réelle.
+# Source du banc seulement : un média à en-tête sans secret (remis au lecteur) et
+# un média à en-tête secret (jamais remis). Aucune valeur réelle.
 providers:
   - id: lab-prive
     type: json_catalog

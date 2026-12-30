@@ -14,6 +14,20 @@
           "headers": {"Authorization": "Bearer media-secret"}
         }
       ]
+    },
+    {
+      "id": "lab-agent",
+      "name": "Lab.Agent.2020.FRENCH.1080p.WEB-DL.x264-DEMO",
+      "title": "Lab Agent",
+      "imdb_id": "tt9999998",
+      "links": [
+        {
+          "url": "http://media:8080/needs-agent/Lab.Agent.2020.FRENCH.1080p.WEB-DL.x264-DEMO.mp4",
+          "package": "direct",
+          "filename": "Lab.Agent.2020.FRENCH.1080p.WEB-DL.x264-DEMO.mp4",
+          "headers": {"User-Agent": "FixturePlayer/1.0"}
+        }
+      ]
     }
   ]
 }

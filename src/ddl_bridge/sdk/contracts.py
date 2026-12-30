@@ -200,7 +200,9 @@ class Candidate(BaseModel):
     part: int | None = None
     parts_total: int | None = None
     size: int | None = None
-    headers: dict[str, str] = Field(default_factory=dict)  # secrets, jamais exposés
+    # Nécessaires à la lecture. Jamais journalisés ; le Stream ne les remet au
+    # lecteur que s'ils sont tous sans secret, sinon la source n'est pas proposée.
+    headers: dict[str, str] = Field(default_factory=dict)
     needs_render: bool = False
     expires_at: float | None = None  # epoch
     # SDK 1.2 : « redirector » désigne une page intermédiaire que seul le noyau

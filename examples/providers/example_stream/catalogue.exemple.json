@@ -1,0 +1,12 @@
+{
+  "releases": [
+    {
+      "ref": "film-exemple",
+      "name": "Film.Exemple.2025.FRENCH.1080p.WEB.x264-GRP",
+      "imdb_id": "tt0000002",
+      "url": "https://media.example.invalid/film/index.m3u8",
+      "headers": {"User-Agent": "FixturePlayer/1.0"},
+      "expires_at": null
+    }
+  ]
+}

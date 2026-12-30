@@ -1,4 +1,5 @@
-"""API AllDebrid du parcours Stream, avec sa propre clé.
+"""Adaptateur unique de l'API officielle d'AllDebrid : préqualification et remise
+d'une adresse de lecture. La clé est donnée par l'appelant.
 
 Documentation officielle (https://docs.alldebrid.com, relevée le 2026-12-29) :
 ``Authorization: Bearer``, enveloppe ``{"status": "success"|"error"}``,

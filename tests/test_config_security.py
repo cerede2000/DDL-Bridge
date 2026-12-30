@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from base64 import urlsafe_b64encode
-from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 import pytest
 
-from conftest import catalog_provider, start_server
+from conftest import catalog_provider
 from ddl_bridge.config import load_settings
 from ddl_bridge.logging_setup import RedactingFormatter, redact
 from ddl_bridge.security import Signer, ensure_secret
@@ -101,69 +99,30 @@ async def test_play_link_redirects_and_rejects_tampering(bridge_factory, tmp_pat
     assert (await bridge.client.get(f"/play/{forged}.0/x.mp4")).status_code == 404
 
 
-class MediaFlowFake(BaseHTTPRequestHandler):
-    bodies: list = []
-    answer = "http://mediaflow.test/proxy/stream?d=chiffre"
-
-    def log_message(self, *args):
-        pass
-
-    def do_POST(self):
-        type(self).bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-        data = json.dumps({"url": type(self).answer}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-@pytest.fixture
-def mediaflow():
-    MediaFlowFake.bodies = []
-    MediaFlowFake.answer = "http://mediaflow.test/proxy/stream?d=chiffre"
-    server, url = start_server(MediaFlowFake)
-    yield url
-    server.shutdown()
-    server.server_close()
-
-
-def private_entry(media: str) -> dict:
-    link = {
-        "url": f"{media}/private/demo.mp4",
-        "headers": {"Authorization": "Bearer media-secret"},
-    }
+def entry_with(url: str, headers: dict) -> dict:
     return {
         "id": "p",
         "name": "Film.2020.FRENCH.1080p.WEB",
         "imdb_id": "tt0000002",
-        "links": [link],
+        "links": [{"url": url, "headers": headers}],
     }
 
 
-async def test_secret_headers_need_mediaflow(bridge_factory, tmp_path, media):
-    bridge = await bridge_factory([catalog_provider(tmp_path, [private_entry(media)])])
+async def test_secret_headers_are_never_handed_to_the_player(bridge_factory, tmp_path, media):
+    # Contrat modifié le 30/12/2026 : le bridge n'appelle plus MediaFlow. Une
+    # source qui exige un secret est indisponible, avec son motif.
+    entry = entry_with(f"{media}/private/demo.mp4", {"Authorization": "Bearer media-secret"})
+    bridge = await bridge_factory([catalog_provider(tmp_path, [entry])])
     assert await bridge.streams("tt0000002") == []
+    last = bridge.services.last_qualification["stremio"]
+    assert last["excluded_candidates"] == {"entetes_non_transmissibles": 1}
 
 
-async def test_secret_headers_go_through_mediaflow(bridge_factory, tmp_path, media, mediaflow):
-    bridge = await bridge_factory(
-        [catalog_provider(tmp_path, [private_entry(media)])],
-        mediaflow_url=mediaflow,
-        mediaflow_api_password="mot-de-passe-mf",
-    )
+async def test_harmless_headers_go_to_the_player(bridge_factory, tmp_path, media):
+    entry = entry_with(f"{media}/needs-agent/demo.mp4", {"user-agent": "FixturePlayer/1.0"})
+    bridge = await bridge_factory([catalog_provider(tmp_path, [entry])])
     [stream] = await bridge.streams("tt0000002")
-    assert stream["url"] == MediaFlowFake.answer
-    assert "media-secret" not in json.dumps(stream)
-    body = MediaFlowFake.bodies[0]
-    assert body["destination_url"] == f"{media}/private/demo.mp4"
-    assert body["request_headers"] == {"Authorization": "Bearer media-secret"}
-
-
-async def test_mediaflow_leaking_answer_is_refused(bridge_factory, tmp_path, media, mediaflow):
-    MediaFlowFake.answer = "http://mediaflow.test/?api_password=mot-de-passe-mf"
-    bridge = await bridge_factory(
-        [catalog_provider(tmp_path, [private_entry(media)])],
-        mediaflow_url=mediaflow,
-        mediaflow_api_password="mot-de-passe-mf",
-    )
-    assert await bridge.streams("tt0000002") == []
+    assert stream["url"] == f"{media}/needs-agent/demo.mp4"  # ni relais ni redirection
+    hints = stream["behaviorHints"]
+    assert hints["proxyHeaders"] == {"request": {"User-Agent": "FixturePlayer/1.0"}}
+    assert hints["notWebReady"] is True

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Le Stream et le cache disque dans l'image réelle : recherche sans déblocage,
-# lecture par plages vérifiée octet par octet, saut, retour, relecture depuis le
-# cache, redémarrage. Faux AllDebrid, fichier synthétique, réseau sans Internet.
+# La remise Stream dans l'image réelle : recherche sans déblocage, ouverture par
+# redirection, lecture directe auprès du CDN sans passer par le bridge, même avec
+# les anciens réglages de cache et de MediaFlow. Faux AllDebrid, fichier
+# synthétique, réseau sans Internet.
 #   DDL_BRIDGE_IMAGE=… lab/stream_test.sh
 set -euo pipefail
 cd "$(dirname "$0")/stream"
@@ -24,7 +25,7 @@ finish() {
   [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge >&2 || true
   # Seuls les volumes de ce projet jetable disparaissent ; rien d'autre n'est touché.
   "${compose[@]}" down --remove-orphans >/dev/null 2>&1
-  docker volume rm "${project}_data" "${project}_cache" >/dev/null 2>&1 || true
+  docker volume rm "${project}_data" >/dev/null 2>&1 || true
   rm -rf -- "$CONFIG_DIR"
 }
 trap finish EXIT
@@ -45,12 +46,16 @@ step first
 step after-restart
 
 logs="$("${compose[@]}" logs ddl-bridge)"
-for secret in cle-stream-de-recette "$TOKEN" "$ADMINKEY" /dl/ hoster.invalid/; do
+for secret in cle-stream-de-recette ancien-mot-de-passe "$TOKEN" "$ADMINKEY" /dl/ hoster.invalid/; do
   if grep -qF -- "$secret" <<<"$logs"; then
     echo "secret ou adresse présent dans les journaux" >&2
     exit 1
   fi
 done
+if ! grep -qF STREAM_CACHE_ENABLED <<<"$logs"; then
+  echo "les anciens réglages ne sont pas signalés" >&2
+  exit 1
+fi
 if grep -qE ' (ERROR|Traceback)' <<<"$logs"; then
   echo "erreur dans les journaux" >&2
   exit 1

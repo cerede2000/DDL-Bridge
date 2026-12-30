@@ -78,7 +78,7 @@ jobs:
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/flaresolverr_test.sh
       - name: Recette simulée complète
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/recette_test.sh
-      - name: Stream et cache disque (faux AllDebrid)
+      - name: Remise Stream sans transport (faux AllDebrid)
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/stream_test.sh
       - name: Mise à jour et retour arrière
         run: |

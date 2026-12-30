@@ -13,16 +13,18 @@ from urllib.parse import urlsplit
 from ddl_bridge.config import Settings
 from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
+from ddl_bridge.integrations.alldebrid import AllDebridClient
 from ddl_bridge.integrations.capabilities import (
     Capabilities,
     CapabilityService,
     DownloadPolicy,
     download_policy,
 )
+from ddl_bridge.integrations.debrid_account import DebridAccount
+from ddl_bridge.integrations.debrid_delivery import DebridDelivery
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS, PublicHosterLists
 from ddl_bridge.integrations.debrid_service import hub_from, profile_allows, request_profile
 from ddl_bridge.integrations.interactions import Interactions
-from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
 from ddl_bridge.metadata.resolver import MetadataResolver
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
@@ -32,6 +34,7 @@ from ddl_bridge.providers.registry import Instance, ProviderRegistry
 from ddl_bridge.resolve.hosts import HosterDirectory
 from ddl_bridge.resolve.pipeline import SUBSTITUTED, Accept, Qualification, Resolver
 from ddl_bridge.resolve.renderer import renderer_from
+from ddl_bridge.resolve.stream_offer import PlayLog
 from ddl_bridge.sdk import (
     InteractionResume,
     InteractionSignal,
@@ -43,10 +46,6 @@ from ddl_bridge.search.engine import SearchEngine, SearchResult, Stored, group_r
 from ddl_bridge.search.health import CircuitBreaker
 from ddl_bridge.search.provider_cache import provider_key
 from ddl_bridge.security import Signer, TokenStore, ensure_secret
-from ddl_bridge.stream.alldebrid import AllDebridClient
-from ddl_bridge.stream.cache import BlockCache
-from ddl_bridge.stream.serve import Meter
-from ddl_bridge.stream.unlock import StreamUnlocker
 
 log = logging.getLogger("ddl_bridge")
 
@@ -104,8 +103,7 @@ def _resolution_settings(settings: Settings) -> str:
         settings.flaresolverr_url,
         settings.flaresolverr_allowed_hosts,
     )
-    mediaflow = (settings.mediaflow_url, settings.mediaflow_api_password)
-    raw = json.dumps([settings.rdt_supported_hosters, renderer, mediaflow])
+    raw = json.dumps([settings.rdt_supported_hosters, renderer])
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -136,7 +134,28 @@ class Services:
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
-        self.inspection = hub_from(settings, lambda: self.resolver.hosters)
+        if settings.obsolete_settings:
+            log.warning(
+                "réglages ignorés, le bridge ne transporte plus aucun média : %s",
+                ", ".join(settings.obsolete_settings),
+            )
+        # Comptes AllDebrid : avec la même clé, préqualification et Stream
+        # partagent le même, donc ses limites.
+        stream_account = None
+        if settings.stream_alldebrid_enabled:
+            key = settings.stream_alldebrid_api_key
+            stream_account = DebridAccount(
+                AllDebridClient(settings.alldebrid_api_url, key), key=key
+            )
+        inspection_key = settings.debrid_inspection_alldebrid_api_key
+        shared = (
+            stream_account
+            if inspection_key and inspection_key == settings.stream_alldebrid_api_key
+            else None
+        )
+        self.inspection = hub_from(settings, lambda: self.resolver.hosters, account=shared)
+        accounts = (stream_account, self.inspection.account if self.inspection else None)
+        self.debrid_accounts = tuple(dict.fromkeys(a for a in accounts if a is not None))
         if self.inspection is not None and not self.inspection.configured:
             log.warning("préqualification activée sans clé : aucune page ne sera lue")
         self.registry = ProviderRegistry(
@@ -181,10 +200,6 @@ class Services:
             ttl=settings.cache_ttl_metadata,
             language=settings.tmdb_language or settings.ddl_search_language,
         )
-        self.mediaflow = None
-        if settings.mediaflow_url and settings.mediaflow_api_password:
-            self.mediaflow = MediaFlow(settings.mediaflow_url, settings.mediaflow_api_password)
-
         self.rdt = None
         discovery = settings.rdt_discovery == "auto"
         if settings.rdt_link_delivery_enabled and (discovery or settings.grab_supported):
@@ -211,32 +226,16 @@ class Services:
                 on_change=self._capabilities_changed,
             )
         self.stream = None
-        if settings.stream_alldebrid_enabled:
+        if stream_account is not None:
             host = urlsplit(settings.alldebrid_api_url).hostname or ""
             replaced = settings.alldebrid_api_url != OFFICIAL_APIS["alldebrid"]
-            self.stream = StreamUnlocker(
-                AllDebridClient(settings.alldebrid_api_url, settings.stream_alldebrid_api_key),
+            self.stream = DebridDelivery(
+                stream_account,
                 PublicHosterLists({"alldebrid": settings.alldebrid_api_url}),
                 private_hosts=frozenset({host}) if replaced else frozenset(),
                 on_change=self._update_hosters,
             )
-        self.cache = None
-        self.cache_refusal = ""  # pourquoi le cache demandé ne tourne pas
-        self.player = Meter(max_bytes_per_second=settings.stream_cache_max_mbps * 125_000)
-        if settings.stream_cache_enabled:
-            gib = 1024**3
-            self.cache = BlockCache(
-                settings.stream_cache_dir,
-                max_bytes=int(settings.stream_cache_max_gib * gib),
-                session_bytes=int(settings.stream_cache_session_max_gib * gib),
-                block=settings.stream_cache_block_mib * 1024**2,
-                readahead_seconds=settings.stream_cache_readahead_seconds,
-                min_free=int(settings.stream_cache_min_free_gib * gib),
-                idle_ttl=settings.stream_cache_idle_ttl_seconds,
-            )
-            self.cache.start()
-            if self.cache.disabled:
-                self.cache_refusal, self.cache = self.cache.disabled, None
+        self.plays = PlayLog()
         self._webhook = None
         if settings.notify_webhook_url:
             host = urlsplit(settings.notify_webhook_url).hostname or ""
@@ -658,8 +657,6 @@ class Services:
             self._tasks.append(asyncio.create_task(self.capabilities.run_forever(self._stop)))
         if self.stream is not None:
             self._tasks.append(asyncio.create_task(self.stream.run_forever(self._stop)))
-        if self.cache is not None:
-            self._tasks.append(asyncio.create_task(self._sweep_cache()))
         if self.rdt is not None:
             self._tasks.append(asyncio.create_task(self.delivery.run_forever(self._stop)))
         self._tasks.append(asyncio.create_task(self._housekeeping()))
@@ -840,17 +837,6 @@ class Services:
             finally:
                 await staged.close()
 
-    async def _sweep_cache(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.cache.sweep()  # type: ignore[union-attr]
-            except Exception as exc:  # la boucle ne doit pas mourir
-                log.error("nettoyage du cache : %s", type(exc).__name__)
-            try:
-                await asyncio.wait_for(self._stop.wait(), 60)
-            except TimeoutError:
-                pass
-
     async def _housekeeping(self) -> None:
         while not self._stop.is_set():
             self.db.purge_expired()
@@ -873,9 +859,9 @@ class Services:
             await self.capabilities.close()
         if self.stream is not None:
             await self.stream.close()
-        if self.cache is not None:
-            await self.cache.close()
-        for client in (self.renderer, self.mediaflow, self.rdt, self._webhook):
+        for account in self.debrid_accounts:
+            await account.close()
+        for client in (self.renderer, self.rdt, self._webhook):
             if client is not None:
                 await client.close()
         self.db.close()

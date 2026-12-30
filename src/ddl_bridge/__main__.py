@@ -54,6 +54,9 @@ def _serve(settings: Settings) -> None:
 async def _check(settings: Settings) -> int:
     services = build_services(settings)
     failures = 0
+    if settings.obsolete_settings:
+        names = ", ".join(settings.obsolete_settings)
+        print(f"ignoré {names} : le transport vidéo a été retiré (docs/STREAM.md)")
     await services.registry.start()
     for name, message in services.registry.errors.items():
         print(f"ERREUR {name} : {message}")

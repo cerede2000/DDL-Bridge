@@ -53,7 +53,7 @@ def integrations(services: Services) -> dict:
             "grab_supported": services.known_download_policy().allowed,
             "url": safe_url(settings.rdt_base_url) if settings.rdt_base_url else "",
         },
-        "mediaflow": services.mediaflow is not None,
+        "obsolete_settings": list(services.settings.obsolete_settings),
         "flaresolverr": services.renderer.enabled,
         "tmdb": bool(settings.tmdb_api_key),
         "cinemeta": settings.cinemeta_enabled,
@@ -238,7 +238,7 @@ def rdt(services: Services, limit: int = 100) -> dict:
 
 
 def stream(services: Services) -> dict:
-    """État du parcours Stream et du cache : compteurs et motifs, aucune adresse."""
+    """État du parcours Stream : compteurs et motifs, aucune adresse."""
     last = services.last_qualification.get("stremio", {})
     verdicts = last.get("resolution_verdicts", {})
     sources = []
@@ -253,7 +253,6 @@ def stream(services: Services) -> dict:
             }
         )
     on_demand = services.stream
-    cache = services.cache
     return {
         "alldebrid": {"enabled": True, **on_demand.status()} if on_demand else {"enabled": False},
         "sources": sources,
@@ -262,10 +261,7 @@ def stream(services: Services) -> dict:
             "streams": last.get("streams_returned"),
             "excluded": last.get("excluded_candidates", {}),
         },
-        "cache": {"enabled": True, **cache.status()}
-        if cache
-        else {"enabled": False, "refusal": services.cache_refusal},
-        "player": services.player.status(),  # dont refus et dernières demandes
+        "plays": services.plays.status(),  # demandes de lecture différée
     }
 
 

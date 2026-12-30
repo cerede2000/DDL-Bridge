@@ -1,15 +1,15 @@
-"""Préqualification des fichiers par l'API officielle d'AllDebrid, pour le Download.
+"""Préqualification des fichiers par l'API officielle d'AllDebrid.
 
 Seules ``POST /v4/link/redirector`` et ``POST /v4/link/infos`` sont appelées :
-rien n'est débloqué, rien n'est envoyé à RDT Client. La clé est propre à ce
-service ; aucune n'est lue dans RDT Client ni reprise du Stream.
+rien n'est débloqué, rien n'est envoyé à RDT Client. Aucune clé n'est lue dans
+RDT Client.
 
 Une réponse positive donne un constat de disponibilité, pas une permission. Les
 liens « virtuels » rendus par AllDebrid restent dans le noyau : ils ne sont ni
 écrits en base, ni journalisés, ni donnés aux plugins.
 
-Le compte est partagé par toutes les instances : concurrence, cadence,
-``Retry-After`` et refus du compte s'appliquent à lui.
+Le compte est partagé par toutes les instances : ses limites sont tenues par
+``DebridAccount``, commun avec la remise du Stream quand la clé est la même.
 """
 
 from __future__ import annotations
@@ -27,6 +27,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from ddl_bridge.integrations.alldebrid import (
+    ACCOUNT_ERRORS,
+    ERROR_CODES,
+    AllDebridClient,
+    AllDebridError,
+)
+from ddl_bridge.integrations.debrid_account import CONCURRENCY, DebridAccount
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS
 from ddl_bridge.integrations.debrid_inspection import InspectionSession
 from ddl_bridge.net.safety import host_matches
@@ -38,12 +45,6 @@ from ddl_bridge.sdk.debrid import (
     InspectionIntent,
     InspectionState,
 )
-from ddl_bridge.stream.alldebrid import (
-    ACCOUNT_ERRORS,
-    ERROR_CODES,
-    AllDebridClient,
-    AllDebridError,
-)
 
 if TYPE_CHECKING:
     from ddl_bridge.config import Settings
@@ -54,13 +55,7 @@ log = logging.getLogger("ddl_bridge.inspection")
 
 MAX_FILES = 32  # au-delà, la page désigne un lot : ambigu
 NEGATIVE_SECONDS = 600.0  # refus définitif d'un lien
-ACCOUNT_SECONDS = 600.0  # compte refusé : plus rien avant ce délai
-DEFAULT_RETRY = 30.0
 MAX_REMEMBERED = 5000
-# Appels AllDebrid : 4 de front et environ 8 par seconde (limite officielle :
-# 12 par seconde et 600 par minute, partagée avec le Stream).
-CONCURRENCY = 4
-INTERVAL = 0.12
 
 # Diagnostic du client AllDebrid → état du SDK.
 STATES: dict[str, InspectionState] = {
@@ -154,33 +149,29 @@ class _Flight:
 
 
 class DebridHub:
-    """Le compte AllDebrid de préqualification, partagé par les instances."""
+    """La préqualification, partagée par les instances."""
 
     def __init__(
         self,
-        client: AllDebridClient,
+        account: DebridAccount,
         *,
-        key: str,
         virtual_hosts: tuple[str, ...] = ("alldebrid.com",),
         hosters: Callable[[], tuple[str, ...]] = tuple,
         cache_seconds: float = 900.0,
         max_per_operation: int = 64,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.client = client
-        self.configured = bool(key)
+        self.account = account
+        self.client = account.client
+        self.configured = account.configured
         # Change avec la clé : ce qui a été obtenu avec une autre ne sert plus.
-        self.generation = hashlib.sha256(key.encode()).hexdigest()[:12] if key else "sans-cle"
+        self.generation = account.generation
         self.virtual_hosts = virtual_hosts
         self.hosters = hosters
         self.cache_seconds = cache_seconds
         self.max_per_operation = max(max_per_operation, CONCURRENCY)
         self.clock = clock
         self.closed = False
-        self._limit = asyncio.Semaphore(CONCURRENCY)
-        self._next_start = 0.0
-        self._retry_until = 0.0
-        self._blocked: tuple[str, float] | None = None
         self._records: dict[str, Record] = {}
         self._flights: dict[str, _Flight] = {}
         self.calls: Counter[str] = Counter()  # redirector, infos
@@ -194,22 +185,17 @@ class DebridHub:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._records.clear()
-        await self.client.close()
 
     def status(self) -> dict[str, Any]:
         """Pour la console : des compteurs et des états, aucune adresse."""
-        now = self.clock()
-        blocked = self._blocked if self._blocked and self._blocked[1] > now else None
+        blocked = self.account.blocked()
+        retry_in = self.account.retry_in()
         return {
             "configured": self.configured,
             "state": "cle_absente"
             if not self.configured
-            else blocked[0]
-            if blocked
-            else "limite_api"
-            if self._retry_until > now
-            else "pret",
-            "retry_in_seconds": int(max(0.0, self._retry_until - now)),
+            else blocked or ("limite_api" if retry_in else "pret"),
+            "retry_in_seconds": int(retry_in),
             "calls": dict(self.calls),
             "results": dict(self.states),
             "reused": self.shared,
@@ -261,24 +247,14 @@ class DebridHub:
         return record
 
     def _refusal(self) -> Inspection | None:
-        now = self.clock()
-        if self._blocked and self._blocked[1] > now:
+        if self.account.blocked():
             return Inspection(state="authentication_required")
-        if self._retry_until > now:
-            return Inspection(
-                state="rate_limited", retry_after=min(self._retry_until - now, 86400.0)
-            )
+        if delay := self.account.retry_in():
+            return Inspection(state="rate_limited", retry_after=min(delay, 86400.0))
         return None
 
-    async def _paced(self) -> None:
-        now = self.clock()
-        start = max(now, self._next_start)
-        self._next_start = start + INTERVAL
-        if start > now:
-            await asyncio.sleep(start - now)
-
     async def _ask(self, source: DebridSource) -> Record:
-        async with self._limit:
+        async with self.account.slot():
             try:
                 record = await self._inspect(source)
             except AllDebridError as exc:
@@ -290,14 +266,11 @@ class DebridHub:
         return record
 
     def _failed(self, error: AllDebridError) -> Record:
+        self.account.failed(error)
         if error.code in ACCOUNT_ERRORS:
-            if not self._blocked or self._blocked[0] != error.code:
-                log.warning("compte AllDebrid de préqualification : %s", error.code)
-            self._blocked = (error.code, self.clock() + ACCOUNT_SECONDS)
             return Record(Inspection(state="authentication_required"))
         if error.code == "limite_api":
-            delay = min(error.retry_after or DEFAULT_RETRY, 86400.0)
-            self._retry_until = max(self._retry_until, self.clock() + delay)
+            delay = min(self.account.retry_in() or 1.0, 86400.0)
             return Record(Inspection(state="rate_limited", retry_after=delay))
         return self._negative(_state(error.code))
 
@@ -307,7 +280,7 @@ class DebridHub:
         return Record(Inspection(state=state), until=until)
 
     async def _extract(self, url: str) -> list[str]:
-        await self._paced()
+        await self.account.paced()
         if self.closed:
             raise AllDebridError("erreur_reseau")
         self.calls["redirector"] += 1
@@ -335,7 +308,7 @@ class DebridHub:
                 return self._negative("not_found")
             if len(links) > MAX_FILES:
                 return self._negative("ambiguous")
-        await self._paced()
+        await self.account.paced()
         self.calls["infos"] += 1
         data = await self.client.infos(links)
         infos = data.get("infos")
@@ -411,8 +384,13 @@ def _domain(host: object) -> str:
     return host if _DOMAIN.fullmatch(host) else ""
 
 
-def hub_from(settings: Settings, hosters: Callable[[], tuple[str, ...]]) -> DebridHub | None:
-    """Le service tel que la configuration le décrit ; None s'il est désactivé."""
+def hub_from(
+    settings: Settings,
+    hosters: Callable[[], tuple[str, ...]],
+    account: DebridAccount | None = None,
+) -> DebridHub | None:
+    """Le service tel que la configuration le décrit ; None s'il est désactivé.
+    ``account`` : celui qu'une autre opération utilise déjà avec la même clé."""
     if not settings.debrid_inspection_enabled:
         return None
     virtual: tuple[str, ...] = ("alldebrid.com",)
@@ -420,9 +398,10 @@ def hub_from(settings: Settings, hosters: Callable[[], tuple[str, ...]]) -> Debr
         # Recette : les liens virtuels du faux service.
         virtual += (urlsplit(settings.alldebrid_api_url).hostname or "",)
     key = settings.debrid_inspection_alldebrid_api_key
+    if account is None:
+        account = DebridAccount(AllDebridClient(settings.alldebrid_api_url, key), key=key)
     return DebridHub(
-        AllDebridClient(settings.alldebrid_api_url, key),
-        key=key,
+        account,
         virtual_hosts=virtual,
         hosters=hosters,
         cache_seconds=settings.debrid_inspection_cache_seconds,

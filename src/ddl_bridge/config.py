@@ -24,8 +24,9 @@ SECRET_NAMES = (
     "STREAM_ALLDEBRID_API_KEY",
     "DEBRID_INSPECTION_ALLDEBRID_API_KEY",
     "NOTIFY_WEBHOOK_URL",
-    "MEDIAFLOW_API_PASSWORD",
 )
+# Réglages du transport média retiré : ignorés, et signalés au démarrage.
+OBSOLETE_PREFIXES = ("STREAM_CACHE_", "MEDIAFLOW_")
 DEFAULT_HOSTERS = (
     "rapidgator.net,rg.to,nitroflare.com,nitro.download,ddownload.com,ddl.to,"
     "1fichier.com,katfile.com,fikper.com,turbobit.net"
@@ -135,20 +136,8 @@ class Settings(BaseModel):
     debrid_inspection_alldebrid_api_key: str = ""
     debrid_inspection_max_per_search: int = Field(64, ge=4, le=1000)
     debrid_inspection_cache_seconds: int = Field(900, ge=60, le=3600)
-    # Cache disque des lectures progressives : sur un volume à part.
-    stream_cache_enabled: bool = False
-    stream_cache_dir: Path = Path("/stream-cache")
-    stream_cache_max_gib: float = Field(40, gt=0, le=100_000)
-    stream_cache_session_max_gib: float = Field(20, gt=0, le=100_000)
-    stream_cache_block_mib: int = Field(8, ge=1, le=64)
-    stream_cache_readahead_seconds: int = Field(90, ge=0, le=3600)
-    stream_cache_min_free_gib: float = Field(10, ge=0, le=100_000)
-    stream_cache_idle_ttl_seconds: int = Field(1800, ge=60, le=30 * 86400)
-    # Débit maximal vers un lecteur servi par le cache, en Mbit/s ; 0 : sans limite.
-    stream_cache_max_mbps: float = Field(0, ge=0, le=100_000)
-
-    mediaflow_url: str = ""
-    mediaflow_api_password: str = ""
+    # Noms des réglages retirés présents dans l'environnement (jamais leurs valeurs).
+    obsolete_settings: tuple[str, ...] = ()
 
     @field_validator("ddl_search_language")
     @classmethod
@@ -213,8 +202,13 @@ class Settings(BaseModel):
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = dict(os.environ if env is None else env)
-    values: dict[str, str] = {}
+    values: dict[str, object] = {}
+    obsolete = sorted(k for k, v in env.items() if k.startswith(OBSOLETE_PREFIXES) and v)
+    if obsolete:
+        values["obsolete_settings"] = tuple(obsolete)
     for name in Settings.model_fields:
+        if name == "obsolete_settings":
+            continue
         key = name.upper()
         if key == "CINEMETA_ENABLED":
             key = "METADATA_CINEMETA_ENABLED"

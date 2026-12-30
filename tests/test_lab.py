@@ -138,46 +138,59 @@ def test_unknown_step_exits_non_zero():
     assert stop.value.code not in (0, None)
 
 
-def mediaflow_with(monkeypatch, media, url: str, *, protected: int = 401):
-    """MediaFlow simulé : « url » est le flux rendu par le bridge et AIOStreams."""
-    name = lab.PRIVATE_NAME + "mp4"
-    stream = {"name": "x", "url": url, "behaviorHints": {"filename": name}}
+def headers_with(monkeypatch, media, *, stream: dict | None = None, secret: bool = False):
+    """Banc « headers » simulé : « stream » remplace le flux direct du bridge."""
+    url = media + "/needs-agent/" + lab.AGENT_NAME + "mp4"
+    proxied = "http://127.0.0.1:13000/api/v1/proxy/e.a.b/" + lab.AGENT_NAME + "mp4"
+    hints = {"filename": lab.AGENT_NAME + "mp4", "notWebReady": True}
+    direct = stream or {
+        "url": url,
+        "behaviorHints": {**hints, "proxyHeaders": {"request": lab.AGENT}},
+    }
 
     def call(target, body=None, method=None, key="", timeout=90):
-        return {"streams": [stream]} if "/stream/" in target else {"success": True}
+        if lab.PRIVATE_CONTENT in target:
+            return {"streams": [direct] if secret else []}
+        if "proxy" in target:
+            return {"streams": [{"url": proxied, "behaviorHints": hints}]}
+        return {"streams": [direct]}
 
     real = lab.fetch
 
     def fetch(target, method, headers):
-        if target == lab.PRIVATE_URL:
-            return protected, {}, b""
-        return real(target.replace(lab.MEDIAFLOW, media, 1), method, headers)
+        if target == proxied:  # le proxy envoie l'en-tête
+            return real(url, method, {**headers, **lab.AGENT})
+        return real(target, method, headers)
 
+    monkeypatch.setattr(lab, "AGENT_URL", url)
     monkeypatch.setattr(lab, "call", call)
     monkeypatch.setattr(lab, "fetch", fetch)
-    monkeypatch.setattr(lab, "aiostreams_streams", lambda: "http://aio/stream")
+    monkeypatch.setattr(
+        lab,
+        "aiostreams_streams",
+        lambda proxied=False: "http://aio/proxy/stream" if proxied else "http://aio/stream",
+    )
 
 
-def test_proxied_private_media_passes(monkeypatch, media):
-    mediaflow_with(monkeypatch, media, lab.MEDIAFLOW + "/media/film.mp4")
-    lab.mediaflow()
+def test_delivered_headers_pass(monkeypatch, media):
+    headers_with(monkeypatch, media)
+    lab.headers()
 
 
-@pytest.mark.parametrize(
-    "path, protected",
-    [
-        ("/media/film.mp4?h=media-secret", 401),  # secret dans l'URL
-        ("/status/404", 401),  # illisible
-        ("/media/film.mp4", 206),  # le média n'était pas protégé
-    ],
-)
-def test_broken_proxy_exits_non_zero(monkeypatch, media, path, protected):
-    mediaflow_with(monkeypatch, media, lab.MEDIAFLOW + path, protected=protected)
+def test_a_lost_header_exits_non_zero(monkeypatch, media):
+    headers_with(
+        monkeypatch,
+        media,
+        stream={
+            "url": media + "/needs-agent/" + lab.AGENT_NAME + "mp4",
+            "behaviorHints": {"filename": lab.AGENT_NAME + "mp4"},
+        },
+    )
     with pytest.raises(SystemExit):
-        lab.mediaflow()
+        lab.headers()
 
 
-def test_stream_bypassing_mediaflow_exits_non_zero(monkeypatch, media):
-    mediaflow_with(monkeypatch, media, media + "/media/film.mp4")
+def test_a_secret_source_offered_exits_non_zero(monkeypatch, media):
+    headers_with(monkeypatch, media, secret=True)
     with pytest.raises(SystemExit):
-        lab.mediaflow()
+        lab.headers()

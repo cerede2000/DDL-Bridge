@@ -44,5 +44,5 @@ jobs:
       # Recette simulée complète : faux sites, vrai FlareSolverr épinglé, double
       # de RDT, sans Internet ni compte tiers.
       - run: DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke lab/recette_test.sh
-      # Stream et cache disque dans l'image : faux AllDebrid, fichier synthétique.
+      # Remise Stream dans l'image : faux AllDebrid, aucune vidéo par le bridge.
       - run: DDL_BRIDGE_IMAGE=ddl-bridge-fr:smoke lab/stream_test.sh

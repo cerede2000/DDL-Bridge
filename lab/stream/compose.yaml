@@ -32,20 +32,20 @@ services:
       STREAM_ALLDEBRID_ENABLED: "true"
       STREAM_ALLDEBRID_API_KEY_FILE: /run/secrets/stream_alldebrid_api_key
       ALLDEBRID_API_URL: http://debrid:8099
+      # Anciens réglages du transport retiré, posés exprès : ils doivent rester
+      # sans effet et être signalés.
       STREAM_CACHE_ENABLED: "true"
-      STREAM_CACHE_MAX_GIB: "2"
-      STREAM_CACHE_SESSION_MAX_GIB: "1"
-      STREAM_CACHE_MIN_FREE_GIB: "1"
+      STREAM_CACHE_DIR: /tmp/stream-cache
+      MEDIAFLOW_URL: http://debrid:8099
+      MEDIAFLOW_API_PASSWORD: ancien-mot-de-passe
     volumes:
       - data:/data
-      - cache:/stream-cache
       - ${CONFIG_DIR:?}:/config:ro
       - ${CONFIG_DIR:?}/key:/run/secrets/stream_alldebrid_api_key:ro
     networks: [stream]
 
 volumes:
   data:
-  cache:
 
 networks:
   stream:

@@ -1,0 +1,9 @@
+sdk_version: "1.2"
+id: example_download
+name: Exemple — source pour la seule sortie Download
+version: 1.0.0
+entrypoint: provider:ExampleDownload
+capabilities: [search, recent, links, download]
+timeout_seconds: 10
+dependencies: []
+description: Exemple SDK 1.2 sur données synthétiques ; liens d'hébergeur remis à RDT.

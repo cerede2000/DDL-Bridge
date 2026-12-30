@@ -86,7 +86,6 @@ async def test_changed_headers_are_checked_again(bridge_factory, tmp_path, media
 @pytest.mark.parametrize(
     "change",
     [
-        {"mediaflow_url": "http://mediaflow:8888", "mediaflow_api_password": "p"},
         {"rdt_supported_hosters": ("autre.example",)},
         {"flaresolverr_enabled": True, "flaresolverr_allowed_hosts": ("example.org",)},
     ],

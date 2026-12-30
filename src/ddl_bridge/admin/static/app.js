@@ -132,7 +132,7 @@ async function dashboard() {
     h("h2", null, "Intégrations"),
     card(null, pairs([
       ["RDT Client", i.rdt.enabled ? `remise active · ${i.rdt.url}` : "remise inactive"],
-      ["MediaFlow", i.mediaflow ? "configuré" : "non configuré"],
+      ["Réglages ignorés (transport retiré)", i.obsolete_settings.join(", ") || "aucun"],
       ["FlareSolverr", i.flaresolverr ? "actif" : "inactif"],
       ["TMDB", i.tmdb ? "clé configurée" : "sans clé"],
       ["Cinemeta", i.cinemeta],
@@ -501,12 +501,11 @@ async function rdt() {
   ];
 }
 
-// -- Stream et cache disque --------------------------------------------------
+// -- Stream -------------------------------------------------------------------
 
 async function stream() {
   const data = await api("stream");
   const debrid = data.alldebrid;
-  const cache = data.cache;
   const list = (counts) => Object.entries(counts || {}).map(([k, v]) => `${k} : ${v}`).join(", ") || "aucun";
   const median = (values) => (values && values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null);
   const seconds = (v) => (v === null ? "—" : `${v} s`);
@@ -516,31 +515,16 @@ async function stream() {
       ["Fichiers débloqués en mémoire", debrid.ready], ["Déblocages", debrid.unlocks],
       ["Délai médian de déblocage", seconds(median(debrid.resolution_seconds))], ["Refus et erreurs", list(debrid.errors)]]))
     : card("AllDebrid pour le Stream", h("p", { class: "dim" }, "Intégration désactivée (STREAM_ALLDEBRID_ENABLED)."));
-  const disk = cache.enabled
-    ? card("Cache disque", pairs([["Utilisé", `${size(cache.used_bytes)} sur ${size(cache.max_bytes)}`],
-      ["Plafond par session", size(cache.session_max_bytes)], ["Taille d'un bloc", size(cache.block_bytes)],
-      ["Fichiers", cache.files], ["Blocs gardés", cache.blocks], ["Lecteurs actifs", cache.active_readers],
-      ["Octets servis du cache", size(cache.cache_bytes)], ["Octets lus en amont", size(cache.upstream_bytes)],
-      ["Blocs évincés", cache.evictions], ["Blocs non gardés", cache.not_stored], ["Fichiers expirés", cache.expired_files],
-      ["Adresses renouvelées", cache.renewals], ["Invalidations", cache.invalidations],
-      ["Lectures d'avance abandonnées", cache.cancelled_fetches], ["Erreurs disque", cache.disk_errors], ["Erreurs de lecture", list(cache.errors)],
-      ["Débit amont (médiane)", median(cache.upstream_bytes_per_second) ? `${size(median(cache.upstream_bytes_per_second))}/s` : "—"]]))
-    : card("Cache disque", h("p", { class: "dim" }, cache.refusal ? `Cache demandé mais désactivé : ${cache.refusal}.` : "Cache désactivé (STREAM_CACHE_ENABLED)."));
-  const rate = median(data.player.player_bytes_per_second);
   return [
     h("h1", null, "Stream"),
-    h("p", { class: "dim" }, "Le Stream ne crée jamais de tâche dans RDT Client. Aucune adresse n'est affichée ici."),
+    h("p", { class: "dim" }, "Le bridge donne des adresses : le lecteur ou AIOStreams lisent le média. Le Stream ne crée aucune tâche RDT."),
     onDemand,
-    disk,
-    card("Lecteurs", pairs([["Réponses servies", data.player.responses], ["Octets envoyés", size(data.player.player_bytes)],
-      ["Premier octet (médiane)", seconds(median(data.player.first_byte_seconds))], ["Débit (médiane)", rate ? `${size(rate)}/s` : "—"],
-      ["Débit maximal", data.player.max_bytes_per_second ? `${size(data.player.max_bytes_per_second)}/s` : "sans limite"],
-      ["Refus de lecture", list(data.player.refusals)]])),
-    card("Dernières demandes de lecture", table(["Heure", "Demande", "Source", "Session", "Méthode", "Trajet", "Résultat"],
-      [...data.player.recent].reverse().map((r) => [new Date(r.at * 1000).toLocaleTimeString("fr-FR"), r.id, r.source,
-        r.session, r.method, r.via, r.error || `HTTP ${r.status}`]), "Aucune.")),
+    card("Dernières demandes de lecture différée", table(["Heure", "Demande", "Source", "Session", "Méthode", "Trajet", "Résultat"],
+      [...data.plays.recent].reverse().map((r) => [new Date(r.at * 1000).toLocaleTimeString("fr-FR"), r.id, r.source,
+        r.session, r.method, r.via, r.error || `HTTP ${r.status}`]), "Aucune."),
+      pairs([["Refus de lecture", list(data.plays.refusals)]])),
     card("Dernière recherche Stremio", pairs([["État", data.last_search.status || "aucune"], ["Flux rendus", data.last_search.streams ?? "—"],
-      ["Candidats écartés", list(data.last_search.excluded)]]),
+      ["Fichiers écartés", list(data.last_search.excluded)]]),
       table(["Source", "Sorties", "Liens directs vérifiés", "Liens d'hébergeur"],
         data.sources.map((s) => [s.id, s.outputs.join(", "), s.direct, s.hoster]), "Aucune source.")),
   ];

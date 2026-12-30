@@ -75,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._media(int(sized.group(1)))
         if path.startswith(("/media/", "/head-empty/")):
             return self._media()
+        if path.startswith("/needs-agent/"):  # fichier qui exige un en-tête sans secret
+            if self.headers.get("User-Agent") != "FixturePlayer/1.0":
+                return self._send(403, b"agent", "text/plain")
+            return self._media()
         if path.startswith("/private/"):
             if self.headers.get("Authorization") != "Bearer media-secret":
                 return self._send(401, b"auth", "text/plain")

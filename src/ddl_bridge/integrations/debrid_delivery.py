@@ -1,8 +1,10 @@
-"""Obtenir, à la lecture seulement, l'adresse temporaire d'un lien d'hébergeur.
+"""Remettre à un lecteur l'adresse temporaire d'un lien d'hébergeur.
 
 Une recherche ne débloque rien : elle demande seulement si l'hébergeur est pris
-en charge. Le déblocage a lieu pour le fichier que le lecteur ouvre, une fois,
-quel que soit le nombre de demandes simultanées. Rien ici ne parle à RDT.
+en charge. Le déblocage, par l'API officielle, a lieu pour le fichier que le
+lecteur ouvre, une fois, quel que soit le nombre de demandes simultanées. Le
+bridge ne lit que les métadonnées (un seul octet demandé) et ne transporte
+jamais le fichier. Rien ici ne parle à RDT.
 """
 
 from __future__ import annotations
@@ -15,13 +17,15 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from ddl_bridge.integrations.alldebrid import AllDebridError
+from ddl_bridge.integrations.debrid_account import DebridAccount
 from ddl_bridge.integrations.debrid_hosts import DiscoveryError, HosterList, PublicHosterLists
 from ddl_bridge.net.http import DomainLimiter, FetchError, RateLimited, SafeHttp
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.hosts import hostname
-from ddl_bridge.stream.alldebrid import ACCOUNT_ERRORS, AllDebridClient, AllDebridError
 
 log = logging.getLogger("ddl_bridge.stream")
 
@@ -31,7 +35,6 @@ _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 DELAY_POLL = 5.0  # intervalle minimal documenté
 PENDING_TTL = 3600.0
 MAX_REMEMBERED = 500
-ACCOUNT_RETRY = 300.0
 
 
 class StreamError(Exception):
@@ -49,9 +52,7 @@ class Unlocked:
     filename: str
     size: int | None
     content_type: str
-    ranges: bool  # vérifié par une lecture partielle, pas sur l'en-tête annoncé
     expires_at: float  # fin de réutilisation (horloge monotone)
-    validator: str = ""
 
 
 @dataclass
@@ -66,13 +67,11 @@ class _Pending:
 class Probe:
     status: int
     content_type: str
-    ranges: bool
     size: int | None
-    validator: str  # ETag fort, sinon Last-Modified
 
 
 async def probe_source(http: SafeHttp, url: str) -> Probe:
-    """Un seul octet demandé ; la réponse dit si la plage est honorée."""
+    """Un seul octet demandé : type et taille, rien de plus."""
     try:
         response = await http.get(
             url, headers={"Range": "bytes=0-0"}, max_bytes=1024, truncate=True
@@ -83,18 +82,16 @@ async def probe_source(http: SafeHttp, url: str) -> Probe:
         raise StreamError("erreur_reseau") from None
     except BlockedDestination:
         raise StreamError("destination_refusee") from None
-    ranges, size = False, None
+    size = None
     if response.status == 206:
         match = _CONTENT_RANGE.fullmatch(response.headers.get("content-range", "").strip())
         if match and (match[1], match[2]) == ("0", "0"):
-            ranges, size = True, int(match[3])
+            size = int(match[3])
     else:
         length = response.headers.get("content-length", "")
         size = int(length) if length.isdigit() else None
-    etag = response.headers.get("etag", "")
-    validator = etag if etag.startswith('"') else response.headers.get("last-modified", "")
     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    return Probe(response.status, content_type, ranges, size, validator[:200])
+    return Probe(response.status, content_type, size)
 
 
 def _link_key(link: str) -> str:
@@ -105,10 +102,10 @@ def _integer(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
-class StreamUnlocker:
+class DebridDelivery:
     def __init__(
         self,
-        client: AllDebridClient,
+        account: DebridAccount,
         public: PublicHosterLists,
         *,
         private_hosts: frozenset[str] = frozenset(),
@@ -121,7 +118,8 @@ class StreamUnlocker:
         on_change: Callable[[], None] | None = None,
     ) -> None:
         self.on_change = on_change
-        self.client = client
+        self.account = account
+        self.client = account.client
         self.public = public
         self.reuse_seconds = reuse_seconds
         self.delayed_wait = delayed_wait
@@ -135,7 +133,6 @@ class StreamUnlocker:
         self._listing = HosterList()
         self._listing_at: float | None = None
         self._quota: tuple[str, ...] = ()  # domaines au quota épuisé
-        self._blocked: tuple[str, float] | None = None  # (refus du compte, jusqu'à)
         self._next_refresh = 0.0
         self._refreshing: asyncio.Task | None = None
         self._ready: dict[str, Unlocked] = {}
@@ -153,7 +150,6 @@ class StreamUnlocker:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.http.close()
-        await self.client.close()
         await self.public.close()
 
     # -- état du service --------------------------------------------------
@@ -165,8 +161,10 @@ class StreamUnlocker:
 
     def unavailable(self) -> str:
         """Ce qui empêche tout déblocage en ce moment, sinon ""."""
-        if self._blocked and self.clock() < self._blocked[1]:
-            return self._blocked[0]
+        if code := self.account.blocked():
+            return code
+        if self.account.retry_in():
+            return "limite_api"
         if not self._listing.hosters:
             return "liste_hebergeurs_indisponible"
         return ""
@@ -218,23 +216,26 @@ class StreamUnlocker:
                 log.warning("liste des hébergeurs AllDebrid : %s", exc.status)
                 self._next_refresh = now + min(exc.retry_after or 60.0, 900.0)
         try:
-            account = await self.client.user()
-            user = account.get("user")
+            answer = await self._call(self.client.user)
+            user = answer.get("user")
             if not isinstance(user, dict) or user.get("isPremium") is not True:
                 raise AllDebridError("compte_non_premium")
-            self._blocked = None
-            hosts = (await self.client.user_hosts()).get("hosts")
+            self.account.accepted()
+            hosts = (await self._call(self.client.user_hosts)).get("hosts")
             self._quota = _exhausted(hosts)
         except AllDebridError as exc:
             self._account_failed(exc)
 
     def _account_failed(self, error: AllDebridError) -> None:
-        if error.code in ACCOUNT_ERRORS:
-            if not self._blocked or self._blocked[0] != error.code:
-                log.warning("compte AllDebrid du Stream : %s", error.code)
-            self._blocked = (error.code, self.clock() + ACCOUNT_RETRY)
-        else:
+        self.account.failed(error)
+        if not self.account.blocked():
             self._next_refresh = self.clock() + min(error.retry_after or 60.0, 900.0)
+
+    async def _call(self, operation: Callable[..., Awaitable[dict[str, Any]]], *args: str) -> dict:
+        """Un appel à l'API, dans les limites du compte."""
+        async with self.account.slot():
+            await self.account.paced()
+            return await operation(*args)
 
     # -- déblocage --------------------------------------------------------
 
@@ -267,6 +268,8 @@ class StreamUnlocker:
         started = self.clock()
         try:
             await self.ensure()
+            if delay := self.account.retry_in():
+                raise StreamError("limite_api", delay)
             if reason := self.eligible(hoster or link):
                 raise StreamError(reason)
             found = await self._resolve(key, link)
@@ -290,7 +293,7 @@ class StreamUnlocker:
         pending = self._pending.get(key)
         url = ""
         if pending is None:
-            data = await self.client.unlock(link)
+            data = await self._call(self.client.unlock, link)
             name, size = str(data.get("filename") or ""), _integer(data.get("filesize"))
             given = data.get("link")
             url = given if isinstance(given, str) else ""
@@ -308,7 +311,7 @@ class StreamUnlocker:
         deadline = self.clock() + self.delayed_wait
         while True:
             try:
-                data = await self.client.delayed(pending.ident)
+                data = await self._call(self.client.delayed, pending.ident)
             except AllDebridError as exc:
                 if exc.code == "lien_expire":
                     self._pending.pop(key, None)
@@ -349,9 +352,7 @@ class StreamUnlocker:
             name,
             found.size or announced,
             found.content_type,
-            found.ranges,
             self.clock() + self.reuse_seconds,
-            found.validator,
         )
 
     def status(self) -> dict:

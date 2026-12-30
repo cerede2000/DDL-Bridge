@@ -991,7 +991,12 @@ class SearchEngine:
         if row:
             return
         self._mark_feed(self.rss_refresh)
-        instances = [i for i in self.registry.enabled() if "recent" in i.manifest.capabilities]
+        # Ce flux n'alimente que Newznab : une source Stream seule n'est pas sondée.
+        instances = [
+            i
+            for i in self.registry.enabled()
+            if "recent" in i.manifest.capabilities and "download" in i.manifest.outputs
+        ]
 
         async def feed_of(instance: Instance) -> bool:
             self._check_credentials(instance)
