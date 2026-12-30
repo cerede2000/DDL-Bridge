@@ -743,15 +743,14 @@ class SearchEngine:
             lane,
             lambda: self._fetch(instance, query, variants, key, publish=publish, resume=resume),
         )
-        if not joined:
-            return result
-        if not refresh and (cached := self._cached(key, publish=publish)) is not None:
+        if joined and not refresh and (cached := self._cached(key, publish=publish)) is not None:
             if publish:
                 metrics.cache_hits += 1
             else:
                 metrics.diagnostic_cache_hits += 1
             return cached
-        # Obtenu par la demande d'un autre : une copie, comme depuis le cache.
+        # Personne ne reçoit l'objet partagé : le premier servi le marquerait
+        # avant que les autres l'aient copié.
         report = replace(result.report, rejected=dict(result.report.rejected))
         return ProviderResult(_detached(result.items), report, key)
 

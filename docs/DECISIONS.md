@@ -255,7 +255,7 @@ consultables ; elles ne priment pas sur la cible.
 | D118 | Titres : TMDB, puis Wikidata, puis Cinemeta, chacune isolée ; une source moins fiable ne fait que compléter ; un identifiant contradictoire écarte sa réponse. | La panne de TMDB empêchait le repli. |
 | D119 | Réponse amputée par une panne gardée 5 min ; rien trouvé : rien de gardé. Wikidata par identifiant seulement, ambiguïté refusée, langue sans région (`fr`). | Une panne n'est pas une absence durable ; rien n'est inventé. |
 | D120 | `tmdbid` reste annoncé seulement avec une clé TMDB. | La couverture TMDB de Wikidata est partielle : les Arr préféreraient `tmdbid` à `imdbid`. |
-| D121 | SDK 1.3 : fonctions de nommage publiées, `release_from_name` déplacée (l'ancien import reste). **Évolution de contrats testés** : la mineure refusée par les essais passe de 1.3 à 1.4. | Les plugins ne doivent pas les recopier. |
+| D121 | SDK 1.3 : fonctions de nommage publiées, `release_from_name` déplacée (l'ancien import reste). **Évolution de contrats testés** : la mineure refusée par les essais passe de 1.3 à 1.4, et la démonstration annonce 1.3. | Les plugins ne doivent pas les recopier. |
 | D122 | Titres comparés par `title_key` (égalité seule) ; l'identité d'édition garde `normalize_title`. Pas de ressemblance approximative. | « LArnacoeur » était refusé ; Levenshtein accepte d'autres œuvres ; les GUID ne changent pas. |
 | D123 | `year` est lu mais non annoncé ; l'année de l'identifiant prime. | Ni Prowlarr ni les Arr ne le transmettent. |
 | D124 | `SEARCH_BUDGET_SECONDS` est l'échéance commune ; chaque source a le minimum de son délai et de ce budget ; une exception ne touche que sa source. | Une exception hors de l'appel faisait échouer toute la recherche. |

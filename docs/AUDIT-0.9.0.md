@@ -45,6 +45,11 @@ corrigés.
 | 5 | P3 | une résolution partagée usait le budget de consultations d'une autre vérification | partage limité à la même vérification pour les sources préqualifiées | essais de préqualification existants |
 | 6 | P3 | une recherche jointe ne comptait ni succès ni échec de cache | comme avant | `test_a_joined_search_counts_like_a_cached_one` |
 
+La suite complète a ensuite relevé un septième défaut, également introduit par la
+candidate : le premier demandeur d'une recherche partagée pouvait marquer les
+objets avant que les autres les aient copiés. Chacun reçoit désormais sa copie
+(`test_joiners_of_a_diagnostic_get_their_own_objects`, essai existant).
+
 La revue signalait aussi qu'une année Wikidata (première sortie, festivals
 compris) pouvait différer de celle des releases : quand Wikidata connaît
 plusieurs années, Cinemeta tranche désormais
