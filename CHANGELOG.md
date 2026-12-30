@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 0.9.0 — 2026-12-30 (candidate, non publiée)
+## 0.9.0 — 2026-12-30 (candidate, image `sha-8e66c25`)
 
 SDK `1.3` (les plugins 1.0 à 1.2 fonctionnent sans changement), aucune migration
 de base. Étude et reprises de DDLArr : [docs/ETUDE-DDLARR.md](docs/ETUDE-DDLARR.md).

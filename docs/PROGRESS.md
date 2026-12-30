@@ -27,7 +27,8 @@
       complète, tous corrigés avec un essai
 - [x] Recettes simulées, mise à jour et retour arrière depuis 565bd31, banc
       Prowlarr/Sonarr/Radarr/RDT
-- [ ] Recette par l'utilisateur, fusion et publication sur son accord
+- [x] Image `sha-8e66c25` publiée avec l'accord du mainteneur
+- [ ] Recette par l'utilisateur, fusion sur son accord
 
 ### Lot local — métadonnées et configuration à chaud
 

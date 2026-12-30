@@ -2,8 +2,9 @@
 
 Évolution du noyau : Wikidata, SDK 1.3, comparaison des titres, parallélisation.
 Aucune migration de base ; `/play`, NZB et GUID inchangés depuis la 0.8.1.
-**Aucune image n'est publiée** : elle ne le sera qu'avec l'accord du mainteneur,
-sous un tag `sha-…` neuf, sans `test` ni `latest`.
+Image à essayer, publiée avec l'accord du mainteneur, sans `test` ni `latest` :
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-8e66c25`
+(`sha256:9c857f1ec1d1e332048e1409d87feea402145aee43ee0fbf33285a4322da3c8a`).
 
 Point de retour : `ghcr.io/cerede2000/ddl-bridge-fr:sha-565bd31`
 (`sha256:d47ed4985dd0be07ec9958da560fdbb82f2f6f11a0ac37815fce56d41a5fb2e6`).
@@ -12,7 +13,7 @@ Point de retour : `ghcr.io/cerede2000/ddl-bridge-fr:sha-565bd31`
 
 ```bash
 cd /server/stacks/ddlbridge
-bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-<commit publié>   # scripts/stack
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-8e66c25   # scripts/stack
 ```
 
 `update.sh` sauvegarde, ne change que la ligne `image:` de `ddl-bridge` et

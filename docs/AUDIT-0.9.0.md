@@ -77,6 +77,10 @@ suite complète n'a pas été relancée ici.
 Verdict : **prêt pour la recette**. Pas encore prêt pour la fusion : la PR 3
 (0.8.1) attend d'abord.
 
+Image publiée ensuite avec l'accord du mainteneur, depuis `8e66c25` :
+`sha-8e66c25` (`sha256:9c857f1ec1d1e332048e1409d87feea402145aee43ee0fbf33285a4322da3c8a`), `publish.yml` run 52820877494 (tests, recettes, mise à
+jour et retour arrière rejoués, image relue depuis le registre).
+
 ## Wikidata réel (2026-12-30)
 
 Neuf identifiants publics (films, série, IMDb et TMDB, un inexistant), requête
