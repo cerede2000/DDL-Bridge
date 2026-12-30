@@ -21,7 +21,7 @@ from ddl_bridge.integrations.capabilities import (
     DownloadPolicy,
     download_policy,
 )
-from ddl_bridge.integrations.debrid_account import DebridAccount
+from ddl_bridge.integrations.debrid_account import DebridAccount, Pacer
 from ddl_bridge.integrations.debrid_delivery import DebridDelivery
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS, PublicHosterLists
 from ddl_bridge.integrations.debrid_service import hub_from, profile_allows, request_profile
@@ -93,7 +93,7 @@ def accept_download(policy: DownloadPolicy) -> Accept | None:
                 return "debrideur_incompatible", False
             if policy.account_check == "different":
                 return "compte_debrideur_different", False
-            if policy.account_check != "same":  # jamais présumé
+            if policy.account_check not in ("same", "declared"):  # jamais présumé
                 return "compte_debrideur_non_verifie", True
             return policy.verdict(f"https://{resolution.host}/")
         return policy.verdict(resolution.url)
@@ -145,12 +145,14 @@ class Services:
                 ", ".join(settings.obsolete_settings),
             )
         # Comptes AllDebrid : avec la même clé, préqualification et Stream
-        # partagent le même, donc ses limites.
+        # partagent le même, donc ses limites. Avec deux clés, la cadence reste
+        # commune : le service compte aussi les appels par adresse.
+        pacer = Pacer()
         stream_account = None
         if settings.stream_alldebrid_enabled:
             key = settings.stream_alldebrid_api_key
             stream_account = DebridAccount(
-                AllDebridClient(settings.alldebrid_api_url, key), key=key
+                AllDebridClient(settings.alldebrid_api_url, key), key=key, pacer=pacer
             )
         inspection_key = settings.debrid_inspection_alldebrid_api_key
         shared = (
@@ -158,7 +160,9 @@ class Services:
             if inspection_key and inspection_key == settings.stream_alldebrid_api_key
             else None
         )
-        self.inspection = hub_from(settings, lambda: self.resolver.hosters, account=shared)
+        self.inspection = hub_from(
+            settings, lambda: self.resolver.hosters, account=shared, pacer=pacer
+        )
         accounts = (stream_account, self.inspection.account if self.inspection else None)
         self.debrid_accounts = tuple(dict.fromkeys(a for a in accounts if a is not None))
         if self.inspection is not None and not self.inspection.configured:
@@ -230,8 +234,8 @@ class Services:
                 ttl=settings.rdt_discovery_seconds,
                 on_change=self._capabilities_changed,
                 # En mode natif, le compte ne se lit que s'il sert à une remise.
-                read_account=self.inspection is not None
-                and not settings.debrid_inspection_same_account_as_rdt,
+                # Même déclaré identique : une différence observée l'emporte.
+                read_account=self.inspection is not None,
             )
         self.stream = None
         if stream_account is not None:
@@ -262,6 +266,7 @@ class Services:
             # Un envoi sans réponse peut encore aboutir chez RDT.
             uncertain_hold=max(30.0, 3 * settings.rdt_timeout),
         )
+        self._accounts_differ = False
         self.excluded: Counter[str] = Counter()
         self.last_qualification: dict[str, dict] = {}
         self._stop = asyncio.Event()
@@ -299,14 +304,24 @@ class Services:
     def _account_checked(
         self, policy: DownloadPolicy, caps: Capabilities | None, mine: str
     ) -> DownloadPolicy:
-        """Le compte de préqualification est-il celui de RDT ? Sur déclaration de
-        l'administrateur, sinon par comparaison de ce que chacun annonce."""
-        if self.settings.debrid_inspection_same_account_as_rdt:
-            return replace(policy, account_check="same")
+        """Le compte de préqualification est-il celui de RDT ? D'après ce que
+        chacun annonce ; à défaut, sur déclaration de l'administrateur, qui ne
+        prévaut jamais sur une différence observée."""
         theirs = caps.account if caps else ""
-        if not mine or not theirs:
-            return policy
-        return replace(policy, account_check="same" if mine == theirs else "different")
+        if mine and theirs:
+            self._accounts_differ = mine != theirs
+            check = "different" if mine != theirs else "same"
+        elif self._accounts_differ:  # observée, et rien depuis ne l'infirme
+            check = "different"
+        elif self.settings.debrid_inspection_same_account_as_rdt:
+            check = "declared"
+        elif (caps is not None and caps.account_stale) or (
+            self.inspection is not None and self.inspection.account.identity_expired()
+        ):
+            check = "expired"
+        else:
+            check = "unknown"
+        return replace(policy, account_check=check)
 
     def hoster_directory(self) -> HosterDirectory:
         if self.capabilities is None:

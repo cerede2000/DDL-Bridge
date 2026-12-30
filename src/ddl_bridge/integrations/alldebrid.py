@@ -104,16 +104,25 @@ class AllDebridClient:
         if response.status in (429, 503):
             retry = parse_retry_after(response.headers.get("retry-after"))
             raise AllDebridError("limite_api", retry)
+        if response.status >= 500:  # panne : ce que dit le corps ne vaut rien
+            raise AllDebridError("erreur_reseau")
         try:
             body = response.json()
         except ValueError:
             body = None
         if not isinstance(body, dict):
             raise AllDebridError("reponse_invalide")
-        if body.get("status") != "success":
+        if body.get("status") == "error":
             error = body.get("error")
             code = error.get("code") if isinstance(error, dict) else None
-            raise AllDebridError(ERROR_CODES.get(code or "", "erreur_alldebrid"))
+            raise AllDebridError(
+                ERROR_CODES.get(code, "erreur_alldebrid")
+                if isinstance(code, str)
+                else "erreur_alldebrid"
+            )
+        # Un refus HTTP n'est jamais un succès, quoi qu'en dise le corps.
+        if response.status != 200 or body.get("status") != "success":
+            raise AllDebridError("reponse_invalide")
         found = body.get("data")
         if not isinstance(found, dict):
             raise AllDebridError("reponse_invalide")

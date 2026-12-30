@@ -85,7 +85,18 @@ _SECRET_PARAMETER = re.compile(
 )
 # Services de vérification humaine : le navigateur ne les charge que pour une
 # instance de recette à clés d'essai. Sans eux, aucun défi réel n'est résolu.
-CHALLENGE_HOSTS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net")
+CHALLENGE_HOSTS = (
+    "challenges.cloudflare.com",
+    "hcaptcha.com",
+    "recaptcha.net",
+    "arkoselabs.com",
+    "funcaptcha.com",
+    "geetest.com",
+    "captcha-delivery.com",
+)
+# Après une vérification humaine demandée au navigateur, l'hôte n'est plus
+# présenté au service de rendu pendant ce délai.
+VERIFICATION_PAUSE = 600.0
 # Le même dans un paramètre de chemin (``/page;jsessionid=…``).
 _SECRET_PATH = re.compile(r";(jsessionid|phpsessid|sid)=", re.IGNORECASE)
 
@@ -370,6 +381,7 @@ class RenderService:
         self.in_flight = 0
         self.waiting = 0
         self.usage: dict[str, _Usage] = {}
+        self.verifications: dict[tuple[str, str], float] = {}  # (instance, hôte) → fin
         self.last_check: dict[str, Any] | None = None
 
     @property
@@ -400,6 +412,8 @@ class RenderService:
 
     def forget(self, provider: str) -> None:
         self.usage.pop(provider, None)
+        for key in [k for k in self.verifications if k[0] == provider]:
+            del self.verifications[key]
 
     def status(self) -> dict[str, Any]:
         calls = sum(u.requests for u in self.usage.values())
@@ -744,6 +758,9 @@ class ScopedRenderer:
         if refused := await self._address_refusal(url):
             call.service_fault = refused.verdict is Verdict.NOT_ALLOWED
             return refused
+        if self.service.verifications.get((self.provider, _host(url)), 0) > time.monotonic():
+            call.service_fault = True
+            return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine_recente")
         try:
             self.service.limiter.check(_host(url))
         except RateLimited as exc:
@@ -873,6 +890,15 @@ class ScopedRenderer:
                 page_ok=self.rules.eligible if self.rules.pages else None,
             )
             outcome = await service.through_filter(lane, lease, url, budget, grace, wait)
+            # La page a voulu charger un service de vérification : elle en
+            # demande une, même si ce qui revient a l'air complet.
+            asked = any(
+                host_matches(denied, service_host)
+                for denied in lease.denied
+                for service_host in CHALLENGE_HOSTS
+            )
+            if asked and not self.rules.turnstile_test:
+                outcome = Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
             call.blocked = tuple(sorted(set(lease.denied) - _BROWSER_OWN_HOSTS))[:8]
             outcome = _through_the_filter(_host(url), lease, outcome)
             if lease.offpage:  # la page a mené le navigateur ailleurs
@@ -885,7 +911,12 @@ class ScopedRenderer:
             queued_time.reset(token)
             if not judged:
                 service.breaker.release(CIRCUIT, ticket)
-        return await self._accept(source, outcome, lease, call)
+        accepted = await self._accept(source, outcome, lease, call)
+        if accepted.verdict is Verdict.INTERACTION_REQUIRED:
+            self.service.verifications[(self.provider, _host(url))] = (
+                time.monotonic() + VERIFICATION_PAUSE
+            )
+        return accepted
 
     async def _accept(
         self, source: Fetched, outcome: Outcome, lease: Lease, call: _Call

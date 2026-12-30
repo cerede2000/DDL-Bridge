@@ -33,7 +33,7 @@ from ddl_bridge.integrations.alldebrid import (
     AllDebridClient,
     AllDebridError,
 )
-from ddl_bridge.integrations.debrid_account import CONCURRENCY, DebridAccount
+from ddl_bridge.integrations.debrid_account import CONCURRENCY, DebridAccount, Pacer
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS
 from ddl_bridge.integrations.debrid_inspection import InspectionSession
 from ddl_bridge.net.safety import host_matches
@@ -254,14 +254,13 @@ class DebridHub:
         return None
 
     async def _ask(self, source: DebridSource) -> Record:
-        async with self.account.slot():
-            try:
-                record = await self._inspect(source)
-            except AllDebridError as exc:
-                record = self._failed(exc)
-            except Exception as exc:  # jamais le texte : il peut contenir l'adresse
-                log.warning("préqualification : %s", type(exc).__name__)
-                record = Record(Inspection(state="unavailable"))
+        try:
+            record = await self._inspect(source)
+        except AllDebridError as exc:
+            record = self._failed(exc)
+        except Exception as exc:  # jamais le texte : il peut contenir l'adresse
+            log.warning("préqualification : %s", type(exc).__name__)
+            record = Record(Inspection(state="unavailable"))
         self.states[record.inspection.state] += 1
         return record
 
@@ -279,12 +278,19 @@ class DebridHub:
         until = self.clock() + NEGATIVE_SECONDS if definitive else 0.0
         return Record(Inspection(state=state), until=until)
 
+    async def _api(self, kind: str, operation: Callable[..., Any], argument: Any) -> dict:
+        """Un appel à AllDebrid, par la porte du compte ; compté s'il part."""
+
+        async def emit() -> dict:
+            if self.closed:
+                raise AllDebridError("erreur_reseau")
+            self.calls[kind] += 1
+            return await operation(argument)
+
+        return await self.account.call("inspection", emit)
+
     async def _extract(self, url: str) -> list[str]:
-        await self.account.paced()
-        if self.closed:
-            raise AllDebridError("erreur_reseau")
-        self.calls["redirector"] += 1
-        data = await self.client.redirector(url)
+        data = await self._api("redirector", self.client.redirector, url)
         links = data.get("links")
         if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
             raise AllDebridError("reponse_invalide")
@@ -308,9 +314,7 @@ class DebridHub:
                 return self._negative("not_found")
             if len(links) > MAX_FILES:
                 return self._negative("ambiguous")
-        await self.account.paced()
-        self.calls["infos"] += 1
-        data = await self.client.infos(links)
+        data = await self._api("infos", self.client.infos, links)
         infos = data.get("infos")
         if not isinstance(infos, list):
             raise AllDebridError("reponse_invalide")
@@ -388,6 +392,7 @@ def hub_from(
     settings: Settings,
     hosters: Callable[[], tuple[str, ...]],
     account: DebridAccount | None = None,
+    pacer: Pacer | None = None,
 ) -> DebridHub | None:
     """Le service tel que la configuration le décrit ; None s'il est désactivé.
     ``account`` : celui qu'une autre opération utilise déjà avec la même clé."""
@@ -399,7 +404,8 @@ def hub_from(
         virtual += (urlsplit(settings.alldebrid_api_url).hostname or "",)
     key = settings.debrid_inspection_alldebrid_api_key
     if account is None:
-        account = DebridAccount(AllDebridClient(settings.alldebrid_api_url, key), key=key)
+        client = AllDebridClient(settings.alldebrid_api_url, key)
+        account = DebridAccount(client, key=key, pacer=pacer)
     return DebridHub(
         account,
         virtual_hosts=virtual,

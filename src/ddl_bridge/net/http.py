@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import random
 import time
 import zlib
@@ -154,9 +155,11 @@ def parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
     except ValueError:
         pass
+    else:  # « inf » et « nan » ne sont pas des durées
+        return max(0.0, seconds) if math.isfinite(seconds) else None
     from email.utils import parsedate_to_datetime
 
     try:
@@ -200,7 +203,9 @@ class DomainLimiter:
             raise RateLimited(remaining)
 
     def pause(self, host: str, seconds: float) -> None:
-        self._cooldown[host] = time.monotonic() + min(seconds, 3600)
+        # Un jour au plus : au-delà d'une heure, reprendre plus tôt que demandé
+        # aggraverait le refus.
+        self._cooldown[host] = time.monotonic() + min(seconds, 86400)
 
 
 class SafeHttp:

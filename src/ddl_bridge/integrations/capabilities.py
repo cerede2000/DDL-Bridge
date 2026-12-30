@@ -16,6 +16,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ddl_bridge.integrations.debrid_account import account_identity
@@ -77,6 +78,8 @@ class Capabilities:
     error: str = ""  # ce qui a empêché le dernier relevé
     # Empreinte du compte que RDT dit utiliser ; "" s'il ne le dit pas.
     account: str = field(default="", repr=False)
+    account_stale: bool = False  # lu auparavant, plus confirmé
+    retry_after: float | None = None  # demandé par RDT ou son débrideur
 
     @property
     def domains(self) -> tuple[str, ...]:
@@ -101,7 +104,8 @@ class DownloadPolicy:
     blocked: tuple[tuple[str, str], ...] = ()  # (domaine, motif passager)
     provider: str = ""  # débrideur de RDT, pour les liens propres à l'un d'eux
     # Les liens virtuels de la préqualification viennent-ils du compte de RDT ?
-    account_check: str = "unknown"  # same | different | unknown
+    # same (constaté) | declared | different | expired | unknown
+    account_check: str = "unknown"
 
     def verdict(self, url: str) -> tuple[str, bool]:
         """(motif du refus ou "", refus passager)."""
@@ -237,7 +241,22 @@ def parse_native(data: Any) -> Capabilities:
         listing=HosterList(tuple(hosters), unassigned),
         account_specific=data.get("accountSpecific") is True,
         stale=data.get("stale") is True,
+        retry_after=_until(data.get("retryAtUtc")),
     )
+
+
+def _until(value: object) -> float | None:
+    """Secondes jusqu'à une échéance annoncée en UTC, si elle est à venir."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:  # le contrat annonce de l'UTC
+        moment = moment.replace(tzinfo=UTC)
+    left = moment.timestamp() - time.time()
+    return left if left > 0 else None
 
 
 class CapabilityService:
@@ -266,6 +285,9 @@ class CapabilityService:
         self.on_change = on_change
         self._value = Capabilities()
         self._good_at: float | None = None  # dernier relevé exploitable
+        self._account_at = 0.0  # dernière lecture du compte
+        # Au-delà, un nom de compte non relu n'autorise plus une remise.
+        self.account_max_age = max(2 * ttl, 600.0)
         self._next = 0.0  # pas de nouvel appel avant
         self._flight: asyncio.Task | None = None
         self._lists: dict[str, tuple[float, HosterList]] = {}
@@ -285,6 +307,8 @@ class CapabilityService:
         value = self._value
         if self._good_at is not None and self.clock() - self._good_at > self.max_age:
             return Capabilities(status="expired", error=value.error, mode=value.mode)
+        if value.account and self.clock() - self._account_at > self.account_max_age:
+            return replace(value, account="", account_stale=True)
         return value
 
     async def ensure(self, wait: float = 5.0) -> Capabilities:
@@ -336,13 +360,19 @@ class CapabilityService:
             self._failures = 0
             usable = found.status == "available" or found.status in REFUSED
             self._good_at = self.clock() if usable else self._good_at
+            self._account_at = self.clock() if found.account else self._account_at
+            if not found.account and (before.account or before.account_stale):
+                found = replace(found, account_stale=True)
             self._next = self.clock() + (self.ttl if usable else self._backoff(None))
+            if found.retry_after:
+                self._next = max(self._next, self.clock() + found.retry_after)
             self._publish(before, replace(found, fetched_at=time.time()))
 
     def _backoff(self, retry_after: float | None) -> float:
         self._failures += 1
-        delay = retry_after if retry_after is not None else 15.0 * 2 ** min(self._failures - 1, 5)
-        return min(max(delay, 15.0), 900.0)
+        if retry_after is not None:  # jamais avant l'échéance demandée
+            return min(max(retry_after, 15.0), 86400.0)
+        return min(15.0 * 2 ** min(self._failures - 1, 5), 900.0)
 
     def _failed(self, before: Capabilities, error: DiscoveryError) -> None:
         self._next = self.clock() + self._backoff(error.retry_after)
@@ -351,6 +381,7 @@ class CapabilityService:
             # Un autre débrideur : rien de l'ancien n'est repris.
             value = replace(known, status=error.status, error=error.status)
             self._good_at = None
+            self._account_at = self.clock() if known.account else self._account_at
         elif before.listing.hosters and before.ddl:
             # Le dernier relevé reste, sans ce qui dépendait du compte.
             kept = tuple(
@@ -358,6 +389,9 @@ class CapabilityService:
             )
             listing = replace(before.listing, hosters=kept)
             value = replace(before, listing=listing, stale=True, error=error.status)
+            # Le compte, lui, ne survit pas à un relevé manqué.
+            if before.account:
+                value = replace(value, account="", account_stale=True)
         else:
             value = Capabilities(
                 provider=before.provider,
@@ -366,6 +400,7 @@ class CapabilityService:
                 ddl=before.ddl,
                 rdt_version=before.rdt_version,
                 error=error.status,
+                account_stale=bool(before.account) or before.account_stale,
             )
         self._publish(before, value)
 
@@ -401,7 +436,7 @@ class CapabilityService:
             return await self._compatible(before)
         native = parse_native(_json(response))
         if native.status in ("rate_limited", "provider_unavailable") and not native.listing.hosters:
-            raise DiscoveryError(native.status, known=native)
+            raise DiscoveryError(native.status, native.retry_after, known=native)
         if native.status == "discovery_unsupported" and native.provider:
             try:
                 listing = await self._public(native.provider)

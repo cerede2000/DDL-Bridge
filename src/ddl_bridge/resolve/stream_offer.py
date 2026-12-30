@@ -31,6 +31,22 @@ PLAYBACK_HEADERS = {
 }
 MAX_HEADER = 512
 _PRINTABLE = re.compile(r"[\x20-\x7e]+")
+# Un nom d'en-tête autorisé ne suffit pas : la valeur ne doit pas ressembler à un
+# identifiant, à un jeton ou à une session.
+_SECRET = re.compile(
+    r"\b(bearer|basic)\s+\S{8,}"
+    r"|(token|session|sess|sid|auth|key|secret|password|passwd|pass|sig|signature|cookie|jwt)"
+    r"[\w-]{0,8}\s*[=:]"
+    r"|eyJ[\w-]{8,}\."
+    r"|[0-9a-f]{24,}",
+    re.IGNORECASE,
+)
+_OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
+_MIME_WORD = r"[A-Za-z0-9!#$&^_.+*-]+"
+_MEDIA_RANGE = rf"{_MIME_WORD}/{_MIME_WORD}(\s*;\s*[\w-]+=[\w.+-]+)*"
+_ACCEPT = re.compile(rf"{_MEDIA_RANGE}(\s*,\s*{_MEDIA_RANGE})*")
+_LANGUAGE = r"(\*|[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*)(\s*;\s*q=[01](\.\d{0,3})?)?"
+_ACCEPT_LANGUAGE = re.compile(rf"{_LANGUAGE}(\s*,\s*{_LANGUAGE})*")
 # Extensions d'archive lisibles dans une adresse ; « .001 » y serait trompeur.
 _ARCHIVE_EXT = re.compile(r"\.(rar|r\d\d|zip|7z|tar|gz|iso|img)$", re.IGNORECASE)
 
@@ -39,14 +55,12 @@ def url_name(url: str) -> str:
     return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
 
 
-def hoster_name(candidate: Candidate, url: str, release_name: str) -> str:
-    """Nom du fichier derrière un lien d'hébergeur : annoncé, lu dans l'adresse
-    (souvent « film.mkv.html »), sinon celui de la release."""
+def hoster_name(candidate: Candidate, url: str) -> str:
+    """Nom du fichier derrière un lien d'hébergeur : annoncé, ou lu dans
+    l'adresse (souvent « film.mkv.html »). Sinon "" : rien n'est inventé."""
     name = candidate.filename or url_name(url)
     name = re.sub(r"\.html?$", "", name, flags=re.IGNORECASE)
-    if MEDIA_NAME.search(name) or ARCHIVE_NAME.search(name):
-        return name
-    return f"{release_name}.mkv"
+    return name if MEDIA_NAME.search(name) or ARCHIVE_NAME.search(name) else ""
 
 
 def matches_episode(candidate: Candidate, season: int | None, episode: int | None) -> bool:
@@ -95,6 +109,14 @@ def playback_headers(headers: dict[str, str]) -> dict[str, str] | None:
         value = value.strip()
         if len(value) > MAX_HEADER or not _PRINTABLE.fullmatch(value):
             return None
+        if _SECRET.search(value):
+            return None
+        if known == "User-Agent" and _OPAQUE.search(value):
+            return None
+        if known == "Accept" and not _ACCEPT.fullmatch(value):
+            return None
+        if known == "Accept-Language" and not _ACCEPT_LANGUAGE.fullmatch(value):
+            return None
         if known == "Referer" and not _plain_url(value, origin_only=False):
             return None
         if known == "Origin" and not _plain_url(value, origin_only=True):
@@ -133,13 +155,15 @@ def offer(
     episode: int | None,
     debrid: bool,
     virtual_allowed: bool,
+    headers_allowed: bool = True,
     demo: bool = False,
 ) -> Offer | str:
     """L'offre d'un conditionnement vérifié, sinon le motif. Sans appel réseau.
 
     ``debrid`` : le bridge sait obtenir l'adresse d'un lien d'hébergeur.
     ``virtual_allowed`` : un lien virtuel a été obtenu avec le compte qui le
-    débloquera.
+    débloquera. ``headers_allowed`` : le profil accepte qu'un en-tête soit
+    demandé au lecteur.
     """
     if len(package.candidates) != 1:
         return "archive_multipartie"
@@ -153,7 +177,7 @@ def offer(
     if names_another_episode(wanted, url_name(url), candidate.filename, resolution.filename):
         return "autre_episode"
     if resolution.state == ResolutionState.HOSTER_LINK:
-        name = resolution.filename or hoster_name(candidate, url, release.name)
+        name = resolution.filename or hoster_name(candidate, url)
         if ARCHIVE_NAME.search(name):
             return "archive"
         if not debrid:
@@ -170,6 +194,8 @@ def offer(
         if allowed is None:
             return "entetes_non_transmissibles"
         headers = allowed
+    if headers and not headers_allowed:
+        return "entetes_non_acceptes_par_le_profil"
     if not reachable_by_player(url, demo=demo):
         return "adresse_injoignable_par_le_lecteur"
     return Offer(package, candidate, resolution, headers=headers)

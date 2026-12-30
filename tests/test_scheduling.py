@@ -501,7 +501,9 @@ async def test_stremio_with_many_blocked_sources(
     assert time.monotonic() - started < BUDGET + 0.5
     streams = response.json()["streams"]
     assert len(streams) == healthy
-    assert response.headers["Cache-Control"] == ("no-store" if blocked else "max-age=60")
+    # « private » depuis 0.8.1 : une réponse vaut pour ce seul jeton.
+    kept = "private, no-store" if blocked else "private, max-age=60"
+    assert response.headers["Cache-Control"] == kept
     report = bridge.services.last_qualification["stremio"]
     assert report["sources_stalled"] == sorted(f"bloquee{n}" for n in range(blocked))
     assert not pending()

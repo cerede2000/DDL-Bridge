@@ -31,6 +31,7 @@ from ddl_bridge.net.http import (
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, origin
 from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.providers.registry import Instance, ProviderRegistry
+from ddl_bridge.resolve.media import magic_is_video
 from ddl_bridge.resolve.pages import analyze_page, is_hoster
 from ddl_bridge.resolve.renderer import MAX_HTML, RenderTrace, Verdict, rendering
 from ddl_bridge.sdk import (
@@ -154,22 +155,13 @@ def _repeated(slots: list[str]) -> set[str]:
     return {slot for slot, count in Counter(slots).items() if count > 1}
 
 
-def _one_episode(release: Release) -> bool:
+def one_file(release: Release) -> bool:
     """La taille annoncée est celle d'un seul fichier, pas d'un ensemble."""
     return release.type == "movie" or len(release.episodes) == 1
 
 
 def _expired(expires_at: float | None) -> bool:
     return expires_at is not None and expires_at - EXPIRY_MARGIN <= time.time()
-
-
-def _magic_is_video(body: bytes) -> bool:
-    return (
-        body[4:8] == b"ftyp"
-        or body.startswith(b"\x1a\x45\xdf\xa3")  # Matroska / WebM
-        or (body.startswith(b"RIFF") and body[8:11] == b"AVI")
-        or (len(body) > 188 and body[0] == 0x47 and body[188] == 0x47)  # MPEG-TS
-    )
 
 
 def _looks_like_html(response: Fetched) -> bool:
@@ -744,6 +736,17 @@ class Resolver:
                 (item.id, slot),
             )
 
+    def changed_file(self, item: Stored, candidate: Candidate, size: int | None) -> bool:
+        """L'adresse débloquée désigne-t-elle un fichier d'une autre taille que
+        celle constatée auparavant, ou que celle annoncée pour ce seul fichier ?"""
+        if self._changed_size(item, f"remise{_probe_slot(candidate)}", size):
+            return True
+        return bool(
+            candidate.part is None
+            and one_file(item.release)
+            and substituted(item.size_ref, size, DECLARED_TOLERANCE)
+        )
+
     def _changed_size(self, item: Stored, slot: str, size: int | None) -> bool:
         """Compare à la taille constatée la première fois au même endroit."""
         if not size:
@@ -784,7 +787,7 @@ class Resolver:
                 if slot not in ambiguous and self._changed_size(item, slot, link.size):
                     changed = True
             sizes = [link.size for link in package]
-            if _one_episode(item.release) and all(sizes) and is_complete(package):
+            if one_file(item.release) and all(sizes) and is_complete(package):
                 total = sum(sizes)  # type: ignore[arg-type]
                 changed |= substituted(item.size_ref, total, DECLARED_TOLERANCE)
             if changed:
@@ -792,7 +795,7 @@ class Resolver:
             else:
                 kept += package
         # Un pack dont un fichier change n'est plus le même pack.
-        if dropped and (not kept or not _one_episode(item.release)):
+        if dropped and (not kept or not one_file(item.release)):
             self._retire(item)
             return []
         return kept
@@ -1082,7 +1085,7 @@ class Resolver:
         slot = f"page:{self._key(candidate)}"
         if self._changed_size(item, slot, size) or (
             candidate.part is None
-            and _one_episode(item.release)
+            and one_file(item.release)
             and substituted(item.size_ref, size, DECLARED_TOLERANCE)
         ):
             return Resolution(state=State.UNAVAILABLE, detail="taille_differente")
@@ -1260,7 +1263,7 @@ class Resolver:
             if body.startswith(b"#EXTM3U"):
                 return media.model_copy(update={"state": State.PLAYABLE_HLS})
             return Resolution(state=State.ERROR, detail="playlist_invalide")
-        if body and (_magic_is_video(body) or kind.startswith("video/")):
+        if body and (magic_is_video(body) or kind.startswith("video/")):
             return media.model_copy(update={"size": _total_size(response) or candidate.size})
         return Resolution(state=State.UNAVAILABLE, detail="contenu_non_video")
 

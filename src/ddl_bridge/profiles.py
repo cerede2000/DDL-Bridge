@@ -134,6 +134,8 @@ class Profile(BaseModel):
     equivalent_editions: StrictBool = False  # Newznab, avant publication seulement
     # Les opérations de ce profil peuvent-elles préqualifier des fichiers ?
     debrid_inspection: StrictBool = True
+    # Faux : aucune source qui demande un en-tête de lecture n'est proposée.
+    playback_headers: StrictBool = True
     # -- classement --------------------------------------------------------
     language_order: tuple[str, ...] = ()
     resolution_order: tuple[str, ...] = ()

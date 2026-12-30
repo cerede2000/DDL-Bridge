@@ -249,8 +249,9 @@ def handler(state: State) -> type[BaseHTTPRequestHandler]:
                 return self._error(item.error)
             data = {"filename": item.name, "filesize": item.size, "host": "recette"}
             if item.delayed:
-                ident = hashlib.sha256(link.encode()).hexdigest()[:8]
-                state.delays.setdefault(ident, [link, item.delayed])
+                # Un entier, comme l'annonce la documentation officielle.
+                ident = int(hashlib.sha256(link.encode()).hexdigest()[:8], 16)
+                state.delays.setdefault(str(ident), [link, item.delayed])
                 return self._ok({**data, "link": "", "delayed": ident})
             return self._ok({**data, "link": self._address(link, item)})
 

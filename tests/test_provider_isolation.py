@@ -275,7 +275,8 @@ async def test_stremio_serves_the_healthy_source(
         response = await bridge.client.get("/stremio-token-0123456789/stream/movie/tt1727587.json")
         names = [s["name"] for s in response.json()["streams"]]
         assert len(names) == 1 and "1080p" in names[0]
-        assert response.headers["Cache-Control"] == "no-store"
+        # « private » depuis 0.8.1 : une réponse vaut pour ce seul jeton.
+        assert response.headers["Cache-Control"] == "private, no-store"
 
 
 # -- relecture : miroirs, versions multiples, pages suivantes, échecs ----------

@@ -460,6 +460,10 @@ async function rdt() {
   });
   const caps = data.capabilities;
   const known = (v) => (v === null || v === undefined ? "inconnu" : v ? "oui" : "non");
+  const account = {
+    same: "identique (constaté)", declared: "identique (déclaré)", different: "différent",
+    expired: "constat périmé", unknown: "inconnu",
+  }[caps.policy.account_check];
   const discovery = caps.discovery === "off"
     ? card("Capacités du débrideur", pairs([["Découverte", "désactivée (réglages manuels)"], ["Remise possible", caps.policy.allowed]]))
     : card("Capacités du débrideur",
@@ -467,7 +471,7 @@ async function rdt() {
         ["Téléchargement direct", known(caps.ddl)], ["Version de RDT Client", caps.rdt_version || "inconnue"],
         ["Dernier relevé", caps.fetched_at ? stamp(caps.fetched_at) : "aucun"], ["Données anciennes", caps.stale],
         ["Dernier échec", caps.last_error || "aucun"], ["Source de la politique", caps.policy.origin],
-        ["Refus de remise", caps.policy.reason || "aucun"], ["Domaines sans hébergeur annoncé", caps.unassigned_domains]]),
+        ["Refus de remise", caps.policy.reason || "aucun"], ["Compte de préqualification / RDT", account], ["Domaines sans hébergeur annoncé", caps.unassigned_domains]]),
       table(["Hébergeur", "État", "Domaines", "Compte", "Quota"],
         caps.hosters.map((x) => [x.name, x.status, x.domains, known(x.account), known(x.quota)]),
         "Aucune liste d'hébergeurs."));

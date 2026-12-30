@@ -26,6 +26,7 @@ from ddl_bridge.integrations.debrid_hosts import DiscoveryError, HosterList, Pub
 from ddl_bridge.net.http import DomainLimiter, FetchError, RateLimited, SafeHttp
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
 from ddl_bridge.resolve.hosts import hostname
+from ddl_bridge.resolve.media import magic_is_video
 
 log = logging.getLogger("ddl_bridge.stream")
 
@@ -35,6 +36,9 @@ _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 DELAY_POLL = 5.0  # intervalle minimal documenté
 PENDING_TTL = 3600.0
 MAX_REMEMBERED = 500
+MAX_FLIGHTS = 32  # déblocages simultanés de fichiers différents
+MAX_PENDING = 128
+STALE_PERIODS = 3  # relevés manqués avant qu'une liste ne vaille plus rien
 
 
 class StreamError(Exception):
@@ -94,6 +98,27 @@ async def probe_source(http: SafeHttp, url: str) -> Probe:
     return Probe(response.status, content_type, size)
 
 
+async def sniffs_video(http: SafeHttp, url: str) -> bool:
+    """Le type annoncé ne dit rien : un seul kilo-octet lu, pour la signature."""
+    try:
+        response = await http.get(
+            url, headers={"Range": "bytes=0-1023"}, max_bytes=1024, truncate=True
+        )
+    except RateLimited as exc:
+        raise StreamError("limite_hebergeur", exc.retry_after) from None
+    except FetchError:
+        raise StreamError("erreur_reseau") from None
+    except BlockedDestination:
+        raise StreamError("destination_refusee") from None
+    return response.status in (200, 206) and magic_is_video(response.body)
+
+
+@dataclass
+class _Flight:
+    task: asyncio.Task[Unlocked]
+    waiters: int = 0
+
+
 def _link_key(link: str) -> str:
     return hashlib.sha256(link.encode()).hexdigest()
 
@@ -133,17 +158,19 @@ class DebridDelivery:
         self._listing = HosterList()
         self._listing_at: float | None = None
         self._quota: tuple[str, ...] = ()  # domaines au quota épuisé
+        self._quota_at = 0.0
+        self.max_flights = MAX_FLIGHTS
         self._next_refresh = 0.0
         self._refreshing: asyncio.Task | None = None
         self._ready: dict[str, Unlocked] = {}
         self._pending: dict[str, _Pending] = {}
-        self._flights: dict[str, asyncio.Task] = {}
+        self._flights: dict[str, _Flight] = {}
         self.errors: Counter[str] = Counter()
         self.delays: deque[float] = deque(maxlen=50)
         self.unlocks = 0
 
     async def close(self) -> None:
-        tasks = [*self._flights.values()]
+        tasks: list[asyncio.Task] = [f.task for f in self._flights.values()]
         if self._refreshing is not None:
             tasks.append(self._refreshing)
         for task in tasks:
@@ -154,9 +181,16 @@ class DebridDelivery:
 
     # -- état du service --------------------------------------------------
 
+    def _current(self) -> HosterList:
+        """La liste publique, tant qu'elle a été relue assez récemment."""
+        limit = STALE_PERIODS * max(self.hosts_ttl, self.status_ttl)
+        if self._listing_at is None or self.clock() - self._listing_at > limit:
+            return HosterList()
+        return self._listing
+
     @property
     def domains(self) -> tuple[str, ...]:
-        found = [d for hoster in self._listing.hosters for d in hoster.domains]
+        found = [d for hoster in self._current().hosters for d in hoster.domains]
         return tuple(dict.fromkeys(found))
 
     def unavailable(self) -> str:
@@ -165,7 +199,7 @@ class DebridDelivery:
             return code
         if self.account.retry_in():
             return "limite_api"
-        if not self._listing.hosters:
+        if not self._current().hosters:
             return "liste_hebergeurs_indisponible"
         return ""
 
@@ -174,11 +208,12 @@ class DebridDelivery:
         if reason := self.unavailable():
             return reason
         host = hostname(url)
-        for hoster in self._listing.hosters:
+        exhausted = self.clock() - self._quota_at <= STALE_PERIODS * self.status_ttl
+        for hoster in self._current().hosters:
             if any(host_matches(host, d) for d in hoster.domains):
                 if hoster.operational is False:
                     return "hebergeur_indisponible"
-                if any(host_matches(host, d) for d in self._quota):
+                if exhausted and any(host_matches(host, d) for d in self._quota):
                     return "quota_atteint"
                 return ""
         return "hebergeur_non_pris_en_charge"
@@ -226,9 +261,8 @@ class DebridDelivery:
                 raise AllDebridError("reponse_invalide")
             if not user["isPremium"]:
                 raise AllDebridError("compte_non_premium")
-            self.account.accepted("stream")
             hosts = (await self._call(self.client.user_hosts)).get("hosts")
-            self._quota = _exhausted(hosts)
+            self._quota, self._quota_at = _exhausted(hosts), self.clock()
         except AllDebridError as exc:
             self._account_failed(exc)
 
@@ -238,10 +272,8 @@ class DebridDelivery:
             self._next_refresh = self.clock() + min(error.retry_after or 60.0, 900.0)
 
     async def _call(self, operation: Callable[..., Awaitable[dict[str, Any]]], *args: str) -> dict:
-        """Un appel à l'API, dans les limites du compte."""
-        async with self.account.slot():
-            await self.account.paced()
-            return await operation(*args)
+        """Un appel à l'API, par la porte du compte."""
+        return await self.account.call("stream", operation, *args)
 
     # -- déblocage --------------------------------------------------------
 
@@ -265,14 +297,28 @@ class DebridDelivery:
         if found := self.known(link):
             return found
         key = _link_key(link)
-        task = self._flights.get(key)
-        if task is None or task.done():
-            task = self._flights[key] = asyncio.create_task(self._unlock(key, link, hoster))
+        flight = self._flights.get(key)
+        if flight is None or flight.task.done():
+            if len(self._flights) >= self.max_flights:
+                raise StreamError("service_occupe", DELAY_POLL)
+            task = asyncio.create_task(self._unlock(key, link, hoster))
+            flight = self._flights[key] = _Flight(task)
             task.add_done_callback(lambda t: self._landed(key, t))
-        return await asyncio.shield(task)
+        flight.waiters += 1
+        try:
+            return await asyncio.shield(flight.task)
+        finally:
+            flight.waiters -= 1
+
+    def _abandoned(self, key: str) -> bool:
+        """Plus personne n'attend : la préparation différée n'est plus suivie ;
+        elle reste connue et sera reprise à la prochaine demande."""
+        flight = self._flights.get(key)
+        return flight is not None and not flight.waiters
 
     def _landed(self, key: str, task: asyncio.Task) -> None:
-        if self._flights.get(key) is task:
+        flight = self._flights.get(key)
+        if flight is not None and flight.task is task:
             del self._flights[key]
         if not task.cancelled():
             task.exception()  # lue par ceux qui attendent ; sinon sans suite
@@ -307,10 +353,11 @@ class DebridDelivery:
         url = ""
         if pending is None:
             data = await self._call(self.client.unlock, link)
-            name, size = str(data.get("filename") or ""), _integer(data.get("filesize"))
-            given = data.get("link")
-            url = given if isinstance(given, str) else ""
-            if not url and (ident := data.get("delayed")):
+            name, size = _text(data.get("filename")), _number(data.get("filesize"))
+            url, ident = _text(data.get("link")), _number(data.get("delayed"))
+            if not url and ident:
+                while len(self._pending) >= MAX_PENDING:
+                    del self._pending[next(iter(self._pending))]
                 pending = self._pending[key] = _Pending(str(ident), name, size, now)
             elif not url:
                 raise StreamError("format_illisible" if data.get("streams") else "reponse_invalide")
@@ -329,15 +376,17 @@ class DebridDelivery:
                 if exc.code == "lien_expire":
                     self._pending.pop(key, None)
                 raise
-            status, url = data.get("status"), data.get("link")
-            if status == 2 and isinstance(url, str) and url:
+            status, url = _number(data.get("status")), _text(data.get("link"))
+            if status == 2 and url:
                 self._pending.pop(key, None)
                 return url
             if status == 3:
                 self._pending.pop(key, None)
                 raise StreamError("preparation_echouee")
+            if status != 1:
+                raise StreamError("reponse_invalide")
             left = _integer(data.get("time_left"))
-            if self.clock() + DELAY_POLL > deadline:
+            if self.clock() + DELAY_POLL > deadline or self._abandoned(key):
                 raise StreamError("preparation_en_cours", float(max(left or 0, DELAY_POLL)))
             await self.sleep(DELAY_POLL)
 
@@ -356,7 +405,8 @@ class DebridDelivery:
         if found.content_type == "text/html":
             raise StreamError("reponse_html")
         video = found.content_type.startswith("video/") or "mpegurl" in found.content_type
-        if not MEDIA_NAME.search(name) and not video:
+        # L'extension seule ne prouve rien.
+        if not video and not await sniffs_video(self.http, url):
             raise StreamError("format_illisible")
         if found.size is not None and announced is not None and found.size != announced:
             raise StreamError("taille_incoherente")
@@ -380,6 +430,24 @@ class DebridDelivery:
             "errors": dict(self.errors),
             "resolution_seconds": list(self.delays),
         }
+
+
+def _text(value: object) -> str:
+    """Un texte attendu : absent donne "", autre chose rend la réponse inutilisable."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise StreamError("reponse_invalide")
+    return value
+
+
+def _number(value: object) -> int | None:
+    """Un entier attendu : ni texte, ni booléen ; zéro ou absent donne None."""
+    if value is None:
+        return None
+    if type(value) is not int or value < 0:
+        raise StreamError("reponse_invalide")
+    return value or None
 
 
 def _exhausted(hosts: object) -> tuple[str, ...]:

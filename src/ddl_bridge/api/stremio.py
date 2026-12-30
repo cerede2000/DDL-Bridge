@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Request, Response
@@ -26,7 +26,7 @@ from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
-from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, part_number
+from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, one_file, part_number
 from ddl_bridge.resolve.stream_offer import (
     Offer,
     hoster_name,
@@ -48,6 +48,14 @@ MAX_GROUPS = 30
 MAX_PER_GROUP = 3
 _ID_RE = re.compile(r"^(tt\d{5,10})(?::(\d{1,3}):(\d{1,4}))?$")
 _MEDIA_NAME = re.compile(r"\.(mkv|mp4|m4v|avi|webm|mov|ts|m3u8)$", re.IGNORECASE)
+# Types annoncés qui désignent un conteneur sans ambiguïté.
+_CONTAINERS = {
+    "video/mp4": ".mp4",
+    "video/x-matroska": ".mkv",
+    "video/webm": ".webm",
+    "video/x-msvideo": ".avi",
+    "video/mp2t": ".ts",
+}
 _WEB_READY = re.compile(r"\.mp4$", re.IGNORECASE)
 
 
@@ -125,13 +133,19 @@ def _size_text(size: int | None) -> str:
 
 
 def _label(candidate: Candidate, resolution, release_name: str) -> str:
-    """Nom sous lequel un fichier est proposé. Un bout d'adresse sans extension de
-    média peut être un jeton d'accès : le nom de la release le remplace."""
+    """Nom sous lequel un fichier est proposé, sinon "". Un bout d'adresse sans
+    extension de média peut être un jeton d'accès : le nom de la release le
+    remplace. Le conteneur vient du nom ou du type annoncé, jamais d'une
+    supposition."""
     named = url_name(resolution.url)
-    filename = candidate.filename or (named if _MEDIA_NAME.search(named) else release_name)
-    if not _MEDIA_NAME.search(filename):
-        filename += ".m3u8" if resolution.state == ResolutionState.PLAYABLE_HLS else ".mp4"
-    return filename
+    filename = candidate.filename or (named if _MEDIA_NAME.search(named) else "")
+    if _MEDIA_NAME.search(filename):
+        return filename
+    if resolution.state == ResolutionState.PLAYABLE_HLS:
+        extension = ".m3u8"
+    else:
+        extension = _CONTAINERS.get((resolution.content_type or "").split(";")[0].strip(), "")
+    return f"{filename or release_name}{extension}" if extension else ""
 
 
 def _stream(
@@ -144,18 +158,21 @@ def _stream(
     item, candidate, resolution = found.package.member, found.candidate, found.resolution
     release = item.release
     if found.on_demand:
-        filename = resolution.filename or hoster_name(candidate, resolution.url or "", release.name)
+        filename = resolution.filename or hoster_name(candidate, resolution.url or "")
     else:
         filename = _label(candidate, resolution, release.name)
     # Rien n'est débloqué avant que le lecteur ouvre ce fichier.
     url = (
-        _play_url(services, item, candidate, filename, access, episode)
+        _play_url(services, item, candidate, filename or "video", access, episode)
         if found.deferred
         else resolution.url or ""
     )
+    size = resolution.size
+    if not size and candidate.part is None and one_file(release):
+        size = release.size
     details = [
         " ".join(release.languages) or "langue inconnue",
-        _size_text(resolution.size or release.size),
+        _size_text(size),
         release.provider,
     ]
     tags = traits(release)
@@ -184,17 +201,18 @@ def _stream(
     if mirror:
         name += f" · miroir {mirror + 1}"
     hints = {
-        "filename": filename,
         "bingeGroup": "ddlbridge-"
         + "-".join([release.provider, release.resolution or "x", *release.languages, f"m{mirror}"]),
         "notWebReady": bool(found.headers)
         or not (url.startswith("https://") and _WEB_READY.search(filename)),
     }
+    if filename:  # inconnu : rien n'est annoncé
+        hints["filename"] = filename
     if found.headers:
         # Forme prévue par le protocole Stremio : le lecteur les envoie lui-même.
         hints["proxyHeaders"] = {"request": found.headers}
-    if resolution.size or release.size:
-        hints["videoSize"] = resolution.size or release.size
+    if size:
+        hints["videoSize"] = size
     return {
         "name": name,
         "description": "\n".join(
@@ -215,20 +233,25 @@ def _same_account(services: Services) -> bool:
     )
 
 
-def _offer(services: Services, package: Package, query: SearchQuery) -> Offer | str:
+def _offer(
+    services: Services, package: Package, query: SearchQuery, profile: Profile
+) -> Offer | str:
     return offer(
         package,
         season=query.season,
         episode=query.episode,
         debrid=services.stream is not None,
         virtual_allowed=_same_account(services),
+        headers_allowed=profile.playback_headers,
         demo=services.settings.demo,
     )
 
 
-def _offers(services: Services, result: Qualification, query: SearchQuery) -> list[Offer]:
+def _offers(
+    services: Services, result: Qualification, query: SearchQuery, profile: Profile
+) -> list[Offer]:
     """Ce qu'un groupe vérifié peut proposer à un lecteur. Sans appel réseau."""
-    answers = (_offer(services, package, query) for package in result.packages)
+    answers = (_offer(services, package, query, profile) for package in result.packages)
     found = [answer for answer in answers if isinstance(answer, Offer)]
     # Ce qui se lit déjà passe devant ce qu'il faudra débloquer.
     found.sort(key=lambda entry: entry.on_demand)
@@ -258,12 +281,13 @@ def group_streams(
     result: Qualification,
     query: SearchQuery,
     access: tuple[str, str],
+    profile: Profile,
     wanted: int = MAX_PER_GROUP,
 ) -> list[dict]:
     episode = None
     if query.season is not None and query.episode is not None:
         episode = (query.season, query.episode)
-    offers = _offers(services, result, query)
+    offers = _offers(services, result, query, profile)
     return [
         _stream(services, found, mirror, access, episode)
         for mirror, found in enumerate(offers[: min(wanted, MAX_PER_GROUP)])
@@ -308,7 +332,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
             return False
         total, per_resolution = 0, Counter[str | None]()
         for other, found in above:
-            count = min(len(_offers(services, found, query)), MAX_PER_GROUP)
+            count = min(len(_offers(services, found, query, rules)), MAX_PER_GROUP)
             resolution = other.primary.release.resolution
             if rules.max_per_resolution:
                 count = min(count, rules.max_per_resolution - per_resolution[resolution])
@@ -322,7 +346,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     def unreadable(package: Package) -> str:
         """Pourquoi un fichier vérifié ne peut pas être remis à un lecteur : un
         groupe qui n'a que ceux-là ne prend pas la place d'un autre."""
-        answer = _offer(services, package, query)
+        answer = _offer(services, package, query, rules)
         return "" if isinstance(answer, Offer) else answer
 
     walk = await schedule.walk(
@@ -367,7 +391,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         wanted = MAX_PER_GROUP
         if rules.max_per_resolution:
             wanted = rules.max_per_resolution - shown[resolution]
-        added = group_streams(services, found, query, access, wanted)
+        added = group_streams(services, found, query, access, rules, wanted)
         shown[resolution] += len(added)
         streams += added
     if rules.max_results:
@@ -390,12 +414,18 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         "streams_returned": len(streams),
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
+    # Une réponse vaut pour ce jeton seulement ; avec de quoi lire directement
+    # une source (en-têtes, adresse à paramètres), elle n'est pas gardée.
+    temporary = any(
+        "proxyHeaders" in s["behaviorHints"] or urlsplit(s["url"]).query for s in streams
+    )
+    unsettled = result.partial or status == "timeout" or walk.unverified() or passing
     return JSONResponse(
         {"streams": streams},
         headers={
-            "Cache-Control": "no-store"
-            if result.partial or status == "timeout" or walk.unverified() or passing
-            else "max-age=60",
+            "Cache-Control": "private, no-store"
+            if temporary or unsettled
+            else "private, max-age=60",
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),
             "X-DDL-Qualification-Status": status,
@@ -424,6 +454,8 @@ _STREAM_STATUS = {
     "archive": 415,
     "autre_episode": 409,
     "source_indisponible": 404,
+    "entetes_non_acceptes_par_le_profil": 409,
+    "service_occupe": 503,
 }
 
 
@@ -444,6 +476,7 @@ class _Play:
     profile: Profile
     token_ref: str
     episode: tuple[int, int] | None
+    configuration: str  # empreinte de l'instance quand la demande est arrivée
 
     @property
     def head(self) -> bool:
@@ -458,7 +491,15 @@ class _Play:
         item = services.engine.load(self.item.id)
         if profile is None or item is None:
             return False
+        if _configuration(services, item) != self.configuration:
+            return False
         return services.engine.admits(profile, item, output="stream")
+
+
+def _configuration(services: Services, item: Stored) -> str:
+    """Secrets et réglages de la source de cette release ; "" si elle n'est plus."""
+    instance = services.registry.instances.get(item.release.provider)
+    return services.interactions.fingerprint(instance) if instance else ""
 
 
 def _redirect(url: str) -> Response:
@@ -466,7 +507,9 @@ def _redirect(url: str) -> Response:
     return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
 
-async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") -> Response:
+async def _on_demand(
+    play: _Play, candidate: Candidate, link: str, filename: str, hoster: str = ""
+) -> Response:
     """Débloque le seul fichier demandé. Un HEAD ne débloque rien : le lecteur
     sonde souvent avant d'ouvrir, et chaque déblocage compte dans les quotas."""
     services = play.services
@@ -481,7 +524,10 @@ async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") ->
         stream.invalidate(link)
         found = None
     if found is None and play.head:
-        media = "video/mp4" if _WEB_READY.search(filename) else "video/x-matroska"
+        media = "application/octet-stream"
+        for kind, extension in _CONTAINERS.items():
+            if filename.lower().endswith(extension):
+                media = kind
         answer = Response(media_type=media)
         del answer.headers["content-length"]  # taille inconnue, et non nulle
         return answer
@@ -490,15 +536,19 @@ async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") ->
             found = await stream.unlock(link, **virtual)
         except StreamError as exc:
             return _refused(exc.code, exc.retry_after)
-    async with services.configuration.read():
-        if not play.alive():  # le déblocage a pu durer
-            return Response(status_code=404)
     # Jamais un autre fichier à la place de celui qui a été choisi.
-    if await services.resolver.other_edition(play.item, found.filename) or names_another_episode(
-        play.episode, url_name(found.url), found.filename
-    ):
-        stream.invalidate(link)
-        return _refused("fichier_different")
+    other = await services.resolver.other_edition(play.item, found.filename)
+    async with services.configuration.read():
+        # Juste avant de remettre : le déblocage a pu durer.
+        if not play.alive():
+            return Response(status_code=404)
+        if (
+            other
+            or names_another_episode(play.episode, url_name(found.url), found.filename)
+            or services.resolver.changed_file(play.item, candidate, found.size)
+        ):
+            stream.invalidate(link)
+            return _refused("fichier_different")
     return _redirect(found.url)
 
 
@@ -562,7 +612,9 @@ async def _play(
     session = hashlib.sha256(str(token_ref).encode()).hexdigest()[:8]
     trace.update(source=release.provider, session=session)
     is_pack = release.type == MediaType.SERIES and not release.episodes
-    current = _Play(services, request, item, profile, token_ref, episode)
+    current = _Play(
+        services, request, item, profile, token_ref, episode, _configuration(services, item)
+    )
 
     refusal = ""  # pourquoi le fichier retrouvé ne peut pas être lu
     found_again = False
@@ -577,42 +629,48 @@ async def _play(
                 continue
             found_again = True
             resolution = await services.resolver.resolve(item, candidate)
+            # La résolution a pu durer : accès relu avant toute remise.
+            if not current.alive():
+                return Response(status_code=404)
             if resolution.state == ResolutionState.INTERACTION_REQUIRED:
                 refusal = "interaction_requise"
-            elif resolution.state == ResolutionState.HOSTER_LINK and services.stream is None:
+                continue
+            hosted = resolution.state == ResolutionState.HOSTER_LINK
+            if hosted and services.stream is None:
                 refusal = "stream_desactive"
-            if (
-                services.stream is not None
-                and resolution.url
-                and resolution.state == ResolutionState.HOSTER_LINK
-                # Un lien sans nom de fichier ne se reconnaît qu'à son adresse.
-                and (_identity_name(candidate) or services.resolver._key(candidate) == link_key)
-                and not names_another_episode(
-                    episode, url_name(resolution.url), candidate.filename, resolution.filename
-                )
-                and (not resolution.via or _same_account(services))
+                continue
+            if not resolution.url or not (hosted or resolution.state in PLAYABLE_STATES):
+                continue
+            # Un lien sans nom de fichier ne se reconnaît qu'à son adresse.
+            if hosted and not (
+                _identity_name(candidate) or services.resolver._key(candidate) == link_key
             ):
+                continue
+            answer = offer(
+                Package(item, release.name, [candidate], [resolution]),
+                season=episode[0] if episode else None,
+                episode=episode[1] if episode else None,
+                debrid=services.stream is not None,
+                virtual_allowed=_same_account(services),
+                headers_allowed=profile.for_type(release.type).playback_headers,
+                demo=services.settings.demo,
+            )
+            if not isinstance(answer, Offer):
+                refusal = answer
+            elif answer.on_demand:
                 return partial(
                     _on_demand,
                     current,
+                    candidate,
                     resolution.url,
-                    resolution.filename or hoster_name(candidate, resolution.url, release.name),
+                    resolution.filename or hoster_name(candidate, resolution.url),
                     hoster_url(resolution) if resolution.via else "",
                 )
-            if resolution.url and resolution.state in PLAYABLE_STATES:
-                package = Package(item, release.name, [candidate], [resolution])
-                answer = offer(
-                    package,
-                    season=episode[0] if episode else None,
-                    episode=episode[1] if episode else None,
-                    debrid=services.stream is not None,
-                    virtual_allowed=_same_account(services),
-                    demo=services.settings.demo,
-                )
+            elif answer.headers:
                 # Une redirection ne garantit pas que des en-têtes suivent.
-                if isinstance(answer, Offer) and not answer.headers:
-                    return _redirect(resolution.url)
-                refusal = answer if isinstance(answer, str) else "entetes_non_transmissibles"
+                refusal = "entetes_non_transmissibles"
+            else:
+                return _redirect(resolution.url)
     if not refusal and found_again:
         refusal = "source_indisponible"
     return _refused(refusal) if refusal else Response(status_code=404)

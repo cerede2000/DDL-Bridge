@@ -171,7 +171,12 @@ def delivery(services: Services, item) -> dict:
 def capabilities(services: Services) -> dict:
     """Ce que la découverte sait, sans lien ni identité de compte."""
     policy = services.known_download_policy()
-    decided = {"allowed": policy.allowed, "origin": policy.origin, "reason": policy.reason}
+    decided = {
+        "allowed": policy.allowed,
+        "origin": policy.origin,
+        "reason": policy.reason,
+        "account_check": policy.account_check,
+    }
     service = services.capabilities
     if service is None:
         return {"discovery": "off", "policy": decided}
