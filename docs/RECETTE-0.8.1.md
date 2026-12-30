@@ -1,18 +1,21 @@
 # Recette 0.8.1 (laboratoire utilisateur)
 
-Version corrective de la 0.8.0. SDK 1.2, aucune migration de base. **Aucune image
-n'est publiée pour la 0.8.1** : la publication demande l'accord du mainteneur et
-donnera un tag `sha-<commit>` et son digest. Rien n'est déployé par la session.
+Version corrective de la 0.8.0. SDK 1.2, aucune migration de base. Image publiée
+le 30/12/2026 avec l'accord du mainteneur (commit `565bd31`), sans tag `test` ni
+`latest` :
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-565bd31`
+(`sha256:d47ed4985dd0be07ec9958da560fdbb82f2f6f11a0ac37815fce56d41a5fb2e6`).
+Rien n'est déployé par la session.
 
 Image publiée précédente (point de retour), 0.8.0 :
 `ghcr.io/cerede2000/ddl-bridge-fr:sha-3448c6c`
 (`sha256:7607bdd684268f66619cfd2b49cf5bf47f312334ef9f494d23a204db7e17802c`).
 
-## 1. Mettre à jour (quand l'image existera)
+## 1. Mettre à jour
 
 ```bash
 cd /server/stacks/ddlbridge
-bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-<commit>   # scripts/stack
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-565bd31   # scripts/stack
 ```
 
 `update.sh` sauvegarde, ne change que la ligne `image:` de `ddl-bridge` et

@@ -112,8 +112,14 @@ ignoré.
 
 ## Résultats
 
-30/12/2026, image locale construite sur `b2b5028` (non publiée). Les commits
-suivants ne changent que la documentation.
+30/12/2026, image locale construite sur `b2b5028`. Les commits suivants ne
+changent que la documentation.
+
+Image publiée ensuite, avec l'accord du mainteneur : `sha-565bd31`
+(`sha256:d47ed4985dd0be07ec9958da560fdbb82f2f6f11a0ac37815fce56d41a5fb2e6`), construite et
+essayée par `publish.yml` (tests, FlareSolverr, recette, Stream, mise à jour,
+retour arrière depuis `a62db2c`), puis relue sans authentification. Ni `test`
+ni `latest` déplacés.
 
 | Contrôle | Nature | Résultat |
 |---|---|---|

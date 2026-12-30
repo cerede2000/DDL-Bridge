@@ -228,7 +228,8 @@ aucun serveur, aucune image ni branche principale modifiés.
 - [x] Deux revues indépendantes : treize puis huit défauts, corrigés avec un
       essai chacun ([AUDIT-0.8.1.md](AUDIT-0.8.1.md)). Suite : 1399 réussis,
       1 ignoré, couverture 91 % ; bancs rejoués sur l'image de `b2b5028`.
-- [ ] Recette du laboratoire utilisateur ; publication et fusion sur accord.
+- [x] Image `sha-565bd31` publiée avec l'accord du mainteneur.
+- [ ] Recette du laboratoire utilisateur ; fusion sur accord.
 
 ### 30/12/2026 — recentrage appliqué (0.8.0)
 

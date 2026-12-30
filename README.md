@@ -35,8 +35,8 @@ flowchart LR
 
 ## Versions
 
-La 0.8.1 (SDK 1.2) est la candidate corrective : aucune image n'en est publiée.
-Dernière image publiée : la 0.8.0, `:sha-3448c6c`. La 0.7.0 (`:sha-92cdd04`)
+La 0.8.1 (SDK 1.2) est la candidate corrective, publiée en `:sha-565bd31`, à
+recetter. La 0.8.0 reste en `:sha-3448c6c`. La 0.7.0 (`:sha-92cdd04`)
 contient encore le cache vidéo et MediaFlow. Pour un déploiement reproductible,
 utiliser un tag `sha-…` ou un digest vérifié. Recette, mise à jour et retour
 arrière : [docs/RECETTE-0.8.1.md](docs/RECETTE-0.8.1.md).

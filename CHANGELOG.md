@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 0.8.1 — 2026-12-30 (candidate, image non publiée)
+## 0.8.1 — 2026-12-30 (image `sha-565bd31`)
 
 Version corrective de la 0.8.0. SDK `1.2` inchangé, aucune migration de base.
 Bilan point par point : [docs/AUDIT-0.8.1.md](docs/AUDIT-0.8.1.md). La 0.8.0
