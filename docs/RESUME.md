@@ -16,16 +16,16 @@ Créer le bundle : `scripts/bundle.sh`.
 ## Prochain geste
 
 Version **0.7.0**, SDK 1.2, branche `claude/recette-rendu-17985851919689`
-(PR 3). `main` = `a62db2c`. **Rien n'est fusionné, publié ni déployé** : demander
-avant.
+(PR 3). `main` = `a62db2c`. Image de recette publiée le 2026-12-30 avec son
+accord : `:sha-92cdd04` (`sha256:4669251c…`), sans `test` ni `latest`. **Rien
+n'est fusionné ni déployé** : demander avant ; toute autre publication aussi.
 
 Fait : AUD-01 à AUD-11, découverte RDT, Stream et cache, puis la préqualification
 des débrideurs (`CONTRAT-PLUGINS-DEBRID.md`, socle `b02c25c` intégré). Recettes
 `lab/*_test.sh`. Résultats et limites : [VALIDATION.md](VALIDATION.md) et
 [PROGRESS.md](PROGRESS.md).
 
-Reste, avec son accord ou sur son installation : publier une image de test ;
-essai avec le vrai AllDebrid (`inspect-check`) et le vrai RDT Client ; clé du
+Reste, sur son installation (`RECETTE-0.7.0.md`) : essai avec le vrai AllDebrid (`inspect-check`) et le vrai RDT Client ; clé du
 Stream, AIOStreams, VLC, mesures 4K ; migration des plugins par leurs agents.
 
 Point de retour : 0.5.0 (`a62db2c`, `:sha-a62db2c`), et 0.3.0 (`c3677b4`).

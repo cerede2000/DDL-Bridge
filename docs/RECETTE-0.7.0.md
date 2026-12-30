@@ -1,16 +1,16 @@
 # Recette 0.7.0 (Cockpit, Docker Compose, Mac)
 
-**L'image 0.7.0 n'est pas publiée.** Cette recette sert après une publication
-autorisée ; remplacer `sha-XXXXXXX` par le tag annoncé. Rien n'est déployé par la
-session.
+Image publiée le 2026-12-30 : `ghcr.io/cerede2000/ddl-bridge-fr:sha-92cdd04`
+(`sha256:4669251c51774d3378e1d1d23f5f9e7795fb05c08b01c816b3c5d60ae77bdaab`), sans
+tag `test` ni `latest`. Rien n'est déployé par la session.
 
-Faire les trois étapes dans l'ordre, et vérifier avant de passer à la suivante.
+Faire les étapes dans l'ordre, et vérifier avant de passer à la suivante.
 
 ## 1. Mettre à jour, sans rien activer
 
 ```bash
 cd /server/stacks/ddlbridge
-bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX   # scripts/stack
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-92cdd04   # scripts/stack
 curl -fsS http://127.0.0.1:8787/version                       # 0.7.0
 docker compose exec ddl-bridge ddl-bridge check
 ```
@@ -81,6 +81,37 @@ débit ; la seconde lecture à 80 % doit venir du cache. L'outil ne remplace pas
 
 Puis lire le même fichier dix minutes dans VLC (`o`) et depuis AIOStreams, avec
 un saut à 80 %, un retour à 25 % et de nouveau à 80 %.
+
+## 5. Préqualification des pages intermédiaires
+
+Seulement avec un plugin migré vers le SDK 1.2
+([CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md)) : sans lui, rien ne
+change.
+
+```bash
+cd /server/stacks/ddlbridge
+(umask 077; cat > secrets/inspection_alldebrid_api_key)   # coller la clé, Entrée, Ctrl-D
+sudo chown 10001:10001 secrets/inspection_alldebrid_api_key
+```
+
+```yaml
+    environment:
+      DEBRID_INSPECTION_ENABLED: "true"
+      DEBRID_INSPECTION_ALLDEBRID_API_KEY_FILE: /run/secrets/inspection_alldebrid_api_key
+    volumes:
+      - ./secrets/inspection_alldebrid_api_key:/run/secrets/inspection_alldebrid_api_key:ro
+```
+
+Dans `providers.yaml`, sur l'instance migrée : `allow_debrid_inspection: true` et
+`debrid_inspection_hosts`. Puis, à blanc (aucune tâche, aucun déblocage) :
+
+```bash
+docker compose config -q && docker compose up -d ddl-bridge
+docker compose exec ddl-bridge ddl-bridge inspect-check --provider ma_source --query "Titre" --season 1
+```
+
+Attendu : des états `ready` et des tailles. Ensuite une recherche, puis **un
+seul** téléchargement, et vérifier une seule tâche dans RDT Client.
 
 ## Retour arrière
 
