@@ -42,6 +42,15 @@ Version 0.2.1 : correctifs de l'audit ([AUDIT-POST-0.2.0.md](AUDIT-POST-0.2.0.md
 - Nouveaux systèmes de téléchargement.
 - Nouveaux fournisseurs externes.
 
+## Étudié pour plus tard (2026-12-30, non développé)
+
+| Sujet | Constat | Préalable |
+|---|---|---|
+| Catégorie anime (5070) | Sonarr la demande par `cat` ; les plugins ne déclarent pas ce genre | un champ de genre dans `Release`, sans changer l'identité |
+| Numérotation absolue | les releases portent « 1085 » au lieu de SxxEyy ; il faut une table de correspondance par œuvre | une source de correspondance autorisée ; ne rien deviner |
+| Ebooks, magazines, bandes dessinées | catégories 7000 ; ni Sonarr ni Radarr ne les consomment | un client destinataire identifié et de nouveaux types de média |
+| Autres débrideurs pour le Stream | les fonctions d'AllDebrid (pages intermédiaires, informations avant déblocage) ne sont pas présumées ailleurs | étude de chaque API officielle |
+
 ## Hors V1
 Grabs manuels depuis Prowlarr, torrents, adaptateurs de sites DDL dont le droit
 d'accès n'est pas établi (voir `upstream.md`).

@@ -47,6 +47,24 @@ Copyright (c) 2025 10ho
 
 Licence MIT, dont le texte figure à la section précédente.
 
+## DDLArr Suite (MIT)
+
+`metadata/wikidata.py` adapte l'interrogation de Wikidata, et plusieurs cas
+d'essai (`tests/test_ddlarr_cases.py`) adaptent ceux de
+[z-m-g/ddlarr-suite](https://github.com/z-m-g/ddlarr-suite) (commit 76e9982) ;
+détail dans [docs/ETUDE-DDLARR.md](docs/ETUDE-DDLARR.md).
+
+```
+Copyright (c) 2024 z-m-g
+```
+
+Licence MIT, dont le texte figure à la première section.
+
+## Wikidata
+
+Les titres obtenus à l'exécution viennent de [Wikidata](https://www.wikidata.org)
+(données sous CC0), interrogé selon sa politique d'agent utilisateur.
+
 ## Dépendances Python distribuées dans l'image
 
 Versions verrouillées dans `uv.lock`, non modifiées. Le texte complet de chaque

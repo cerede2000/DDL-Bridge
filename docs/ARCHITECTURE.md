@@ -121,6 +121,12 @@ et les compatibilités 1.0/1.1. Les changements additionnels doivent être
 compatibles, documentés et testés. Ne pas promettre un symbole ou une capacité
 que le registre ne livre pas effectivement.
 
+Depuis la 0.9.0 (SDK 1.3), le noyau publie aussi les fonctions de nommage, et
+fournit les titres (TMDB, Wikidata, Cinemeta, isolées les unes des autres) par
+`query.media`. Les sources sont interrogées en parallèle sous une échéance
+commune ; l'échec d'une source ne touche qu'elle, et les appels identiques sont
+partagés.
+
 ### 4.1 HTTP, sessions et renderer
 
 - Client HTTP filtré du noyau, isolation instance/compte/origine, génération de

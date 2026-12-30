@@ -52,11 +52,21 @@ cache sont séparées par langue.
 | Source | Ce qu'elle donne |
 |---|---|
 | TMDB (clé facultative) | titre par langue et région, titre original, titre anglais, alias |
+| Wikidata (sans clé, 0.9.0) | titre original, titres français et anglais, alias ; **sans région** (`fr`, jamais `fr-FR`) |
 | Cinemeta (sans clé) | un seul nom, en anglais ; **aucune traduction** (vérifié : les paramètres de langue sont ignorés) |
 | aucune | le titre tel que demandé |
 
-**Sans clé TMDB, `fr-FR` ne traduit donc rien** pour les recherches par
-identifiant : la recherche marche, avec le titre de Cinemeta.
+L'ordre est TMDB, puis Wikidata si TMDB est absent, en panne ou incomplet, puis
+Cinemeta s'il manque encore le titre ou l'année. Une source moins fiable ne fait
+que compléter la précédente ; la panne de l'une n'empêche pas les autres ; une
+réponse amputée n'est gardée que cinq minutes. `METADATA_BUDGET_SECONDS` (8)
+borne l'ensemble. Wikidata n'est interrogé que par identifiant IMDb ou TMDB ;
+s'il désigne deux éléments ou un autre type, la réponse est ignorée.
+
+**Sans clé TMDB**, la traduction vient de Wikidata : une œuvre qui n'y a pas de
+libellé français est cherchée sous ses titres original et anglais. Couper
+Wikidata : `METADATA_WIKIDATA_ENABLED=false`. Son contact peut être donné dans
+`WIKIDATA_USER_AGENT` (politique de Wikimedia).
 
 `TMDB_LANGUAGE`, facultative, fixe la langue demandée à TMDB ; absente, c'est
 `DDL_SEARCH_LANGUAGE`. La préférence d'un fournisseur reste servie par les

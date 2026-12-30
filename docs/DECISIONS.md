@@ -248,3 +248,18 @@ consultables ; elles ne priment pas sur la cible.
 | D116 | HLS à segments relatifs à travers un proxy d'AIOStreams : responsabilité d'AIOStreams ; aucune compensation dans le Bridge, correction à proposer en amont sur accord. | Constaté avec les vrais composants ([STREAM.md](STREAM.md)). |
 | D117 | Version 0.8.1, SDK 1.2 inchangé, aucune migration ; aucune image sans accord. | Version corrective ; rien de publié n'est réécrit. |
 
+## D118 à D128 — noyau 0.9.0 (réutilisation de DDLArr, SDK, parallélisation)
+
+| # | Décision | Raison |
+|---|---|---|
+| D118 | Titres : TMDB, puis Wikidata, puis Cinemeta, chacune isolée ; une source moins fiable ne fait que compléter ; un identifiant contradictoire écarte sa réponse. | La panne de TMDB empêchait le repli. |
+| D119 | Réponse amputée par une panne gardée 5 min ; rien trouvé : rien de gardé. Wikidata par identifiant seulement, ambiguïté refusée, langue sans région (`fr`). | Une panne n'est pas une absence durable ; rien n'est inventé. |
+| D120 | `tmdbid` reste annoncé seulement avec une clé TMDB. | La couverture TMDB de Wikidata est partielle : les Arr préféreraient `tmdbid` à `imdbid`. |
+| D121 | SDK 1.3 : fonctions de nommage publiées, `release_from_name` déplacée (l'ancien import reste). **Évolution de contrats testés** : la mineure refusée par les essais passe de 1.3 à 1.4. | Les plugins ne doivent pas les recopier. |
+| D122 | Titres comparés par `title_key` (égalité seule) ; l'identité d'édition garde `normalize_title`. Pas de ressemblance approximative. | « LArnacoeur » était refusé ; Levenshtein accepte d'autres œuvres ; les GUID ne changent pas. |
+| D123 | `year` est lu mais non annoncé ; l'année de l'identifiant prime. | Ni Prowlarr ni les Arr ne le transmettent. |
+| D124 | `SEARCH_BUDGET_SECONDS` est l'échéance commune ; chaque source a le minimum de son délai et de ce budget ; une exception ne touche que sa source. | Une exception hors de l'appel faisait échouer toute la recherche. |
+| D125 | Appels identiques partagés (recherche, résolution, métadonnées) ; un demandeur qui part ne relance rien ; les liens portent la configuration qui les a produits. | Doubles appels à la source et liens d'une configuration rechargée. |
+| D126 | Pas de nouvelle interface de résolution : la façade SDK 1.2 (`Candidate`, `context.debrid`) suffit. | Une seule chaîne de résolution. |
+| D127 | Anime, ebooks, magazines, bandes dessinées, autres débrideurs Stream : étude en roadmap seulement. | Demande. |
+| D128 | Version 0.9.0, aucune migration de base ; le cache de métadonnées change de format ; aucune image sans accord. | |

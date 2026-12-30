@@ -1,5 +1,33 @@
 # Journal des versions
 
+## 0.9.0 — 2026-12-30 (candidate, non publiée)
+
+SDK `1.3` (les plugins 1.0 à 1.2 fonctionnent sans changement), aucune migration
+de base. Étude et reprises de DDLArr : [docs/ETUDE-DDLARR.md](docs/ETUDE-DDLARR.md).
+
+### Changements de comportement à connaître
+- **Wikidata** complète ou remplace TMDB, sans clé, par défaut
+  (`METADATA_WIKIDATA_ENABLED=false` pour le couper). Le Bridge joint donc
+  `query.wikidata.org` avec l'identifiant de l'œuvre demandée.
+- Des titres écrits autrement sont acceptés (apostrophe collée, trait d'union,
+  « Rocky 2 » pour « Rocky II ») ; aucune ressemblance approximative.
+- `year` est lu par la sortie Newznab (non annoncé).
+- `SEARCH_BUDGET_SECONDS` borne la recherche entière, pas seulement chaque source.
+- Le cache des métadonnées est reconstruit (nouveau format).
+
+### Ajouté
+- SDK 1.3 : `release_from_name`, `parse_release`, `parse_episode`, `parse_size`,
+  `title_key` et les autres fonctions de nommage
+  ([docs/PLUGINS-SDK13.md](docs/PLUGINS-SDK13.md)).
+- `METADATA_BUDGET_SECONDS`, `WIKIDATA_USER_AGENT`, `WIKIDATA_URL`.
+
+### Corrigé
+- Une erreur TMDB empêchait le repli sur Cinemeta.
+- Une exception hors de l'appel à une source faisait échouer toute la recherche.
+- Deux remises simultanées du même lien appelaient deux fois la source.
+- Des liens obtenus avant un rechargement pouvaient resservir pendant 5 min.
+- « Blade Runner 2049 » sans année était lu comme un titre de 2049.
+
 ## 0.8.1 — 2026-12-30 (image `sha-565bd31`)
 
 Version corrective de la 0.8.0. SDK `1.2` inchangé, aucune migration de base.

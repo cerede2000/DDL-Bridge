@@ -220,6 +220,11 @@ puis déclarer l'instance avec `trusted: true`. Exemple complet :
 **Un plugin importé est du code de confiance, pas un bac à sable** : relisez-le.
 Aucune dépendance n'est installée automatiquement.
 
+## SDK 1.3
+
+Fonctions communes de nommage, titres sans région, parallélisme et délais :
+[PLUGINS-SDK13.md](PLUGINS-SDK13.md).
+
 ## SDK 1.1
 
 Ajouts facultatifs ; un plugin 1.0 fonctionne sans changement.
