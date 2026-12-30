@@ -41,13 +41,20 @@ source sont relus juste avant la redirection, y compris après une attente. Une
 adresse débloquée dont la taille diffère de celle constatée ou annoncée pour ce
 fichier est refusée (`fichier_different`).
 
+Quand la source renouvelle une adresse qui ne porte aucun nom de fichier, la
+nouvelle n'est acceptée que si elle est seule à correspondre et de la taille
+annoncée ; jamais pour un lien d'hébergeur. Une liste HLS n'a pas de taille :
+être la seule suffit, et le bridge ne peut pas voir qu'une source aurait changé
+de version sous la même release.
+
 ### En-têtes admis
 
 `User-Agent`, `Referer`, `Origin`, `Accept`, `Accept-Language`, en caractères
 imprimables, 512 au plus. `Referer` sans paramètres, fragment ni identifiants ;
 `Origin` sans chemin ; `Accept` et `Accept-Language` dans leur forme normale.
 Une valeur qui ressemble à un identifiant (`Bearer …`, `token=…`, jeton JWT,
-longue chaîne opaque) est refusée même sous un nom admis. Un profil peut refuser
+longue chaîne opaque) est refusée même sous un nom admis. Dans le chemin d'un
+`Referer`, les mots d'un titre à tirets sont jugés un par un. Un profil peut refuser
 toute source à en-tête (`playback_headers: false`, pour un lecteur qui ne sait
 pas les envoyer). **Tout autre en-tête** (cookie, `Authorization`, clé,
 jeton, `cf-clearance`…) rend la source indisponible : il n'est ni donné ni

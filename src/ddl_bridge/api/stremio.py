@@ -539,7 +539,7 @@ async def _on_demand(
     found = stream.known(link)
     # Une adresse reprise a pu être révoquée depuis : un octet le dit.
     if found is not None and not play.head and await stream.revoked(found):
-        stream.invalidate(link)
+        stream.invalidate(link, found)
         found = None
     if found is None and play.head:
         media = "application/octet-stream"
@@ -566,7 +566,7 @@ async def _on_demand(
             or play.another_size(found.size)
             or services.resolver.changed_file(play.item, candidate, found.size)
         ):
-            stream.invalidate(link)
+            stream.invalidate(link, found)
             return _refused("fichier_different")
     return _redirect(found.url)
 
@@ -658,10 +658,9 @@ async def _play(
             renewed = services.resolver._key(candidate) != link_key
             if renewed and not fresh:
                 continue
-            # Sans nom, rien ne le distingue d'un autre : il doit être le seul,
-            # et peser ce qui a été annoncé.
+            # Sans nom, rien ne le distingue d'un autre : il doit être le seul.
             unnamed = renewed and not _identity_name(candidate)
-            if unnamed and (len(same) > 1 or not current.size):
+            if unnamed and len(same) > 1:
                 continue
             found_again = True
             resolution = await services.resolver.resolve(item, candidate)
@@ -680,7 +679,14 @@ async def _play(
             # Un lien d'hébergeur sans nom ne se reconnaît qu'à son adresse.
             if hosted and unnamed:
                 continue
-            if current.another_size(resolution.size) or (unnamed and not resolution.size):
+            # Un fichier sans nom doit en plus peser ce qui a été annoncé ; une
+            # liste HLS n'a pas de taille, être la seule suffit alors.
+            unproven = (
+                unnamed
+                and resolution.state != ResolutionState.PLAYABLE_HLS
+                and not (current.size and resolution.size)
+            )
+            if current.another_size(resolution.size) or unproven:
                 refusal = "fichier_different"
                 continue
             answer = offer(

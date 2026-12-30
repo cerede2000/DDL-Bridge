@@ -33,6 +33,7 @@ ACCOUNT_SECONDS = 600.0  # compte refusé : plus rien avant ce délai
 DEFAULT_RETRY = 30.0
 IDENTITY_SECONDS = 900.0  # au-delà, le nom de compte lu n'est plus une preuve
 IDENTITY_RETRY = 60.0
+IDENTITY_MARGIN = 300.0  # relue avant l'échéance, pour tenir le temps d'une remise
 # Refus qui valent pour la clé entière. Les autres (compte non premium, serveur
 # refusé) ne visent que l'usage qui les a reçus.
 KEY_ERRORS = frozenset({"cle_absente", "cle_invalide", "cle_bloquee", "compte_suspendu"})
@@ -161,21 +162,23 @@ class DebridAccount:
     async def identity(self, wait: float = 5.0) -> str:
         """Empreinte du compte de cette clé, sinon "" s'il ne peut pas être lu.
         Des demandes simultanées partagent la même lecture, attendue ``wait``
-        secondes au plus ; elle continue et servira la suivante."""
-        if found := self.known_identity():
+        secondes au plus ; elle continue et servira la suivante. Une empreinte
+        proche de son échéance est relue : elle doit tenir le temps d'une remise."""
+        found = self.known_identity()
+        if found and self.clock() < self._identity_until - IDENTITY_MARGIN:
             return found
         if not self.configured or self.refusal("inspection"):
-            return ""
+            return found
         task = self._identity_flight
         if task is None or task.done():
             if self.clock() < self._identity_after:
-                return ""
+                return found
             self._identity_after = self.clock() + IDENTITY_RETRY
             task = self._identity_flight = asyncio.create_task(
                 self._read_identity(), context=Context()
             )
         done, _ = await asyncio.wait({task}, timeout=wait)
-        return task.result() if done else ""
+        return task.result() if done else self.known_identity()
 
     async def _read_identity(self) -> str:
         try:

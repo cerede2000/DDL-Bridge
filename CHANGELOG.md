@@ -1,5 +1,45 @@
 # Journal des versions
 
+## 0.8.1 — 2026-12-30 (candidate, image non publiée)
+
+Version corrective de la 0.8.0. SDK `1.2` inchangé, aucune migration de base.
+Bilan point par point : [docs/AUDIT-0.8.1.md](docs/AUDIT-0.8.1.md). La 0.8.0
+publiée (`sha-3448c6c`) n'est ni réécrite ni retirée.
+
+### Changements de comportement à connaître
+- La console distingue cinq états du compte : identique (constaté), identique
+  (déclaré), différent, constat périmé, inconnu. Une différence constatée
+  l'emporte sur la déclaration et reste retenue après un redémarrage, jusqu'à un
+  changement de clé, d'adresse de RDT, ou un nouveau constat.
+- Un constat trop ancien (RDT ou AllDebrid injoignables) n'autorise plus de
+  nouvelle remise.
+- Stream : `Cache-Control: private` partout, `no-store` dès que la réponse
+  porte des en-têtes, une adresse à paramètres ou un résultat partiel.
+- Stream : les **valeurs** d'en-têtes sont contrôlées, pas seulement les noms.
+  Nouveau réglage de profil `playback_headers` (vrai par défaut).
+- Stream : plus de `.mkv` inventé. Sans nom ni type connu, aucun nom de fichier
+  n'est annoncé et le lecteur est prévenu (`notWebReady`).
+- Une remise ne remplace plus un fichier par un autre : la taille annoncée est
+  signée dans le lien `/play`, et un lien sans nom n'est pas substitué.
+- Un service de vérification humaine n'est jamais chargé par le navigateur ;
+  la source est laissée dix minutes.
+- AllDebrid : une erreur HTTP n'est jamais un succès, une réponse incohérente
+  est refusée, et l'extension seule ne prouve plus qu'un fichier est une vidéo.
+
+### Corrigé
+- Appels en file envoyés après un 429 ; ancienne réponse effaçant un refus
+  récent ; `Retry-After` raccourci ; relevés de compte simultanés.
+- Déblocages différés sans demandeur poursuivis ; préparations non bornées ;
+  liste d'hébergeurs périmée qui autorisait encore.
+- Jeton révoqué pendant une résolution qui obtenait encore une redirection ou
+  une réponse.
+- Taille d'un pack publiée comme taille d'un épisode.
+- Treize défauts trouvés par la revue indépendante de la candidate.
+
+### Ajouté
+- Banc `lab/players/` : vrais AIOStreams, MediaFlow et ffmpeg, médias
+  synthétiques.
+
 ## 0.8.0 — 2026-12-30 (image `sha-3448c6c`)
 
 Le Bridge devient un indexeur seul ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),

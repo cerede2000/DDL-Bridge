@@ -42,6 +42,7 @@ _SECRET = re.compile(
     re.IGNORECASE,
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
+RANDOM_PART = 16
 _MIME_WORD = r"[A-Za-z0-9!#$&^_.+*-]+"
 _MEDIA_RANGE = rf"{_MIME_WORD}/{_MIME_WORD}(\s*;\s*[\w-]+=[\w.+-]+)*"
 _ACCEPT = re.compile(rf"{_MEDIA_RANGE}(\s*,\s*{_MEDIA_RANGE})*")
@@ -53,8 +54,13 @@ _ARCHIVE_EXT = re.compile(r"\.(rar|r\d\d|zip|7z|tar|gz|iso|img)$", re.IGNORECASE
 
 def _looks_random(run: str) -> bool:
     """Un titre en toutes lettres n'est pas un jeton : celui-ci mêle majuscules,
-    minuscules et chiffres."""
-    return all(any(test(c) for c in run) for test in (str.isupper, str.islower, str.isdigit))
+    minuscules et chiffres sans séparation. Les mots d'un titre à tirets sont
+    jugés un par un."""
+    return any(
+        len(part) >= RANDOM_PART
+        and all(any(test(c) for c in part) for test in (str.isupper, str.islower, str.isdigit))
+        for part in re.split(r"[-_]", run)
+    )
 
 
 def url_name(url: str) -> str:

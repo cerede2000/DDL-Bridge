@@ -70,8 +70,9 @@ joignable par AIOStreams ; les liens de lecture doivent l'être par le lecteur.
 Le bridge remet des adresses et, au besoin, des en-têtes sans secret.
 
 **N'appliquez pas le proxy d'AIOStreams à DDL Bridge** (*Proxied Addons* sans
-lui, ou proxy désactivé) : avec la v2.39.3, il casse le HLS à segments
-relatifs. Détail et cas vérifiés : [STREAM.md](STREAM.md).
+lui, ou proxy désactivé) : avec la v2.39.3, son proxy intégré comme MediaFlow
+piloté par lui cassent le HLS à segments relatifs (et le HLS à en-têtes).
+Détail et cas vérifiés avec les vrais composants : [STREAM.md](STREAM.md).
 
 ## Stremio
 

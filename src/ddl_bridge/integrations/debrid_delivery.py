@@ -387,6 +387,8 @@ class DebridDelivery:
                 if exc.code == "lien_expire":
                     self._pending.pop(key, None)
                 raise
+            finally:  # l'appel a pu attendre son tour : l'écart part de la réponse
+                pending.asked = self.clock()
             status, url = _number(data.get("status")), _text(data.get("link"))
             if status == 2 and url:
                 self._pending.pop(key, None)

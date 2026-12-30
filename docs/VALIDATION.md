@@ -105,6 +105,18 @@ L'évolution du 2026-12-29 n'a été essayée ni sur de vrais fournisseurs, ni
 avec un vrai débrideur ou lecteur Stremio, ni sur l'installation de
 l'utilisateur.
 
+## 0.8.1 : revue corrective
+
+Trois niveaux, à ne pas confondre. Détail : [AUDIT-0.8.1.md](AUDIT-0.8.1.md).
+
+| Point | Nature | Preuve |
+|---|---|---|
+| Comptes, quotas, réponses AllDebrid, contrat Stream, identité du fichier, rendu, bornes, métadonnées | **doubles** (faux AllDebrid, faux RDT, faux navigateur) | `test_review_081.py` |
+| Lecture et saut : HTTP, en-têtes, HLS relatif et absolu, adresse temporaire, redirection, HEAD | **composants réels** : bridge, AIOStreams 2.39.3, MediaFlow, ffmpeg ; médias synthétiques | `lab/players/run.py` |
+| Rendu par FlareSolverr | **composant réel**, faux sites sans Internet | `lab/recette_test.sh` |
+| Mise à jour depuis `sha-3448c6c` et retour arrière | **composants réels** (Docker), données synthétiques | `lab/compose_test.sh`, `lab/rollback_test.sh` |
+| AllDebrid réel, RDT Client de l'utilisateur, lecteur de l'utilisateur, plugins réels | **non vérifié** : recette du laboratoire utilisateur | [RECETTE-0.8.1.md](RECETTE-0.8.1.md) |
+
 ## Limites restantes par intégration
 
 **Débrideurs (AllDebrid, Real-Debrid)**

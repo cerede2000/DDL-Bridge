@@ -35,11 +35,11 @@ flowchart LR
 
 ## Versions
 
-La 0.8.0 (SDK 1.2) applique l'architecture ; elle est en revue et aucune image
-n'en est publiée. La 0.7.0 (`:sha-92cdd04`) contient encore le cache vidéo et
-MediaFlow. Pour un déploiement reproductible, utiliser un tag `sha-…` ou un
-digest vérifié. Mise à jour et retour arrière :
-[docs/RECETTE-0.8.0.md](docs/RECETTE-0.8.0.md).
+La 0.8.1 (SDK 1.2) est la candidate corrective : aucune image n'en est publiée.
+Dernière image publiée : la 0.8.0, `:sha-3448c6c`. La 0.7.0 (`:sha-92cdd04`)
+contient encore le cache vidéo et MediaFlow. Pour un déploiement reproductible,
+utiliser un tag `sha-…` ou un digest vérifié. Recette, mise à jour et retour
+arrière : [docs/RECETTE-0.8.1.md](docs/RECETTE-0.8.1.md).
 
 ## Essai rapide, sans aucun secret tiers
 
@@ -67,7 +67,8 @@ série Pioneer One (`tt1748166`).
 | Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
 | Débrideur et hébergeurs de RDT Client, découverts | [docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md) |
 | Remise Stream à AIOStreams | [docs/STREAM.md](docs/STREAM.md) |
-| Recette 0.8.0 et retour arrière | [docs/RECETTE-0.8.0.md](docs/RECETTE-0.8.0.md) |
+| Recette 0.8.1 et retour arrière | [docs/RECETTE-0.8.1.md](docs/RECETTE-0.8.1.md) |
+| Bilan de la revue corrective | [docs/AUDIT-0.8.1.md](docs/AUDIT-0.8.1.md) |
 | Diagnostic, secrets, sauvegarde, retour arrière | [docs/EXPLOITATION.md](docs/EXPLOITATION.md) |
 | Ce qui est vérifié, et ce qui ne l'est pas | [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Banc de test avec les vraies applications | [docs/LAB.md](docs/LAB.md) |

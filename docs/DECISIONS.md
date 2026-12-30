@@ -230,3 +230,21 @@ consultables ; elles ne priment pas sur la cible.
 | D103 | Adresses à paramètres et en-têtes de lecture : en mémoire seulement. Une adresse temporaire sans paramètres reste en cache jusqu'à son échéance, comme avant. | Ils valent souvent un jeton ; la base et ses sauvegardes n'en ont pas besoin. |
 | D104 | Une version sans aucun fichier lisible ne compte pas dans les limites de la réponse Stream. | Des archives bien classées masquaient la seule version lisible. |
 | D105 | Une adresse de débrideur reprise est sondée d'un octet, puis débloquée de nouveau si elle est révoquée. | Éviter de rediriger vers un lien mort sans débloquer à chaque demande. |
+
+## D106 à D117 — revue corrective de la 0.8.0 (0.8.1)
+
+| # | Décision | Raison |
+|---|---|---|
+| D106 | Cinq états du compte (constaté, déclaré, différent, périmé, inconnu) ; seuls les deux premiers autorisent une nouvelle remise. | Une déclaration ou un ancien constat masquait un écart. |
+| D107 | Une différence constatée (entre comptes AllDebrid) est écrite en base, liée à la clé et à l'adresse de RDT, recontrôlée juste avant l'envoi, et abandonnée si la découverte est coupée. | Elle disparaissait au redémarrage, et pouvait apparaître entre le choix et l'envoi. |
+| D108 | Tous les appels AllDebrid passent par le compte : file, délai, refus et `Retry-After` relus après l'attente ; un succès ancien n'efface pas un refus plus récent ; un délai annoncé n'est jamais raccourci. | Une demande en file partait après le refus. |
+| D109 | Une erreur HTTP n'est jamais un succès ; types et codes vérifiés strictement ; une vidéo se reconnaît au type annoncé ou aux premiers octets (1 Kio), pas à l'extension. | Des réponses incohérentes étaient acceptées. |
+| D110 | En-têtes remis : valeurs contrôlées (jetons opaques et segments aléatoires refusés) ; `playback_headers` par profil. | Un nom autorisé pouvait porter un secret, et tous les lecteurs n'appliquent pas `proxyHeaders`. |
+| D111 | Réponses Stream `private` ; `no-store` avec en-têtes, paramètres ou résultat partiel. **Évolution d'un contrat testé** : deux essais de `Cache-Control` mis à jour avec la raison. | Une réponse par profil n'a rien à faire dans un cache partagé. |
+| D112 | Aucun conteneur ni nom inventé : inconnu reste inconnu. | Un `.mkv` déduit du nom de release mentait au lecteur. |
+| D113 | La taille annoncée est signée dans le lien `/play` ; une adresse renouvelée sans nom n'est acceptée que si elle est seule à correspondre et de même taille (HLS, sans taille : seule à correspondre) ; jamais pour un hébergeur. Les anciens liens restent lisibles, sauf un lien direct sans nom renouvelé. | Le fichier choisi devait être le fichier remis. |
+| D114 | Un service de vérification humaine n'est pas chargé ; la source est laissée dix minutes. | Ne jamais traiter un CAPTCHA, et ne pas insister. |
+| D115 | Travaux sans demandeur abandonnés, préparations et attentes bornées, liste d'hébergeurs périmée sans effet. | Robustesse. |
+| D116 | HLS à segments relatifs à travers un proxy d'AIOStreams : responsabilité d'AIOStreams ; aucune compensation dans le Bridge, correction à proposer en amont sur accord. | Constaté avec les vrais composants ([STREAM.md](STREAM.md)). |
+| D117 | Version 0.8.1, SDK 1.2 inchangé, aucune migration ; aucune image sans accord. | Version corrective ; rien de publié n'est réécrit. |
+

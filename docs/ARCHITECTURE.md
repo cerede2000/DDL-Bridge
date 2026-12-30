@@ -7,9 +7,9 @@ toute demande antérieure de cache vidéo 4K, de relais de flux, de proxy média
 ou d'intégration directe de MediaFlow. Les fonctionnalités de la candidate
 0.7.0 ne sont pas automatiquement conformes à cette cible.
 
-**État : appliquée par la 0.8.0 (branche noyau, non fusionnée).** Ce qui reste
-non vérifié est listé dans [VALIDATION.md](VALIDATION.md) ; décisions
-d'application D94 à D100.
+**État : appliquée par la 0.8.0, consolidée par la 0.8.1 (branche noyau, non
+fusionnée).** Ce qui reste non vérifié est listé dans
+[VALIDATION.md](VALIDATION.md) ; décisions d'application D94 à D117.
 
 Branche de référence documentaire : `docs/architecture-reference-indexeur-seul`,
 issue de la tête de la PR [#3](https://github.com/cerede2000/DDL-Bridge/pull/3)

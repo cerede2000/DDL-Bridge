@@ -412,6 +412,10 @@ class RenderService:
 
     def forget(self, provider: str) -> None:
         self.usage.pop(provider, None)
+        self.confirmed(provider)
+
+    def confirmed(self, provider: str) -> None:
+        """Lève la mise à l'écart qui suit une vérification humaine."""
         for key in [k for k in self.verifications if k[0] == provider]:
             del self.verifications[key]
 

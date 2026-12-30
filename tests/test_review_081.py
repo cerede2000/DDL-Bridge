@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -13,10 +14,12 @@ from conftest import catalog_provider, start_server
 from ddl_bridge.integrations.alldebrid import AllDebridClient, AllDebridError
 from ddl_bridge.integrations.debrid_account import DebridAccount
 from ddl_bridge.net.http import parse_retry_after
+from ddl_bridge.sdk import InteractionRequired
 from ddl_bridge.testing.debrid_server import File
 from test_capabilities import native
 from test_debrid_wiring import debrid, one, plugin, search, settings  # noqa: F401
-from test_rdt import process
+from test_interaction_sessions import SIGNAL
+from test_rdt import process, release
 from test_stream import LINK, film, offer, stream_settings
 from test_stream import Debrid as HosterDebrid
 
@@ -794,4 +797,162 @@ async def test_the_identity_is_not_waited_for_forever():
 
     shared = account(Stuck())
     assert await asyncio.wait_for(shared.identity(wait=0.05), 1) == ""
+    await shared.close()
+
+
+# -- contre-revue des corrections -------------------------------------------
+
+
+async def test_another_debrid_account_name_is_not_compared(bridge_factory, tmp_path, rdt, debrid):  # noqa: F811
+    bridge = await bridge_factory([plugin(tmp_path, one(debrid))], **settings(debrid, rdt))
+    services = bridge.services
+    policy = await services.download_policy()
+    other = replace(services.capabilities.current(), provider="realdebrid", account="autre")
+    services._account_checked(policy, other, "empreinte")
+    assert not services._accounts_differ
+
+
+async def test_without_discovery_a_past_difference_is_dropped(
+    bridge_factory,
+    tmp_path,
+    rdt,
+    debrid,  # noqa: F811
+):
+    rdt.user_name = "un-autre-compte"
+    values = settings(debrid, rdt, debrid_inspection_same_account_as_rdt=True)
+    first = await bridge_factory([plugin(tmp_path, one(debrid))], **values)
+    assert (await first.services.download_policy()).account_check == "different"
+    second = await bridge_factory([plugin(tmp_path, one(debrid))], **values, rdt_discovery="off")
+    assert (await second.services.download_policy()).account_check == "declared"
+
+
+def test_a_hyphenated_title_in_a_referer_is_not_a_token():
+    from ddl_bridge.resolve.stream_offer import playback_headers
+
+    page = "https://site.example/film/Le-Comte-De-Monte-Cristo-2024-FRENCH-1080p"
+    assert playback_headers({"Referer": page}) == {"Referer": page}
+
+
+async def test_a_revoked_address_forgets_only_itself(player):
+    bridge, fake = player
+    url = await offer(bridge)
+    stream = bridge.services.stream
+    assert (await bridge.client.get(url)).status_code == 302
+    forgotten = []
+    original = stream.invalidate
+
+    def invalidate(link, only=None):
+        forgotten.append(only)
+        original(link, only)
+
+    stream.invalidate = invalidate
+    fake.state.expire(LINK)
+    await bridge.client.get(url)
+    assert forgotten and None not in forgotten
+
+
+async def test_a_renewed_playlist_that_is_alone_is_still_served(bridge_factory, tmp_path):
+    class Playlist(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = b"#EXTM3U\n#EXT-X-VERSION:3\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server, url = start_server(Playlist)
+    try:
+        bridge = await direct(
+            bridge_factory, tmp_path, f"{url}/first/play", expires_at=4_000_000_000
+        )
+        (stream,) = await bridge.streams(FILM)
+        path = stream["url"].removeprefix("http://bridge.test")
+        resolver = bridge.services.resolver
+        original = resolver.candidates
+
+        async def renewed(item, *, fresh=False):
+            return [
+                c.model_copy(update={"url": f"{url}/second/play"})
+                for c in await original(item, fresh=fresh)
+            ]
+
+        resolver.candidates = renewed
+        response = await bridge.client.get(path)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert response.headers.get("location") == f"{url}/second/play"
+
+
+async def test_a_confirmed_verification_lets_the_page_be_tried_again(
+    bridge_factory, tmp_path, monkeypatch
+):
+    config = catalog_provider(tmp_path, [release()], domains=["example.test"])
+    bridge = await bridge_factory([config])
+    services = bridge.services
+    instance = services.registry.get("catalogue")
+    confirmed = []
+
+    async def search(*args):
+        raise InteractionRequired(SIGNAL)
+
+    async def resolve_host(*args):
+        return ["93.184.216.34"]
+
+    class Renderer:
+        def confirmed(self, provider):
+            confirmed.append(provider)
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("ddl_bridge.net.safety.resolve_host", resolve_host)
+    monkeypatch.setattr(instance.provider, "search", search)
+    monkeypatch.setattr(instance.provider, "resume_search", search, raising=False)
+    await bridge.items(t="movie", q="Film")
+    (row,) = services.interactions.list()
+    services.renderer = Renderer()
+    data = {"id": row["id"], "generation": row["generation"]}
+    opened = await bridge.client.post(
+        "/admin/api/interactions/resume", json=data, headers={"X-Api-Key": "admin-key"}
+    )
+    assert opened.status_code == 200
+    await services.retry_before(row["id"])
+    assert confirmed == ["catalogue"]
+
+
+async def test_a_delayed_file_waits_from_the_answer_not_the_question(player):
+    bridge, fake = player
+    fake.state.files[LINK] = File(delayed=50)
+    await offer(bridge)
+    stream = bridge.services.stream
+    await stream.ensure()
+    now = [100.0]
+    original = stream._call
+
+    async def slow(operation, *args):
+        result = await original(operation, *args)
+        if operation == stream.client.delayed:
+            now[0] += 6  # la question a attendu son tour avant de partir
+        return result
+
+    stream._call, stream.clock, stream.delayed_wait = slow, lambda: now[0], 0
+    for _ in range(2):
+        with pytest.raises(Exception) as caught:
+            await stream.unlock(LINK)
+        assert caught.value.code == "preparation_en_cours"
+    assert fake.calls("/v4/link/delayed") == 1
+
+
+async def test_an_identity_is_read_again_before_it_expires():
+    clock, users = Clock(), Users()
+    shared = account(users, clock)
+    await shared.identity()
+    clock.now += 890
+    assert await shared.identity()
+    assert users.calls == 2
     await shared.close()

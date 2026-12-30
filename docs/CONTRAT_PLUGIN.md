@@ -1,8 +1,40 @@
 # Contrat pour l'agent d'un plugin : rendu et reprise sur la même page
 
-Noyau : DDL Bridge **0.8.0**, SDK **`1.2`**. Aucune signature du SDK n'a changé
+Noyau : DDL Bridge **0.8.1**, SDK **`1.2`**. Aucune signature du SDK n'a changé
 depuis la 0.4.0 ; la 1.2 ajoute trois valeurs de `capabilities`, `context.debrid`
 et `Candidate.kind`. Un plugin 1.0 ou 1.1 n'a rien à changer.
+
+## Ce que la 0.8.1 change pour un plugin
+
+Aucune signature ne change et un plugin existant démarre sans modification. Pour
+que la sortie Stream reste complète et stable :
+
+| Attendu du plugin | Sinon |
+|---|---|
+| `filename` **et** `size` sur chaque candidat direct | une adresse renouvelée par `resolve()` sans nom n'est acceptée que si elle est la seule à correspondre et de même taille (la seule suffit pour du HLS) |
+| Des tailles cohérentes entre `search` et `resolve()` | à plus de 12 % d'écart avec la taille annoncée au lecteur, la remise est refusée : c'est un autre fichier |
+| Une extension réelle dans le nom, ou `Resolution.content_type` | aucun nom n'est annoncé, le lecteur est prévenu |
+| Valeurs d'en-têtes ordinaires, sans jeton (`Referer` : une page, pas un chemin signé) | `entetes_non_transmissibles` |
+| Un `retry_after` transmis tel quel | — le noyau ne le raccourcit pas |
+
+- Une page qui charge un service de vérification humaine rend
+  `human_verification` ; la levée attendue reste `InteractionRequired`. La source
+  est alors laissée dix minutes, ou jusqu'à la confirmation faite dans la
+  console : ne pas la relancer dans le plugin.
+- Cas de recette à conserver côté plugin : JSON direct, page JavaScript permise,
+  renderer indisponible, vérification (422), 401, 403, 429, JSON invalide, échec
+  partiel. Les doubles de `ddl_bridge.testing` suffisent ; aucun site réel.
+
+Exemple, sans modifier le dépôt d'un autre agent :
+
+```python
+Candidate(
+    url="https://media.example/serie/episode.mkv",
+    filename="Serie.S01E02.1080p.WEB.mkv",
+    size=1_503_238_553,
+    headers={"User-Agent": "MonPlugin/1.0"},
+)
+```
 
 ## Ce que la 0.8.0 change pour un plugin
 

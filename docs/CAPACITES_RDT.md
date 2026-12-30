@@ -47,8 +47,14 @@ la mesure où deux comptes ne partagent pas un nom.
 
 Le nom lu sur RDT disparaît dès qu'un relevé échoue et au plus tard après deux
 périodes de relevé (10 min au moins) ; celui de la clé de préqualification vaut
-15 minutes, et s'efface si la clé est refusée. Une différence observée reste
-retenue jusqu'à l'observation contraire.
+15 minutes, est relu cinq minutes avant son échéance et s'efface si la clé est
+refusée. Les noms ne sont comparés que si le débrideur de RDT est AllDebrid.
+
+Une différence observée reste retenue, redémarrage compris, jusqu'à
+l'observation contraire. Si RDT cesse d'annoncer son nom après la correction,
+elle se lève de trois façons : changer la clé de préqualification, changer
+l'adresse de RDT, ou démarrer avec `RDT_DISCOVERY=off` (la déclaration vaut
+alors seule).
 
 ## Débrideurs
 

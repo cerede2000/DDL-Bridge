@@ -160,7 +160,8 @@ doit joindre Internet). Cette variante n'a pas été essayée à travers le filt
   DataDome) n'est jamais chargé. Une page qui le demande est refusée
   (`interaction_required`), même si le reste semble complet, et l'hôte n'est plus
   présenté au service de rendu pendant 10 minutes
-  (`verification_humaine_recente`). Exception : une instance de recette à clés
+  (`verification_humaine_recente`). Confirmer l'intervention dans la console
+  lève cette attente. Exception : une instance de recette à clés
   d'essai.
 - FlareSolverr sait passer certains défis Cloudflare de lui-même : quand il dit
   l'avoir fait (« Challenge solved! »), **le résultat est jeté** et la source est

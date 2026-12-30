@@ -313,7 +313,11 @@ class Services:
         """Le compte de préqualification est-il celui de RDT ? D'après ce que
         chacun annonce ; à défaut, sur déclaration de l'administrateur, qui ne
         prévaut jamais sur une différence observée."""
-        theirs = caps.account if caps else ""
+        # La préqualification est AllDebrid : le nom annoncé par RDT pour un autre
+        # débrideur ne se compare pas.
+        theirs = caps.account if caps and caps.provider == "alldebrid" else ""
+        if caps is None:  # découverte coupée : plus rien ne pourrait l'infirmer
+            self._remember_difference(False)
         if mine and theirs:
             self._remember_difference(mine != theirs)
             check = "different" if mine != theirs else "same"
@@ -328,6 +332,11 @@ class Services:
         else:
             check = "unknown"
         return replace(policy, account_check=check)
+
+    def _confirmed(self, provider: str) -> None:
+        """Une personne a fait la vérification : la page peut être rendue de nouveau."""
+        if self.renderer is not None:
+            self.renderer.confirmed(provider)
 
     def handoff_refusal(self, links: list[str]) -> str:
         """Juste avant l'envoi, sans appel : la politique du moment accepte-t-elle
@@ -513,6 +522,7 @@ class Services:
             request = self.interactions.claim_before(ident, fp)
             if request is None:
                 return
+            self._confirmed(instance.id)
             success = False
             try:
                 asking = self.profiles.get(row["profile"])
@@ -640,6 +650,7 @@ class Services:
                     continue
                 if resume is not None:
                     resumes[member.id] = resume
+                    self._confirmed(instance.id)
             eligible.append(member)
         with profile_allows(profile):
             result = await self.resolver.qualify(
