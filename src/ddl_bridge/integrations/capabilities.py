@@ -385,7 +385,12 @@ class CapabilityService:
         if native.status in ("rate_limited", "provider_unavailable") and not native.listing.hosters:
             raise DiscoveryError(native.status, known=native)
         if native.status == "discovery_unsupported" and native.provider:
-            listing = await self._public(native.provider)
+            try:
+                listing = await self._public(native.provider)
+            except DiscoveryError as exc:
+                # Sans la liste, rester sur CE débrideur, sans les hébergeurs d'un autre.
+                known = replace(native, listing=HosterList())
+                raise DiscoveryError(exc.status, exc.retry_after, known) from None
             return replace(native, status="available", listing=listing)
         return native
 

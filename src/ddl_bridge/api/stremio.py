@@ -11,7 +11,9 @@ import secrets
 import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
@@ -498,9 +500,15 @@ class _Play:
         return self.request.method == "HEAD"
 
     def alive(self) -> bool:
-        return self.services.tokens.active(
-            self.token_ref, self.profile.id
-        ) and self.services.engine.admits(self.profile, self.item, output="stream")
+        """Relu à chaque fois : jeton, profil et release ont pu être retirés."""
+        services = self.services
+        if not services.tokens.active(self.token_ref, self.profile.id):
+            return False
+        profile = services.profiles.get(self.profile.id)
+        item = services.engine.load(self.item.id)
+        if profile is None or item is None:
+            return False
+        return services.engine.admits(profile, item, output="stream")
 
     async def serve(self, source: Source, renew: Renew, content_type: str) -> Response:
         assert self.services.cache is not None
@@ -529,6 +537,7 @@ async def _on_demand(play: _Play, link: str, filename: str) -> Response:
     services = play.services
     stream = services.stream
     assert stream is not None
+    await stream.ensure()
     found = stream.known(link)
     if found is None and play.head:
         media = "video/mp4" if _WEB_READY.search(filename) else "video/x-matroska"
@@ -540,6 +549,9 @@ async def _on_demand(play: _Play, link: str, filename: str) -> Response:
             found = await stream.unlock(link)
         except StreamError as exc:
             return _refused(exc.code, exc.retry_after)
+    async with services.configuration.read():
+        if not play.alive():  # le déblocage a pu durer
+            return Response(status_code=404)
     # Jamais un autre fichier à la place de celui qui a été choisi.
     if (
         await services.resolver.other_edition(play.item, found.filename)
@@ -573,7 +585,8 @@ async def _direct(play: _Play, candidate: Candidate, url: str) -> Response:
     """Source HTTP progressive lue à travers le cache."""
     services = play.services
     instance = services.registry.get(play.item.release.provider)
-    assert instance is not None
+    if instance is None:
+        return Response(status_code=404)
     http = services.resolver._probe_client(instance)
 
     async def source(address: str) -> Source | None:
@@ -607,7 +620,10 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
     activé. Chaque demande autorisée est comptée, sans adresse ni titre."""
     services: Services = request.app.state.services
     trace: dict[str, str] = {}
-    response = await _play(services, opaque, request, trace)
+    async with services.configuration.read():
+        outcome = await _play(services, opaque, request, trace)
+    # Déblocage et sondes, qui peuvent durer, se font hors de la barrière.
+    response = outcome if isinstance(outcome, Response) else await outcome()
     if not trace:
         return response  # accès refusé : rien n'est retenu
     ident = secrets.token_hex(4)
@@ -636,7 +652,7 @@ async def play(opaque: str, filename: str, request: Request) -> Response:
 
 async def _play(
     services: Services, opaque: str, request: Request, trace: dict[str, str]
-) -> Response:
+) -> Response | Callable[[], Awaitable[Response]]:
     try:
         encoded, signature = opaque.rsplit(".", 1)
         payload = urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
@@ -695,8 +711,8 @@ async def _play(
                 and (_identity_name(candidate) or services.resolver._key(candidate) == link_key)
                 and not _names_another_episode(resolution.url, episode)
             ):
-                await services.stream.ensure()
-                return await _on_demand(
+                return partial(
+                    _on_demand,
                     play_request(candidate, identity, link_key),
                     resolution.url,
                     _hoster_name(candidate, resolution.url, release.name),
@@ -709,6 +725,6 @@ async def _play(
             ):
                 if _through_cache(services, resolution):
                     current = play_request(candidate, identity, link_key)
-                    return await _direct(current, candidate, resolution.url)
+                    return partial(_direct, current, candidate, resolution.url)
                 return RedirectResponse(resolution.url, status_code=302)
     return _refused(refusal) if refusal else Response(status_code=404)

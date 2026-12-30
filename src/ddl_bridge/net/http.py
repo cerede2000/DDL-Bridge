@@ -27,7 +27,9 @@ log = logging.getLogger("ddl_bridge.net.http")
 
 USER_AGENT = f"ddl-bridge/{__version__}"
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
-_SAFE_CROSS_ORIGIN = frozenset({"accept", "accept-language", "user-agent", "range"})
+_SAFE_CROSS_ORIGIN = frozenset(
+    {"accept", "accept-encoding", "accept-language", "user-agent", "range"}
+)
 
 
 class FetchError(Exception):

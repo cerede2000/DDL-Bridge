@@ -485,7 +485,7 @@ class Services:
         """La release et ses éditions identiques chez d'autres fournisseurs ;
         vide si le profil ou ses fournisseurs ne l'admettent plus.
         """
-        if not self.engine.admits(profile, item):
+        if not self.engine.admits(profile, item, output="download"):
             return []
         rows = self.db.fetchall(
             "SELECT id FROM releases WHERE media_type = ? AND season IS ? AND superseded = 0 "
@@ -503,7 +503,8 @@ class Services:
         stored = [
             s
             for row in rows
-            if (s := self.engine.load(row["id"])) and self.engine.admits(profile, s)
+            if (s := self.engine.load(row["id"]))
+            and self.engine.admits(profile, s, output="download")
         ]
         # Le primaire reste la référence, même si sa position a changé en base.
         stored = [item, *(s for s in stored if s.id != item.id)]
@@ -523,7 +524,7 @@ class Services:
             return [], "profil_supprime"
         if item.superseded:
             return [], SUBSTITUTED
-        if not self.engine.admits(profile, item):
+        if not self.engine.admits(profile, item, output="download"):
             return [], "hors_profil"
         policy = await self.download_policy()
         if not policy.allowed:
@@ -617,7 +618,8 @@ class Services:
             return "profil_supprime"
         if item.superseded:
             return SUBSTITUTED
-        return "" if self.engine.admits(profile, item) else "hors_profil"
+        admitted = self.engine.admits(profile, item, output="download")
+        return "" if admitted else "hors_profil"
 
     async def notify(self, title: str) -> None:
         """Notification privée unique, sans URL ni lien."""

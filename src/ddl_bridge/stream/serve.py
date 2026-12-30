@@ -118,7 +118,12 @@ async def serve(
     alive: Callable[[], bool] | None = None,
 ) -> Response:
     size, tag = found.size, etag(found)
+    # Jamais un type que le navigateur exécuterait sur l'origine de la console.
+    if not (content_type.startswith("video/") or content_type == "application/octet-stream"):
+        content_type = "video/x-matroska"
     headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
         "Accept-Ranges": "bytes",
         "ETag": tag,
         "Cache-Control": "private, no-store",

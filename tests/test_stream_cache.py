@@ -228,7 +228,7 @@ async def origin(debrid):  # noqa: F811
     debrid.state.files[LINK] = File(size=SIZE)
     http = SafeHttp(HostPolicy(None, frozenset({"127.0.0.1"})), DomainLimiter(8))
 
-    def source(validator: str = '"v1"') -> Source:
+    def source(validator: str = f'"{SIZE}-0"') -> Source:  # l'ETag du faux CDN
         token = debrid.state.token(LINK)
         return Source(f"{debrid.url}/dl/{token}/{NAME}", SIZE, http, validator)
 
@@ -268,13 +268,13 @@ async def test_complete_blocks_survive_a_restart_and_partial_ones_do_not(origin,
     kept = sorted(p.name for p in found.path.glob("*.blk"))
     assert len(kept) >= 3
     (found.path / "7.part").write_bytes(b"coupure")
-    (found.path / "6.blk").write_bytes(b"tronque")
+    (found.path / kept[-1]).write_bytes(b"tronque")
     stranger = cache.directory / "ne-pas-toucher"
     stranger.mkdir()
 
     again = block_cache(tmp_path)
-    assert again.status()["blocks"] == len(kept) - (1 if "6.blk" in kept else 0)
-    assert not list(found.path.glob("*.part")) and not (found.path / "6.blk").exists()
+    assert again.status()["blocks"] == len(kept) - 1
+    assert not list(found.path.glob("*.part")) and not (found.path / kept[-1]).exists()
     assert stranger.is_dir()  # rien d'autre que ses propres répertoires
     reopened = await again.open("film", origin(), renew_never)
     assert await read(again, reopened, 0, 99) == expected(0, 99)

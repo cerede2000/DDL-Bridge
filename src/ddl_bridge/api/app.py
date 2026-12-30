@@ -146,7 +146,9 @@ def create_app(services: Services) -> FastAPI:
         # L'ouverture du navigateur prend la barrière elle-même, sans la garder
         # pendant le lancement de Chromium ; l'essai du rendu ne lit aucune
         # configuration rechargeable et peut durer.
-        if request.scope["path"] in (
+        # La lecture prend la barrière le temps de ses contrôles seulement : un
+        # déblocage peut durer et ne doit pas bloquer un rechargement.
+        if request.scope["path"].startswith("/play/") or request.scope["path"] in (
             "/healthz",
             "/readyz",
             "/admin/api/interactions/browser/open",

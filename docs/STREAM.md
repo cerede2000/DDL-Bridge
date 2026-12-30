@@ -37,7 +37,9 @@ journaux ni dans la console. Sans fichier de clé, le Stream AllDebrid reste
 
 Le cache ne démarre pas si le dossier n'est pas utilisable ou si l'espace libre
 est sous la réserve ; la console dit pourquoi et la lecture se fait sans cache.
-Rien n'est préalloué.
+Rien n'est préalloué. Il n'efface que des répertoires qui ne contiennent que ses
+propres fichiers. Quand un bloc ne peut pas être gardé (disque plein, erreur
+d'écriture), la lecture d'avance du fichier est suspendue 30 s.
 
 ## Ce qui se passe
 
@@ -125,6 +127,9 @@ lectures de la console, avec une référence de session qui n'est pas le jeton.
 
 ## Limites connues
 
+- Une source sans `ETag` ni `Last-Modified`, dont le fichier serait remplacé à
+  la même adresse par un fichier de même taille, n'est revérifiée (échantillon)
+  que toutes les 10 minutes.
 - Sans cache, le bridge redirige : si l'adresse expire pendant la lecture, c'est
   au lecteur de rouvrir l'adresse du bridge.
 - Le débit n'est bridé que si `STREAM_CACHE_MAX_MBPS` le demande, et seulement

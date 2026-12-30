@@ -20,12 +20,15 @@ import json
 import logging
 import math
 import os
+import re
+import secrets
 import shutil
 import time
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -42,6 +45,12 @@ PREFETCH_SLOTS = 3  # lectures d'avance simultanées, toutes sessions
 MAX_ORPHANS = 4  # blocs demandés puis abandonnés, achevés tout de même
 MAX_AHEAD_BLOCKS = 128
 _EXPIRED = (401, 403, 404, 410)
+SAMPLE_AGAIN = 600.0  # sans validateur, même adresse : revérifier après ce délai
+STORE_RETRY = 30.0  # sans lecture d'avance après un bloc qui n'a pas pu être gardé
+# Les seuls fichiers qu'un répertoire du cache peut contenir.
+_OURS = re.compile(r"meta\.(json|part)|([0-9a-f]{8}-)?\d{1,9}\.(blk|part)")
+# Les octets doivent être ceux de la plage : aucune réponse compressée.
+_PLAIN = {"Accept-Encoding": "identity"}
 
 
 class CacheError(Exception):
@@ -54,6 +63,14 @@ class CacheError(Exception):
 
 class _Expired(Exception):
     pass
+
+
+class _Changed(Exception):
+    """La source annonce un autre fichier que celui qui est en cache."""
+
+
+def _encoded(response: httpx.Response) -> bool:
+    return response.headers.get("content-encoding", "").strip().lower() not in ("", "identity")
 
 
 @dataclass
@@ -97,6 +114,12 @@ class CachedFile:
     validator: str = ""
     used: float = 0.0
     generation: int = 0  # changé quand le contenu en cache ne vaut plus
+    # Préfixe des blocs sur disque, changé à chaque invalidation : une écriture
+    # qui se termine en retard n'est jamais reprise.
+    tag: str = field(default_factory=lambda: secrets.token_hex(4))
+    opening: int = 0  # vérifications d'identité en cours : ne pas balayer
+    checked: float = 0.0  # dernière vérification d'identité
+    no_ahead_until: float = 0.0
     source: Source | None = None
     renew: Renew | None = None
     blocks: dict[int, float] = field(default_factory=dict)  # index → dernier usage
@@ -117,7 +140,7 @@ class CachedFile:
         return sum(self.length(i) for i in self.blocks)
 
     def blk(self, index: int) -> Path:
-        return self.path / f"{index}.blk"
+        return self.path / f"{self.tag}-{index}.blk"
 
     def wanted(self, index: int, back: int = 0) -> bool:
         return any(first - back <= index <= last for first, last in self.windows.values())
@@ -160,45 +183,77 @@ class BlockCache:
     # -- cycle de vie -----------------------------------------------------
 
     def start(self) -> None:
-        """Reprendre les blocs complets d'un arrêt précédent ; effacer le reste."""
+        """Reprendre les blocs complets d'un arrêt précédent ; effacer le reste.
+        Ne démarre pas sur un dossier inutilisable ou sans la réserve d'espace."""
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             entries = list(self.directory.iterdir())
+            probe = self.directory / ".essai"
+            _write(self.directory / ".essai.part", probe, b"ok")
+            probe.unlink()
         except OSError as exc:
-            self.disabled = "repertoire_inaccessible"
-            log.error("cache désactivé : répertoire inaccessible (%s)", type(exc).__name__)
+            self._disable("repertoire_inaccessible", type(exc).__name__)
             return
         for entry in entries:
-            if not entry.is_dir() or not _is_key(entry.name):
-                continue  # rien d'autre que ce que ce cache a écrit
-            found = self._load(entry)
-            if found is None:
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                self.files[found.key] = found
-                self.bytes += found.cached_bytes
+            if not _is_key(entry.name):
+                continue
+            try:
+                self._adopt(entry)
+            except OSError as exc:  # laissé en place : il ne sera pas servi
+                log.warning("cache : entrée ignorée (%s)", type(exc).__name__)
         while self.bytes > self.max_bytes and self._evict_one():
             pass
+        try:
+            free = self.disk_free(self.directory)
+        except OSError as exc:
+            self._disable("repertoire_inaccessible", type(exc).__name__)
+            return
+        if free + self.bytes < self.min_free + self.block:
+            self._disable("espace_insuffisant", "réserve d'espace libre non disponible")
+
+    def _disable(self, code: str, detail: str) -> None:
+        self.disabled = code
+        log.error("cache désactivé : %s (%s)", code, detail)
+
+    def _adopt(self, entry: Path) -> None:
+        """Seul un répertoire qui ne contient que des fichiers du cache est repris
+        ou effacé : tout autre est laissé tel quel."""
+        if entry.is_symlink() or not entry.is_dir():
+            return
+        items = list(entry.iterdir())
+        if not all(_OURS.fullmatch(i.name) and i.is_file() for i in items):
+            return
+        found = self._load(entry)
+        if found is None:
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            self.files[found.key] = found
+            self.bytes += found.cached_bytes
 
     def _load(self, path: Path) -> CachedFile | None:
         try:
             meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
             size, block = int(meta["size"]), int(meta["block"])
             validator, used = str(meta["validator"]), float(meta["used"])
+            tag = str(meta["tag"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        if block != self.block or size <= 0:
+        if block != self.block or size <= 0 or not re.fullmatch(r"[0-9a-f]{8}", tag):
             return None
-        found = CachedFile(path.name, path, size, block, validator, used)
+        found = CachedFile(path.name, path, size, block, validator, used, tag=tag)
         for item in path.iterdir():
-            if item.suffix == ".part":
+            if item.name == "meta.json":
+                continue
+            ours, _, number = item.stem.partition("-")
+            index = int(number) if ours == tag and number.isdigit() else -1
+            if (
+                item.suffix == ".blk"
+                and 0 <= index < found.count
+                and item.stat().st_size == found.length(index)
+            ):
+                found.blocks[index] = used
+            else:  # interrompu en cours d'écriture, ou d'un contenu invalidé
                 item.unlink(missing_ok=True)
-            elif item.suffix == ".blk":
-                index = int(item.stem) if item.stem.isdigit() else -1
-                if 0 <= index < found.count and item.stat().st_size == found.length(index):
-                    found.blocks[index] = used
-                else:  # interrompu en cours d'écriture
-                    item.unlink(missing_ok=True)
         return found
 
     async def close(self) -> None:
@@ -212,7 +267,8 @@ class BlockCache:
         """Retirer les fichiers que personne ne lit depuis un moment."""
         limit = self.clock() - self.idle_ttl
         for found in list(self.files.values()):
-            if not found.windows and not found.fetches and found.used < limit:
+            busy = found.windows or found.fetches or found.opening
+            if not busy and found.used < limit:
                 self.bytes -= found.cached_bytes
                 shutil.rmtree(found.path, ignore_errors=True)
                 del self.files[found.key]
@@ -227,11 +283,28 @@ class BlockCache:
         if found is None:
             path = self.directory / key
             found = self.files[key] = CachedFile(
-                key, path, source.size, self.block, source.validator
+                key, path, source.size, self.block, source.validator, checked=self.clock()
             )
-        elif found.source is None or found.source.url != source.url:
-            if not await self._same_file(found, source):
+        else:
+            found.used = self.clock()
+            found.opening += 1
+            try:
+                # Taille et validateur sont comparés à chaque ouverture ; seul
+                # l'échantillon est réservé à une adresse qui a changé.
+                comparable = bool(found.validator and source.validator)
+                changed = found.size != source.size or (
+                    comparable and found.validator != source.validator
+                )
+                moved = found.source is None or found.source.url != source.url
+                stale = not comparable and self.clock() - found.checked > SAMPLE_AGAIN
+                if not changed and (moved or stale):
+                    changed = not await self._same_file(found, source)
+                    found.checked = self.clock()
+            finally:
+                found.opening -= 1
+            if changed:
                 self._invalidate(found, source)
+            found.validator = source.validator
         found.source, found.renew = source, renew
         found.used = self.clock()
         return found
@@ -251,12 +324,12 @@ class BlockCache:
         start = index * found.block
         try:
             kept = await asyncio.to_thread(_read, found.blk(index), 0, length)
-            headers = {"Range": f"bytes={start}-{start + length - 1}"}
+            headers = {"Range": f"bytes={start}-{start + length - 1}", **_PLAIN}
             async with source.http.stream(source.url, headers=headers) as response:
-                if response.status_code != 206:
+                if response.status_code != 206 or _encoded(response):
                     return False
                 received = bytearray()
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_raw():
                     received += chunk
                     if len(received) >= length:
                         break
@@ -267,12 +340,14 @@ class BlockCache:
     def _invalidate(self, found: CachedFile, source: Source) -> None:
         found.generation += 1
         for fetch in list(found.fetches.values()):
-            if fetch.task is not None:
+            # La tâche qui a constaté le changement se termine d'elle-même.
+            if fetch.task is not None and fetch.task is not asyncio.current_task():
                 fetch.task.cancel()
         found.fetches.clear()
         self.bytes -= found.cached_bytes
         found.blocks.clear()
         shutil.rmtree(found.path, ignore_errors=True)
+        found.tag = secrets.token_hex(4)
         found.size, found.validator = source.size, source.validator
         self.stats["invalidations"] += 1
 
@@ -368,6 +443,8 @@ class BlockCache:
 
     def _fill(self, found: CachedFile) -> None:
         """Lire d'avance, dans les fenêtres des lecteurs seulement."""
+        if self.clock() < found.no_ahead_until:
+            return  # ce qui ne peut pas être gardé serait redemandé sans fin
         running = sum(not f.waiters for f in found.fetches.values())
         for first, last in list(found.windows.values()):
             for index in range(first + 1, min(last + 1, found.count)):
@@ -405,9 +482,17 @@ class BlockCache:
             fetch = found.fetches[index] = _Fetch(index, found.length(index))
             fetch.task = asyncio.create_task(self._download(found, fetch, demanded))
             self._tasks.add(fetch.task)
-            fetch.task.add_done_callback(self._tasks.discard)
+            fetch.task.add_done_callback(partial(self._settle, found, fetch))
         fetch.demanded |= demanded
         return fetch
+
+    def _settle(self, found: CachedFile, fetch: _Fetch, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not fetch.done:  # annulée avant d'avoir commencé : libérer les lecteurs
+            fetch.error, fetch.done = "lecture_annulee", True
+            fetch.advance()
+            if found.fetches.get(fetch.index) is fetch:
+                del found.fetches[fetch.index]
 
     async def _download(self, found: CachedFile, fetch: _Fetch, demanded: bool) -> None:
         generation = found.generation
@@ -416,8 +501,10 @@ class BlockCache:
             async with nullcontext() if demanded else self._slots:
                 fetch.started = True
                 await self._complete(found, fetch)
-            if found.generation == generation:
-                await self._store(found, fetch.index, bytes(fetch.buffer))
+            if found.generation == generation and not await self._store(
+                found, fetch.index, bytes(fetch.buffer)
+            ):
+                found.no_ahead_until = self.clock() + STORE_RETRY
         except CacheError as exc:
             fetch.error = exc.code
             if not fetch.waiters:
@@ -457,6 +544,9 @@ class BlockCache:
                     raise CacheError("lien_expire") from None
                 renewed = True
                 await self._renew(found, source)
+            except _Changed:
+                await self._discard(found, source)
+                raise CacheError("fichier_modifie") from None
             except (FetchError, httpx.HTTPError):
                 failures += 1
             except BlockedDestination:
@@ -469,7 +559,7 @@ class BlockCache:
     async def _pull(self, found: CachedFile, source: Source, fetch: _Fetch) -> None:
         origin_ = fetch.index * found.block
         start, end = origin_ + len(fetch.buffer), origin_ + fetch.length - 1
-        headers = {"Range": f"bytes={start}-{end}"}
+        headers = {"Range": f"bytes={start}-{end}", **_PLAIN}
         async with source.http.stream(source.url, headers=headers) as response:
             status = response.status_code
             if status in _EXPIRED:
@@ -478,18 +568,35 @@ class BlockCache:
                 raise CacheError("limite_hebergeur")
             if status == 200:  # la plage est ignorée : ne pas lire tout le fichier
                 raise CacheError("plage_ignoree")
-            if status != 206:
+            if status != 206 or _encoded(response):
                 raise CacheError("erreur_reseau")
+            strong = found.validator.startswith('"')
+            seen = response.headers.get("etag" if strong else "last-modified", "")[:200]
+            if found.validator and seen and seen != found.validator:
+                if not strong or seen.startswith('"'):
+                    raise _Changed
             expected = f"bytes {start}-{end}/{found.size}"
             if response.headers.get("content-range", "").strip() != expected:
                 raise CacheError("fichier_modifie")
-            async for chunk in response.aiter_bytes(CHUNK):
+            async for chunk in response.aiter_raw(CHUNK):
                 room = fetch.length - len(fetch.buffer)
                 fetch.buffer += chunk[:room]
                 self.stats["upstream_bytes"] += min(len(chunk), room)
                 fetch.advance()
                 if len(chunk) >= room:
                     break
+
+    async def _discard(self, found: CachedFile, stale: Source) -> None:
+        """Le fichier a changé sous la même adresse : redemander une adresse à
+        jour, et dans tous les cas ne rien garder de ce qui est en cache."""
+        generation = found.generation
+        try:
+            await self._renew(found, stale)
+        except CacheError:
+            pass  # le refus rendu au lecteur est « fichier_modifie »
+        if found.generation == generation:
+            latest = found.source or stale
+            self._invalidate(found, replace(latest, validator=""))
 
     async def _renew(self, found: CachedFile, stale: Source) -> None:
         async with found.renewing:
@@ -512,10 +619,13 @@ class BlockCache:
 
     # -- disque -----------------------------------------------------------
 
-    async def _store(self, found: CachedFile, index: int, data: bytes) -> None:
-        if self.disabled or index in found.blocks or not self._make_room(found, len(data)):
+    async def _store(self, found: CachedFile, index: int, data: bytes) -> bool:
+        """Faux : le bloc n'a pas pu être gardé."""
+        if index in found.blocks:
+            return True
+        if self.disabled or not self._make_room(found, len(data)):
             self.stats["not_stored"] += 1
-            return
+            return False
         generation = found.generation
         target = found.blk(index)
         part = target.with_suffix(".part")
@@ -527,17 +637,18 @@ class BlockCache:
             part.unlink(missing_ok=True)
             self.stats["disk_errors"] += 1
             log.warning("cache : bloc non écrit (%s)", type(exc).__name__)
-            return
+            return False
         except asyncio.CancelledError:
             self.bytes -= len(data)
             raise
         if found.generation != generation or self.files.get(found.key) is not found:
             self.bytes -= len(data)
             target.unlink(missing_ok=True)
-            return
+            return True  # contenu invalidé entre-temps
         found.blocks[index] = self.clock()
         self.stats["stored_blocks"] += 1
         self._write_meta(found)
+        return True
 
     def _write_meta(self, found: CachedFile) -> None:
         if not found.blocks:
@@ -547,6 +658,7 @@ class BlockCache:
             "block": found.block,
             "validator": found.validator,
             "used": found.used,
+            "tag": found.tag,
         }
         try:
             _write(found.path / "meta.part", found.path / "meta.json", json.dumps(meta).encode())
