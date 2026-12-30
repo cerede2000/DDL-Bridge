@@ -76,13 +76,15 @@ _INSPECTION_VERDICTS = {
     "timeout": (State.ERROR, "delai_depasse"),
     "budget_exhausted": (State.ERROR, "delai_depasse"),
     "expired": (State.ERROR, "delai_depasse"),
-    "invalid_response": (State.ERROR, "reponse_invalide"),
+    "invalid_response": (State.ERROR, "reponse_debrideur_invalide"),
     "human_verification": (State.INTERACTION_REQUIRED, "verification_humaine"),
 }
 # Refus qui peuvent disparaître d'eux-mêmes : la version n'est pas tenue pour morte.
 RENDER_DOWN = "rendu_indisponible"
 TRANSIENT = frozenset(
     {"delai_depasse", "erreur_reseau", CROWDED, "http_502", "http_504", RENDER_DOWN}
+    # Préqualification impossible pour l'instant : la version reste à revoir.
+    | {"compte_debrideur_refuse", "reponse_debrideur_invalide", "erreur_inspection"}
 )
 RENDER_OUTAGES = frozenset(
     {
@@ -649,9 +651,16 @@ class Resolver:
         log.warning("%s trop lent pour le délai de vérification", name)
         self._failed(name, self._stalls)
 
-    def known(self, ident: str) -> bool:
-        cached = self._links.get(ident)
-        return bool(cached and cached[0] > time.monotonic())
+    def known(self, item: Stored) -> bool:
+        """Des liens encore valables pour ces identifiants et sous ce profil."""
+        cached = self._links.get(item.id)
+        instance = self.registry.get(item.release.provider)
+        return bool(
+            cached
+            and instance is not None
+            and cached[0] > time.monotonic()
+            and cached[2] == instance.secrets() + instance.inspection_key()
+        )
 
     def retired(self, item: Stored) -> bool:
         return item.superseded or self._superseded(item.id)
@@ -744,6 +753,9 @@ class Resolver:
                 candidate.needs_render,
                 candidate.expires_at,
             ]
+            # Un verdict obtenu avec une clé ou sous un profil ne vaut pas sous
+            # un autre ; rien ne change pour les instances sans préqualification.
+            + ([candidate.kind, key] if (key := instance.inspection_key()) else [])
         )
         return hashlib.sha256(raw.encode()).hexdigest()
 

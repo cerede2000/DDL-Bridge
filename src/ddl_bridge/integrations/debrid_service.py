@@ -23,9 +23,10 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS
 from ddl_bridge.integrations.debrid_inspection import InspectionSession
 from ddl_bridge.net.safety import host_matches
 from ddl_bridge.resolve.pages import clean_url
@@ -42,6 +43,9 @@ from ddl_bridge.stream.alldebrid import (
     AllDebridClient,
     AllDebridError,
 )
+
+if TYPE_CHECKING:
+    from ddl_bridge.config import Settings
 
 log = logging.getLogger("ddl_bridge.inspection")
 
@@ -355,6 +359,25 @@ def _domain(host: str) -> str:
     """``hostDomain`` est un domaine ; un nom court (``host``) devient ``nom.com``."""
     host = host.strip().lower().rstrip(".")
     return host if "." in host else f"{host}.com"
+
+
+def hub_from(settings: Settings, hosters: Callable[[], tuple[str, ...]]) -> DebridHub | None:
+    """Le service tel que la configuration le décrit ; None s'il est désactivé."""
+    if not settings.debrid_inspection_enabled:
+        return None
+    virtual: tuple[str, ...] = ("alldebrid.com",)
+    if settings.alldebrid_api_url != OFFICIAL_APIS["alldebrid"]:
+        # Recette : les liens virtuels du faux service.
+        virtual += (urlsplit(settings.alldebrid_api_url).hostname or "",)
+    key = settings.debrid_inspection_alldebrid_api_key
+    return DebridHub(
+        AllDebridClient(settings.alldebrid_api_url, key),
+        key=key,
+        virtual_hosts=virtual,
+        hosters=hosters,
+        cache_seconds=settings.debrid_inspection_cache_seconds,
+        max_per_operation=settings.debrid_inspection_max_per_search,
+    )
 
 
 class CountingSession(InspectionSession):

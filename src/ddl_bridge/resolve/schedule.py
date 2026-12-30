@@ -144,7 +144,7 @@ class Walk:
         """D'abord ce qui est déjà connu : ni appel ni attente."""
         for members in self.members:
             for member in members:
-                if not self.resolver.known(member.stored.id):
+                if not self.resolver.known(member.stored):
                     continue
                 if not self._useful(member.group):
                     continue

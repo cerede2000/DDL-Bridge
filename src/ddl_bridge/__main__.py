@@ -1,5 +1,5 @@
 """Ligne de commande : ``serve`` (défaut), ``token``, ``keys``, ``check``,
-``renderer-test``, ``render-check``."""
+``renderer-test``, ``render-check``, ``inspect-check``."""
 
 from __future__ import annotations
 
@@ -189,6 +189,81 @@ async def _render_check(settings: Settings, provider: str, url: str, marker: str
     return 0 if result.get("ok") else 1
 
 
+async def _inspect_check(settings: Settings, args: argparse.Namespace) -> int:
+    """Essai à blanc de la préqualification d'une instance : ni base, ni RDT,
+    ni déverrouillage ; aucune adresse dans le compte rendu."""
+    import json
+
+    from ddl_bridge.integrations.debrid_service import hub_from
+    from ddl_bridge.net.http import DomainLimiter
+    from ddl_bridge.providers.registry import ProviderRegistry
+    from ddl_bridge.resolve.renderer import renderer_from
+    from ddl_bridge.sdk import DebridSource, MediaType, SearchOutcome, SearchQuery
+
+    limiter = DomainLimiter(settings.domain_concurrency)
+    service = renderer_from(settings, limiter)
+    hub = hub_from(settings, lambda: settings.rdt_supported_hosters)
+    registry = ProviderRegistry(limiter, service, hub=hub)
+    result: dict = {"provider": args.provider, "releases": []}
+    try:
+        registry.load(settings.config_dir)
+        instance = registry.get(args.provider)
+        if instance is None:
+            result.update(ok=False, failure="instance_indisponible")
+        elif instance.inspection is None or hub is None:
+            result.update(
+                ok=False,
+                failure="prequalification_non_autorisee",
+                enabled=settings.debrid_inspection_enabled,
+            )
+        else:
+            await asyncio.wait_for(instance.provider.initialize(), instance.timeout)
+            media_type = MediaType.SERIES if args.season is not None else MediaType.MOVIE
+            query = SearchQuery(
+                text=args.query,
+                media_type=media_type,
+                season=args.season,
+                episode=args.episode,
+            )
+            async with instance.inspecting("search", instance.timeout * 0.9) as session:
+                found = await instance.provider.search(query)
+                if isinstance(found, SearchOutcome):
+                    found = found.releases
+                for release in found[: args.limit]:
+                    links = await instance.provider.get_links(release)
+                    states: dict[str, int] = {}
+                    files: list[int | None] = []
+                    for link in links:
+                        source = DebridSource(
+                            release_ref=release.ref[:512],
+                            origin_ref=str(len(files) + sum(states.values())),
+                            kind=link.kind,
+                            url=link.url,
+                        )
+                        assert session is not None  # instance autorisée
+                        seen = await session.inspect(source, intent="search")
+                        states[seen.state] = states.get(seen.state, 0) + 1
+                        files += [f.size for f in seen.files]
+                    result["releases"].append(
+                        {
+                            "name": release.name,
+                            "links": len(links),
+                            "states": states,
+                            "file_sizes": files,
+                        }
+                    )
+            status = hub.status()
+            result.update(ok=True, account=status["state"], calls=status["calls"])
+    except Exception as exc:  # jamais le texte : il peut contenir une adresse
+        result.update(ok=False, failure=type(exc).__name__)
+    finally:
+        if hub is not None:
+            await hub.close()
+        await _close_uninitialized(registry, service)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ddl-bridge")
     commands = parser.add_subparsers(dest="command")
@@ -200,6 +275,14 @@ def main(argv: list[str] | None = None) -> int:
     render_check.add_argument("--provider", required=True)
     render_check.add_argument("--url", required=True)
     render_check.add_argument("--marker", required=True)
+    inspect = commands.add_parser(
+        "inspect-check", help="préqualification à blanc d'une instance, sans RDT"
+    )
+    inspect.add_argument("--provider", required=True)
+    inspect.add_argument("--query", required=True, help="titre cherché")
+    inspect.add_argument("--season", type=int)
+    inspect.add_argument("--episode", type=int)
+    inspect.add_argument("--limit", type=int, default=5, help="releases examinées")
     renderer = commands.add_parser("renderer-test", help="essaie le service de rendu JavaScript")
     renderer.add_argument("--provider", help="essayer l'accès de ce fournisseur")
     renderer.add_argument("--url", help="une page d'un domaine de ce fournisseur")
@@ -226,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_check(settings))
     if args.command == "renderer-test":
         return asyncio.run(_renderer_test(settings, args.provider, args.url))
+    if args.command == "inspect-check":
+        return asyncio.run(_inspect_check(settings, args))
     if args.command == "render-check":
         return asyncio.run(_render_check(settings, args.provider, args.url, args.marker))
 

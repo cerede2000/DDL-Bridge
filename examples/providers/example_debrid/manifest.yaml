@@ -1,0 +1,9 @@
+sdk_version: "1.2"
+id: example_debrid
+name: Exemple — pages intermédiaires préqualifiées par le noyau
+version: 1.0.0
+entrypoint: provider:ExampleDebrid
+capabilities: [search, recent, links, debrid_inspection]
+timeout_seconds: 30
+dependencies: []
+description: Exemple SDK 1.2 sur données synthétiques ; aucun client de débrideur dans le plugin.

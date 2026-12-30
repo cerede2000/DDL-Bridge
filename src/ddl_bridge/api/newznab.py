@@ -24,7 +24,7 @@ from ddl_bridge.parsing.text import dotted
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
-from ddl_bridge.resolve.pipeline import Qualification
+from ddl_bridge.resolve.pipeline import Package, Qualification
 from ddl_bridge.sdk import InteractionSignal, Media, MediaType, ResolutionState, SearchQuery
 from ddl_bridge.search.engine import Group, Stored
 from ddl_bridge.search.ranking import Quota
@@ -242,8 +242,23 @@ def _matches_category(stored: Stored, wanted: list[int]) -> bool:
     return not wanted or bool(set(categories_for(stored)) & set(wanted))
 
 
+def _inspected_size(packages: list[Package]) -> int | None:
+    """La taille constatée par la préqualification, pour une source qui n'en
+    annonce pas : Sonarr et Radarr la comparent."""
+    for package in packages:
+        if all(r.via and r.size for r in package.resolutions):
+            return sum(r.size or 0 for r in package.resolutions)
+    return None
+
+
 async def usable_groups(
-    services: Services, groups: list[Group], offset: int, limit: int, pages: str, quota: Quota
+    services: Services,
+    groups: list[Group],
+    offset: int,
+    limit: int,
+    pages: str,
+    quota: Quota,
+    sizes: dict[str, int],
 ) -> tuple[list[Group], int, dict]:
     """La page demandée, faite de versions remettables à RDT, et le total annoncé.
 
@@ -304,6 +319,8 @@ async def usable_groups(
         outcome = walk.outcome(index, result)
         decided += outcome != "open"
         if outcome == "usable":
+            if size := _inspected_size(result.packages):
+                sizes[group.primary.id] = size
             for member in group.members:
                 services.close_qualification_interaction(services.arr_profile, member)
         else:
@@ -465,8 +482,11 @@ def _pages_key(services: Services, mode: str, params) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
-def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
+def _item(
+    services: Services, channel: ET.Element, stored: Stored, inspected: int | None = None
+) -> None:
     release = stored.release
+    size = release.size or inspected
     profile = services.arr_profile.id
     title = arr_title(stored)
     link = nzb_url(services, stored.id, profile)
@@ -481,9 +501,7 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
     )
     categories = categories_for(stored)
     ET.SubElement(item, "category").text = str(categories[-1])
-    ET.SubElement(
-        item, "enclosure", url=link, length=str(release.size or 0), type="application/x-nzb"
-    )
+    ET.SubElement(item, "enclosure", url=link, length=str(size or 0), type="application/x-nzb")
 
     def attr(name: str, value: object) -> None:
         ET.SubElement(item, f"{{{NEWZNAB_NS}}}attr", name=name, value=str(value))
@@ -508,8 +526,8 @@ def _item(services: Services, channel: ET.Element, stored: Stored) -> None:
         attr("audio_channels", found.channels)
     if found.subtitles:
         attr("subtitles", ",".join(found.subtitles))
-    if release.size:
-        attr("size", release.size)
+    if size:
+        attr("size", size)
     if release.imdb_id:
         attr("imdb", release.imdb_id.removeprefix("tt"))
     if release.tmdb_id:
@@ -557,7 +575,10 @@ async def search(services: Services, mode: str, params) -> Response:
     groups = [g for g in groups if _matches_category(g.primary, wanted)]
     quota = quota_for(profile, query)
     pages = _pages_key(services, mode, params)
-    page, total, qualification = await usable_groups(services, groups, offset, limit, pages, quota)
+    sizes: dict[str, int] = {}
+    page, total, qualification = await usable_groups(
+        services, groups, offset, limit, pages, quota, sizes
+    )
     request_id = uuid4().hex
     qualification.update(
         {
@@ -589,7 +610,7 @@ async def search(services: Services, mode: str, params) -> Response:
         total=str(total),
     )
     for group in page:
-        _item(services, channel, group.primary)
+        _item(services, channel, group.primary, sizes.get(group.primary.id))
     response = _xml(rss, "application/rss+xml")
     response.headers["X-DDL-Qualification-Status"] = qualification["status"]
     response.headers["X-DDL-Request-ID"] = request_id

@@ -1,0 +1,29 @@
+{
+  "releases": [
+    {
+      "ref": "serie-exemple-s01e01",
+      "name": "Serie.Exemple.2025.S01E01.FRENCH.1080p.WEB.x264-GRP",
+      "mirrors": [
+        {
+          "url": "https://pages.example.invalid/s01e01-a",
+          "kind": "redirector"
+        },
+        {
+          "url": "https://pages.example.invalid/s01e01-b",
+          "kind": "redirector"
+        }
+      ]
+    },
+    {
+      "ref": "film-exemple",
+      "name": "Film.Exemple.2025.FRENCH.1080p.WEB.x264-GRP",
+      "imdb_id": "tt0000002",
+      "mirrors": [
+        {
+          "url": "https://1fichier.com/?exemple",
+          "kind": "standard"
+        }
+      ]
+    }
+  ]
+}

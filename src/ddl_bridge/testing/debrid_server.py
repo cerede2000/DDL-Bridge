@@ -1,6 +1,7 @@
 """Faux AllDebrid et son CDN, pour les tests et les recettes du Stream.
 
-API (``/v4/…``) et fichiers (``/dl/<jeton>/<nom>``) sur le même serveur. Les
+API (``/v4/…``, dont la préqualification : ``link/redirector`` et
+``link/infos``) et fichiers (``/dl/<jeton>/<nom>``) sur le même serveur. Les
 fichiers peuvent peser des gigaoctets : leur contenu est calculé à la demande,
 chaque bloc de 64 Kio dépendant du nom et de sa position, sans mémoire. Le
 bridge n'a aucun code commun avec ce double, en particulier pour les plages.
@@ -56,6 +57,10 @@ class State:
             )
         }
     )
+    # Page intermédiaire → liens d'hébergeur qu'elle cache, ou code d'erreur.
+    pages: dict = field(default_factory=dict)
+    virtual: dict = field(default_factory=dict)  # lien virtuel → lien d'hébergeur
+    throttle: int = 0  # non nul : préqualification refusée, Retry-After en secondes
     premium: bool = True
     quotas: dict = field(default_factory=dict)
     expired: set = field(default_factory=set)  # jetons d'adresse périmés
@@ -139,9 +144,18 @@ def handler(state: State) -> type[BaseHTTPRequestHandler]:
             if path == "/health":
                 return self._send(200, b"ok", "text/plain")
             if path == "/__stats":
-                unlocks = sum(found == "/v4/link/unlock" for _, found, _ in state.calls)
+
+                def seen(end):
+                    return sum(found == end for _, found, _ in state.calls)
+
                 return self._json(
-                    {"served": state.served, "calls": len(state.calls), "unlocks": unlocks}
+                    {
+                        "served": state.served,
+                        "calls": len(state.calls),
+                        "unlocks": seen("/v4/link/unlock"),
+                        "redirectors": seen("/v4/link/redirector"),
+                        "infos": seen("/v4/link/infos"),
+                    }
                 )
             if path == "/v4/hosts":
                 return self._ok({"hosts": state.hosts})
@@ -161,9 +175,18 @@ def handler(state: State) -> type[BaseHTTPRequestHandler]:
             path = self.path.split("?")[0]
             state.calls.append((self.command, path, ""))
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
+            fields = parse_qs(body.decode())
+            form = {k: v[0] for k, v in fields.items()}
             if not self._authorized():
                 return None
+            if state.throttle and path in ("/v4/link/redirector", "/v4/link/infos"):
+                return self._send(
+                    429, b"trop", "text/plain", [("Retry-After", str(state.throttle))]
+                )
+            if path == "/v4/link/redirector":
+                return self._redirector(form.get("link", ""))
+            if path == "/v4/link/infos":
+                return self._infos(fields.get("link[]", []))
             if path == "/v4/link/unlock":
                 return self._unlock(form.get("link", ""))
             if path == "/v4/link/delayed":
@@ -173,7 +196,52 @@ def handler(state: State) -> type[BaseHTTPRequestHandler]:
         def _address(self, link: str, item: File) -> str:
             return f"{self._base()}/dl/{state.token(link)}/{quote(item.name)}"
 
+        def _redirector(self, page):
+            found = state.pages.get(page)
+            if found is None:
+                return self._error("REDIRECTOR_NOT_SUPPORTED")
+            if isinstance(found, str):
+                return self._error(found)
+            links = []
+            for link in found:
+                virtual = f"{self._base()}/virtual/{hashlib.sha256(link.encode()).hexdigest()[:20]}"
+                state.virtual[virtual] = link
+                links.append(virtual)
+            return self._ok({"links": links})
+
+        def _infos(self, links):
+            infos = []
+            for link in links:
+                target = state.virtual.get(link, link)
+                item = state.files.get(target)
+                host = target.split("/")[2] if "://" in target else ""
+                known = next(
+                    (n for n, h in state.hosts.items() if host in h["domains"]),
+                    None,
+                )
+                code = (
+                    "LINK_HOST_NOT_SUPPORTED"
+                    if known is None
+                    else "LINK_DOWN"
+                    if item is None
+                    else item.error
+                )
+                if code or item is None:
+                    infos.append({"link": link, "error": {"code": code, "message": "recette"}})
+                    continue
+                infos.append(
+                    {
+                        "link": link,
+                        "filename": item.name,
+                        "size": item.size,
+                        "host": known,
+                        "hostDomain": host,
+                    }
+                )
+            return self._ok({"infos": infos})
+
         def _unlock(self, link):
+            link = state.virtual.get(link, link)
             item = state.files.get(link)
             if item is None:
                 return self._error("LINK_DOWN")

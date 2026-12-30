@@ -20,7 +20,7 @@ from ddl_bridge.integrations.capabilities import (
     download_policy,
 )
 from ddl_bridge.integrations.debrid_hosts import OFFICIAL_APIS, PublicHosterLists
-from ddl_bridge.integrations.debrid_service import DebridHub, profile_allows, request_profile
+from ddl_bridge.integrations.debrid_service import hub_from, profile_allows, request_profile
 from ddl_bridge.integrations.interactions import Interactions
 from ddl_bridge.integrations.mediaflow import MediaFlow
 from ddl_bridge.integrations.rdt import DeliveryService, RdtClient, SelectedLinks
@@ -134,21 +134,7 @@ class Services:
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
-        self.inspection = None
-        if settings.debrid_inspection_enabled:
-            api = urlsplit(settings.alldebrid_api_url).hostname or ""
-            virtual: tuple[str, ...] = ("alldebrid.com",)
-            if settings.alldebrid_api_url != OFFICIAL_APIS["alldebrid"]:
-                virtual += (api,)  # recette : les liens virtuels du faux service
-            key = settings.debrid_inspection_alldebrid_api_key
-            self.inspection = DebridHub(
-                AllDebridClient(settings.alldebrid_api_url, key),
-                key=key,
-                virtual_hosts=virtual,
-                hosters=lambda: self.resolver.hosters,
-                cache_seconds=settings.debrid_inspection_cache_seconds,
-                max_per_operation=settings.debrid_inspection_max_per_search,
-            )
+        self.inspection = hub_from(settings, lambda: self.resolver.hosters)
         self.registry = ProviderRegistry(
             self.limiter, self.renderer, settings.ddl_search_language, self.inspection
         )
