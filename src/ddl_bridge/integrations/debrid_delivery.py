@@ -161,7 +161,7 @@ class DebridDelivery:
 
     def unavailable(self) -> str:
         """Ce qui empêche tout déblocage en ce moment, sinon ""."""
-        if code := self.account.blocked():
+        if code := self.account.blocked("stream"):
             return code
         if self.account.retry_in():
             return "limite_api"
@@ -184,10 +184,14 @@ class DebridDelivery:
         return "hebergeur_non_pris_en_charge"
 
     async def ensure(self, wait: float = 5.0) -> None:
+        task = self._refreshing
         if self.clock() >= self._next_refresh:
-            task = self._refreshing
             if task is None or task.done():
                 task = self._refreshing = asyncio.create_task(self._refresh())
+        elif self._listing_at is not None:
+            return
+        # La première découverte est attendue par toutes les demandes.
+        if task is not None and not task.done():
             await asyncio.wait({task}, timeout=wait)
 
     async def run_forever(self, stop: asyncio.Event) -> None:
@@ -218,17 +222,19 @@ class DebridDelivery:
         try:
             answer = await self._call(self.client.user)
             user = answer.get("user")
-            if not isinstance(user, dict) or user.get("isPremium") is not True:
+            if not isinstance(user, dict) or not isinstance(user.get("isPremium"), bool):
+                raise AllDebridError("reponse_invalide")
+            if not user["isPremium"]:
                 raise AllDebridError("compte_non_premium")
-            self.account.accepted()
+            self.account.accepted("stream")
             hosts = (await self._call(self.client.user_hosts)).get("hosts")
             self._quota = _exhausted(hosts)
         except AllDebridError as exc:
             self._account_failed(exc)
 
     def _account_failed(self, error: AllDebridError) -> None:
-        self.account.failed(error)
-        if not self.account.blocked():
+        self.account.failed(error, "stream")
+        if not self.account.blocked("stream"):
             self._next_refresh = self.clock() + min(error.retry_after or 60.0, 900.0)
 
     async def _call(self, operation: Callable[..., Awaitable[dict[str, Any]]], *args: str) -> dict:
@@ -245,6 +251,13 @@ class DebridDelivery:
 
     def invalidate(self, link: str) -> None:
         self._ready.pop(_link_key(link), None)
+
+    async def revoked(self, found: Unlocked) -> bool:
+        """L'adresse n'est plus servie. Une panne passagère ne le prouve pas."""
+        try:
+            return (await probe_source(self.http, found.url)).status in (401, 403, 404, 410)
+        except StreamError:
+            return False
 
     async def unlock(self, link: str, *, hoster: str | None = None) -> Unlocked:
         """``hoster`` : l'adresse qui dit l'hébergeur quand ``link`` est un lien

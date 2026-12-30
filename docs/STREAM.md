@@ -19,6 +19,17 @@ quand elle est connue, `behaviorHints.filename` et, si la source l'exige,
 | Lien d'hébergeur, débrideur du Stream activé | `/play/…` : le déblocage officiel a lieu à l'ouverture, puis redirection 302 |
 
 Une redirection ne contient aucun octet de la vidéo. Un `HEAD` ne débloque rien.
+Une adresse de débrideur reprise (moins de 10 minutes) est d'abord sondée d'un
+octet : révoquée (401, 403, 404, 410), elle est débloquée une nouvelle fois.
+
+Les adresses à paramètres (souvent une signature) et les en-têtes ne sont gardés
+qu'en mémoire, jamais dans la base : après un redémarrage, la source est
+revérifiée. Une adresse temporaire **sans** paramètres reste dans le cache borné,
+jusqu'à son échéance. Limite : révoquée avant cette échéance, elle reste
+redirigée jusqu'à la fin du verdict en cache.
+
+Aucun fichier dont le nom annonce un autre épisode n'est proposé, même dans une
+release à plusieurs épisodes.
 
 ### En-têtes admis
 
@@ -26,14 +37,21 @@ Une redirection ne contient aucun octet de la vidéo. Un `HEAD` ne débloque rie
 imprimables, 512 au plus. `Referer` sans paramètres, fragment ni identifiants ;
 `Origin` sans chemin. **Tout autre en-tête** (cookie, `Authorization`, clé,
 jeton, `cf-clearance`…) rend la source indisponible : il n'est ni donné ni
-retiré en silence.
+retiré en silence. Les en-têtes ajoutés par `resolve()` du plugin comptent comme
+ceux du candidat. Après une redirection vers une autre origine, seuls
+`User-Agent`, `Accept` et `Accept-Language` sont conservés et annoncés.
 
 ### Motifs d'exclusion
 
 Affichés dans la console (page Stream, et diagnostic d'un fournisseur) :
 `entetes_non_transmissibles`, `archive`, `archive_multipartie`,
 `autre_episode`, `hebergeur_sans_debrideur`, `reference_d_un_autre_compte`,
-`adresse_injoignable_par_le_lecteur` (nom de service Docker).
+`adresse_injoignable_par_le_lecteur` (nom de service Docker). Une version dont
+aucun fichier n'est lisible ne prend pas la place d'une autre dans la réponse.
+
+Quand `/play` ne peut pas rediriger, l'en-tête `X-DDL-Stream-Error` dit
+pourquoi : un de ces motifs, un diagnostic de déblocage, ou
+`source_indisponible`.
 
 ## 2. AIOStreams
 
@@ -65,8 +83,10 @@ Non vérifié : le proxy MediaFlow d'AIOStreams (son code n'emploie que
 `STREAM_ALLDEBRID_ENABLED=true` et `STREAM_ALLDEBRID_API_KEY_FILE`
 (`compose.stream.yaml`). Le client AllDebrid est le même que celui de la
 préqualification ; avec la même clé, les deux partagent aussi limites et
-pauses. Un lien virtuel obtenu avec une autre clé n'est jamais proposé.
-La clé n'est jamais lue dans RDT Client.
+pauses. Un refus propre à un usage (compte non premium, serveur refusé) ne
+bloque que cet usage ; une clé invalide, bloquée ou suspendue bloque les deux.
+Un lien virtuel obtenu avec une autre clé n'est jamais proposé. La clé n'est
+jamais lue dans RDT Client.
 
 ## 4. Anciens réglages
 

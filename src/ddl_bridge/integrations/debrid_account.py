@@ -29,6 +29,17 @@ INTERVAL = 0.12
 ACCOUNT_SECONDS = 600.0  # compte refusé : plus rien avant ce délai
 DEFAULT_RETRY = 30.0
 MAX_RETRY = 86400.0
+IDENTITY_RETRY = 60.0
+# Refus qui valent pour la clé entière. Les autres (compte non premium, serveur
+# refusé) ne visent que l'usage qui les a reçus.
+KEY_ERRORS = frozenset({"cle_absente", "cle_invalide", "cle_bloquee", "compte_suspendu"})
+
+
+def account_identity(username: object) -> str:
+    """Empreinte d'un nom de compte, pour comparer sans le conserver."""
+    if not isinstance(username, str) or not username.strip():
+        return ""
+    return hashlib.sha256(username.strip().lower().encode()).hexdigest()[:16]
 
 
 class DebridAccount:
@@ -42,34 +53,33 @@ class DebridAccount:
         self._limit = asyncio.Semaphore(CONCURRENCY)
         self._next_start = 0.0
         self._retry_until = 0.0
-        self._blocked: tuple[str, float] | None = None
+        self._blocked: dict[str, tuple[str, float]] = {}  # "" : toute la clé
+        self._identity = ""
+        self._identity_after = 0.0
 
-    def blocked(self) -> str:
-        """Le refus du compte en cours, sinon ""."""
-        if self._blocked and self._blocked[1] > self.clock():
-            return self._blocked[0]
+    def blocked(self, usage: str) -> str:
+        """Le refus du compte en cours pour cet usage, sinon ""."""
+        for scope in ("", usage):
+            found = self._blocked.get(scope)
+            if found and found[1] > self.clock():
+                return found[0]
         return ""
 
     def retry_in(self) -> float:
         """Secondes à attendre après une limite d'appels, sinon 0."""
         return max(0.0, self._retry_until - self.clock())
 
-    def check(self) -> None:
-        """Ne rien demander tant que le compte ou la limite l'interdisent."""
-        if code := self.blocked():
-            raise AllDebridError(code)
-        if delay := self.retry_in():
-            raise AllDebridError("limite_api", delay)
+    def accepted(self, usage: str) -> None:
+        self._blocked.pop("", None)
+        self._blocked.pop(usage, None)
 
-    def accepted(self) -> None:
-        self._blocked = None
-
-    def failed(self, error: AllDebridError) -> None:
+    def failed(self, error: AllDebridError, usage: str) -> None:
         """Retient ce qui vise le compte, pas le fichier."""
         if error.code in ACCOUNT_ERRORS:
-            if not self._blocked or self._blocked[0] != error.code:
+            scope = "" if error.code in KEY_ERRORS else usage
+            if self._blocked.get(scope, ("",))[0] != error.code:
                 log.warning("compte AllDebrid refusé : %s", error.code)
-            self._blocked = (error.code, self.clock() + ACCOUNT_SECONDS)
+            self._blocked[scope] = (error.code, self.clock() + ACCOUNT_SECONDS)
         elif error.code == "limite_api":
             delay = min(error.retry_after or DEFAULT_RETRY, MAX_RETRY)
             self._retry_until = max(self._retry_until, self.clock() + delay)
@@ -86,6 +96,28 @@ class DebridAccount:
         self._next_start = start + INTERVAL
         if start > now:
             await asyncio.sleep(start - now)
+
+    def known_identity(self) -> str:
+        """Sans appel : l'empreinte du compte si elle a déjà été lue."""
+        return self._identity
+
+    async def identity(self) -> str:
+        """Empreinte du compte de cette clé, sinon "" s'il ne peut pas être lu."""
+        if self._identity or not self.configured or self.clock() < self._identity_after:
+            return self._identity
+        if self.blocked("inspection") or self.retry_in():
+            return ""
+        self._identity_after = self.clock() + IDENTITY_RETRY
+        try:
+            async with self.slot():
+                await self.paced()
+                user = (await self.client.user()).get("user")
+        except AllDebridError as exc:
+            self.failed(exc, "inspection")
+        else:
+            if isinstance(user, dict):
+                self._identity = account_identity(user.get("username"))
+        return self._identity
 
     async def close(self) -> None:
         await self.client.close()

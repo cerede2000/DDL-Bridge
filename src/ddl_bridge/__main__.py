@@ -262,6 +262,7 @@ async def _inspect_check(settings: Settings, args: argparse.Namespace) -> int:
     finally:
         if hub is not None:
             await hub.close()
+            await hub.account.close()
         await _close_uninitialized(registry, service)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result.get("ok") else 1

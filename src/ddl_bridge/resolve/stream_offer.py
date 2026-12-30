@@ -54,14 +54,15 @@ def matches_episode(candidate: Candidate, season: int | None, episode: int | Non
     return parsed.season == season and episode in parsed.episodes
 
 
-def names_another_episode(url: str, episode: tuple[int, int] | None) -> bool:
-    """La destination annonce-t-elle un autre épisode que celui demandé ?"""
+def names_another_episode(episode: tuple[int, int] | None, *names: str | None) -> bool:
+    """Un nom de fichier (ou d'adresse) annonce-t-il un autre épisode ?"""
     if episode is None:
         return False
-    found = parse_release(url_name(url))
     season, number = episode
-    return bool(found.episodes) and (
-        found.season not in (None, season) or number not in found.episodes
+    return any(
+        bool(found.episodes)
+        and (found.season not in (None, season) or number not in found.episodes)
+        for found in (parse_release(name) for name in names if name)
     )
 
 
@@ -149,7 +150,7 @@ def offer(
     if is_pack and not matches_episode(candidate, season, episode):
         return "autre_episode"
     url = resolution.url or ""
-    if names_another_episode(url, wanted):
+    if names_another_episode(wanted, url_name(url), candidate.filename, resolution.filename):
         return "autre_episode"
     if resolution.state == ResolutionState.HOSTER_LINK:
         name = resolution.filename or hoster_name(candidate, url, release.name)
@@ -164,7 +165,8 @@ def offer(
         return "archive"
     headers: dict[str, str] = {}
     if resolution.needs_headers:
-        allowed = playback_headers(candidate.headers)
+        # Exigés mais inconnus : l'adresse nue serait refusée au lecteur.
+        allowed = playback_headers(resolution.headers) if resolution.headers else None
         if allowed is None:
             return "entetes_non_transmissibles"
         headers = allowed

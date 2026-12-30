@@ -15,7 +15,7 @@ Trois niveaux, à ne pas confondre :
 | Liens remis à RDT une seule fois, y compris après redémarrage | contrat, conteneurs | `test_rdt.py`, banc (une remise par tâche) |
 | 404 initial, 401/403, envoi incertain, tâche déjà alimentée, échéance | contrat | `test_rdt.py`, `test_review.py` |
 | Aucune remise sur une simple recherche | contrat | `test_outputs.py` |
-| Lecture via AIOStreams 2.39.3 : HEAD 200 puis GET Range 206 | conteneurs | banc |
+| Lecture via AIOStreams 2.39.3 : HEAD 200 puis GET Range 206, servi par la source | conteneurs | banc |
 | Éditions d'une même référence jamais mélangées | contrat | `test_audit.py` |
 | Aucune remise sur une tâche douteuse (erreur, achevée, statut inconnu…) | contrat | `test_audit.py` |
 | Pagination, recherche TMDB, filtres de profil appliqués au cache | contrat | `test_audit.py` |
@@ -59,8 +59,9 @@ Trois niveaux, à ne pas confondre :
 
 | Découverte du débrideur, natif et compatible, pannes distinctes | contrat, conteneurs (double) | `test_capabilities.py`, `lab/recette_test.sh` |
 | Stream AllDebrid : rien débloqué avant la lecture, aucune tâche RDT | contrat, conteneurs (double) | `test_stream.py`, `lab/stream_test.sh` |
-| Cache disque : plages, sauts, redémarrage, disque plein, identité | contrat, conteneurs (fichier synthétique) | `test_stream_cache.py`, `test_review_070.py`, `lab/stream_test.sh` |
-| Outil Mac contre un bridge servi, sans trousseau ni VLC | contrat (Linux) | `test_stream_cache.py` |
+| Outil Mac contre un bridge servi, sans trousseau ni VLC | contrat (Linux) | `test_no_transport.py` |
+| En-têtes de `resolve()`, adresses signées, comptes, multi-épisodes, adresse révoquée | contrat | `test_review_080.py` |
+| Même compte AllDebrid entre préqualification et vrai RDT Client | **non vérifié** | — |
 
 ## 0.7.0 : préqualification des débrideurs (SDK 1.2)
 

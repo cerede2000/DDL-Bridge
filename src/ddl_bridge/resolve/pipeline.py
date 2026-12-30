@@ -64,6 +64,9 @@ SUBSTITUTED = "fichier_substitue"
 CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
 DEBRIDER = "alldebrid"  # seul débrideur dont le noyau sait lire une page intermédiaire
 PRIVATE_SECONDS = 60  # un lien virtuel n'est repris que pour les demandes rapprochées
+# En-têtes que le client HTTP garde en changeant d'origine et dont un lecteur peut
+# avoir besoin (voir net/http.py).
+_KEPT_ACROSS_ORIGINS = frozenset({"accept", "accept-language", "user-agent"})
 # Constat de préqualification → verdict sur le lien.
 _INSPECTION_VERDICTS = {
     "disabled": (State.UNAVAILABLE, "inspection_desactivee"),  # clé absente
@@ -217,18 +220,36 @@ class Qualification:
         return bool(self.packages)
 
 
-def restrict(result: Qualification, accept: Accept) -> None:
+def restrict(
+    result: Qualification,
+    accept: Accept | None,
+    select: Callable[[Package], str] | None = None,
+) -> None:
     """Écarter les conditionnements dont un lien, vérifié, ne sert pas à cette
     sortie. Le verdict du lien, lui, reste celui qui a été mémorisé."""
     kept = []
     for package in result.packages:
-        refused = next((r for r in map(accept, package.resolutions) if r[0]), None)
+        refused = (
+            next((r for r in map(accept, package.resolutions) if r[0]), None) if accept else None
+        )
+        if refused is None and select is not None and (reason := select(package)):
+            refused = (reason, False)
         if refused is None:
             kept.append(package)
         else:
             result.excluded[refused[0]] += 1
             result.transient |= refused[1]
     result.packages = kept
+
+
+def _private_address(result: Resolution) -> bool:
+    """Ce qui ne doit pas être écrit : des en-têtes, ou l'adresse d'un fichier à
+    paramètres, qui sont souvent une signature ou un jeton."""
+    if result.needs_headers or result.headers:
+        return True
+    if result.state not in (State.PLAYABLE_HTTP, State.PLAYABLE_HLS) or not result.url:
+        return False
+    return bool(urlsplit(result.url).query)
 
 
 def split_packages(candidates: list[Candidate]) -> list[tuple[str, list[Candidate]]]:
@@ -655,6 +676,16 @@ class Resolver:
             return "pause_delai"
         return "ferme"
 
+    def forget_resolutions(self, ident: str | None = None) -> None:
+        """Les verdicts d'une version (ou de toutes), sur disque et en mémoire."""
+        if ident is None:
+            self._private.clear()
+            self.db.execute("DELETE FROM resolutions")
+            return
+        for key in [k for k in self._private if k[0] == ident]:
+            del self._private[key]
+        self.db.execute("DELETE FROM resolutions WHERE release_id = ?", (ident,))
+
     def forget_member(self, ident: str) -> None:
         self._links.pop(ident, None)
         self._awaiting.pop(ident, None)
@@ -842,7 +873,12 @@ class Resolver:
         offline = _OFFLINE.get()
         if not fresh or offline:
             held = self._private.get((item.id, key))
-            if held is not None and held[0] > time.monotonic():
+            if (
+                held is not None
+                and held[0] > time.monotonic()
+                and not _expired(candidate.expires_at)
+                and await self._still_allowed(instance, held[1])
+            ):
                 return held[1]
             row = self.db.fetchone(
                 "SELECT payload FROM resolutions WHERE release_id = ? AND link_key = ? "
@@ -854,6 +890,8 @@ class Resolver:
                 stale = cached.state != State.EXPIRED and (
                     _expired(candidate.expires_at) or _expired(cached.expires_at)
                 )
+                # Écrit par une version antérieure : les en-têtes manquent.
+                stale = stale or (cached.needs_headers and not cached.headers)
                 if not stale and await self._still_allowed(instance, cached):
                     return cached
                 self.db.execute(
@@ -949,6 +987,12 @@ class Resolver:
         expires = time.time() + ttl
         if result.expires_at:
             expires = min(expires, result.expires_at - EXPIRY_MARGIN)
+        if _private_address(result):
+            # Adresse à paramètres, en-têtes : en mémoire, jamais sur disque.
+            if len(self._private) > 2000:
+                self._private.clear()
+            self._private[(item.id, key)] = (time.monotonic() + expires - time.time(), result)
+            return result
         self.db.execute(
             "INSERT OR REPLACE INTO resolutions (release_id, link_key, payload, expires_at) "
             "VALUES (?, ?, ?, ?)",
@@ -975,7 +1019,11 @@ class Resolver:
                 # Refus faute d'avoir pu vérifier : à revoir, jamais retenu.
                 return Resolution(state=State.ERROR, detail="erreur_inspection")
             # Seul le noyau désigne un lien virtuel.
-            return unwrapped.model_copy(update={"via": "", "host": "", "filename": ""})
+            update: dict = {"via": "", "host": "", "filename": ""}
+            if unwrapped.needs_headers or unwrapped.headers:
+                update["needs_headers"] = True
+                update["headers"] = unwrapped.headers or dict(candidate.headers)
+            return unwrapped.model_copy(update=update)
         if unwrapped.kind == "redirector":
             # À la remise et à la lecture, un nouvel appel ; en recherche, le
             # constat récent suffit.
@@ -1111,7 +1159,11 @@ class Resolver:
                 )
             if response.url != url:
                 if origin(response.url) != origin(url):
-                    headers = {}  # jamais d'en-têtes secrets vers une autre origine
+                    # Jamais de secret vers une autre origine ; ce que le client
+                    # y a tout de même envoyé reste nécessaire au lecteur.
+                    headers = {
+                        k: v for k, v in headers.items() if k.lower() in _KEPT_ACROSS_ORIGINS
+                    }
                 url = response.url
                 if is_hoster(url, self.hosters):
                     continue
@@ -1129,7 +1181,7 @@ class Resolver:
             if failure:
                 return Resolution(state=failure, detail=f"http_{response.status}")
             if verdict is None:
-                return self._classify_media(response, url, candidate, bool(headers))
+                return self._classify_media(response, url, candidate, headers)
             if verdict.follow:
                 if origin(verdict.follow) != origin(url):
                     headers = {}
@@ -1193,7 +1245,7 @@ class Resolver:
 
     @staticmethod
     def _classify_media(
-        response: Fetched, url: str, candidate: Candidate, needs_headers: bool
+        response: Fetched, url: str, candidate: Candidate, headers: dict[str, str]
     ) -> Resolution:
         body, kind = response.body, response.content_type
         media = Resolution(
@@ -1201,7 +1253,8 @@ class Resolver:
             url=url,
             content_type=kind or None,
             expires_at=candidate.expires_at,
-            needs_headers=needs_headers,
+            needs_headers=bool(headers),
+            headers=dict(headers),
         )
         if "mpegurl" in kind or body.startswith(b"#EXTM3U"):
             if body.startswith(b"#EXTM3U"):

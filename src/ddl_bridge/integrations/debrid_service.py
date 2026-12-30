@@ -188,7 +188,7 @@ class DebridHub:
 
     def status(self) -> dict[str, Any]:
         """Pour la console : des compteurs et des états, aucune adresse."""
-        blocked = self.account.blocked()
+        blocked = self.account.blocked("inspection")
         retry_in = self.account.retry_in()
         return {
             "configured": self.configured,
@@ -247,7 +247,7 @@ class DebridHub:
         return record
 
     def _refusal(self) -> Inspection | None:
-        if self.account.blocked():
+        if self.account.blocked("inspection"):
             return Inspection(state="authentication_required")
         if delay := self.account.retry_in():
             return Inspection(state="rate_limited", retry_after=min(delay, 86400.0))
@@ -266,7 +266,7 @@ class DebridHub:
         return record
 
     def _failed(self, error: AllDebridError) -> Record:
-        self.account.failed(error)
+        self.account.failed(error, "inspection")
         if error.code in ACCOUNT_ERRORS:
             return Record(Inspection(state="authentication_required"))
         if error.code == "limite_api":

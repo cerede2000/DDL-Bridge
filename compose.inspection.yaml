@@ -10,6 +10,8 @@ services:
     environment:
       DEBRID_INSPECTION_ENABLED: ${DEBRID_INSPECTION_ENABLED:-true}
       DEBRID_INSPECTION_ALLDEBRID_API_KEY_FILE: /run/secrets/inspection_alldebrid_api_key
+      # true seulement après avoir vérifié que la clé est celle du compte de RDT.
+      DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT: ${DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT:-false}
     secrets:
       - inspection_alldebrid_api_key
 

@@ -23,7 +23,11 @@ Seul un 404 confirmé ouvre le mode compatible. Un refus d'accès, une limite, u
 panne ou une réponse illisible ne valent jamais « API absente ».
 
 Aucune clé de débrideur n'est lue dans RDT Client. La réponse de `Profile`
-contient le nom du compte : il n'est ni conservé ni journalisé.
+contient le nom du compte : seule son empreinte est gardée en mémoire, pour la
+comparer à celui de la clé de préqualification
+([CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md)). Ni le nom ni
+l'empreinte ne sont écrits ou journalisés. En mode natif, ce profil est lu à
+part ; son échec ne change rien aux capacités.
 
 ## Débrideurs
 

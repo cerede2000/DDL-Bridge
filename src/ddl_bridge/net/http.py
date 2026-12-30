@@ -10,8 +10,8 @@ import logging
 import random
 import time
 import zlib
-from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -319,36 +319,6 @@ class SafeHttp:
             if result.status == 303 or (result.status in (301, 302) and method == "POST"):
                 method, json_body, data, content = "GET", None, None, None
             current = target
-        raise TooManyRedirects("trop de redirections")
-
-    @asynccontextmanager
-    async def stream(
-        self, url: str, *, headers: Mapping[str, str] | None = None
-    ) -> AsyncIterator[httpx.Response]:
-        """Lecture progressive d'une réponse, avec les mêmes contrôles de
-        destination à chaque redirection. Le corps n'est pas lu d'avance."""
-        current, sent = url, dict(headers or {})
-        for _hop in range(self.max_redirects + 1):
-            host = self.policy.check_url(current)
-            self.limiter.check(host)
-            request = self._client.build_request("GET", current, headers=sent)
-            try:
-                response = await self._client.send(request, stream=True)
-            except (httpx.HTTPError, httpcore.ConnectError, OSError) as exc:
-                raise FetchError(f"erreur réseau ({type(exc).__name__})") from None
-            location = response.headers.get("location")
-            if response.status_code in _REDIRECTS and location:
-                await response.aclose()
-                target = urljoin(current, location)
-                if origin(target) != origin(current):
-                    sent = {k: v for k, v in sent.items() if k.lower() in _SAFE_CROSS_ORIGIN}
-                current = target
-                continue
-            try:
-                yield response
-            finally:
-                await response.aclose()
-            return
         raise TooManyRedirects("trop de redirections")
 
     async def get(self, url: str, **kwargs: Any) -> Fetched:

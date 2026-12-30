@@ -107,6 +107,8 @@ def settings(debrid, rdt=None, **extra):
     }
     if rdt is None:
         values["rdt_debrid_provider"] = "alldebrid"  # le RDT de l'installation
+        # Aucun RDT à interroger : le compte commun se déclare, jamais présumé.
+        values["debrid_inspection_same_account_as_rdt"] = True
     else:
         values.update(
             rdt_link_delivery_enabled=True,

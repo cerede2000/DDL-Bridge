@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections import Counter
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from ddl_bridge.config import Settings
@@ -90,6 +91,10 @@ def accept_download(policy: DownloadPolicy) -> Accept | None:
                 return "debrideur_inconnu", True
             if policy.provider != resolution.via:
                 return "debrideur_incompatible", False
+            if policy.account_check == "different":
+                return "compte_debrideur_different", False
+            if policy.account_check != "same":  # jamais présumé
+                return "compte_debrideur_non_verifie", True
             return policy.verdict(f"https://{resolution.host}/")
         return policy.verdict(resolution.url)
 
@@ -224,6 +229,9 @@ class Services:
                 PublicHosterLists(apis, timeout=settings.rdt_timeout),
                 ttl=settings.rdt_discovery_seconds,
                 on_change=self._capabilities_changed,
+                # En mode natif, le compte ne se lit que s'il sert à une remise.
+                read_account=self.inspection is not None
+                and not settings.debrid_inspection_same_account_as_rdt,
             )
         self.stream = None
         if stream_account is not None:
@@ -276,12 +284,29 @@ class Services:
 
     async def download_policy(self) -> DownloadPolicy:
         caps = await self.capabilities.ensure() if self.capabilities else None
-        return download_policy(caps, self.settings)
+        policy = download_policy(caps, self.settings)
+        mine = ""
+        if policy.allowed and self.inspection is not None and policy.provider == "alldebrid":
+            mine = await self.inspection.account.identity()
+        return self._account_checked(policy, caps, mine)
 
     def known_download_policy(self) -> DownloadPolicy:
         """Sans appel : pour les pages d'état et le diagnostic."""
         caps = self.capabilities.current() if self.capabilities else None
-        return download_policy(caps, self.settings)
+        mine = self.inspection.account.known_identity() if self.inspection else ""
+        return self._account_checked(download_policy(caps, self.settings), caps, mine)
+
+    def _account_checked(
+        self, policy: DownloadPolicy, caps: Capabilities | None, mine: str
+    ) -> DownloadPolicy:
+        """Le compte de préqualification est-il celui de RDT ? Sur déclaration de
+        l'administrateur, sinon par comparaison de ce que chacun annonce."""
+        if self.settings.debrid_inspection_same_account_as_rdt:
+            return replace(policy, account_check="same")
+        theirs = caps.account if caps else ""
+        if not mine or not theirs:
+            return policy
+        return replace(policy, account_check="same" if mine == theirs else "different")
 
     def hoster_directory(self) -> HosterDirectory:
         if self.capabilities is None:
@@ -474,9 +499,7 @@ class Services:
                     (instance.id,),
                 )
                 if row["kind"] == "qualification":
-                    self.db.execute(
-                        "DELETE FROM resolutions WHERE release_id=?", (row["member_id"],)
-                    )
+                    self.resolver.forget_resolutions(row["member_id"])
                     self.resolver.forget_member(row["member_id"])
                 self.engine.forget_previews()
                 self.resolver.forget_failures(instance.id)
@@ -597,7 +620,7 @@ class Services:
                     "AND state IN ('empty','partial','error')",
                     (provider,),
                 )
-                self.db.execute("DELETE FROM resolutions WHERE release_id=?", (package.member.id,))
+                self.resolver.forget_resolutions(package.member.id)
                 self.resolver.forget_failures(provider)
                 self.engine.breaker.reset(provider, keep_rate_limit=True)
             self.interactions.close(release_id, profile_id)

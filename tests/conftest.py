@@ -54,6 +54,8 @@ class FakeRdt:
         self.denied = 403  # rdt-client 2.0.147 réel ; d'autres versions : 401
         # Découverte : RDT officiel 2.0.150 sans API de capacités.
         self.provider = "AllDebrid"
+        # Compte que RDT dit utiliser chez son débrideur ; None : il ne le dit pas.
+        self.user_name: str | None = "compte-secret"
         self.version = "v2.0.150"
         self.capabilities: dict | None = None  # réponse native (PR 1097)
         self.replies: dict[str, tuple[int, bytes, dict]] = {}  # chemin → réponse forcée
@@ -69,7 +71,7 @@ class FakeRdt:
         if path == "/Api/Settings/Profile":
             return 200, {
                 "provider": self.provider,
-                "userName": "compte-secret",
+                "userName": self.user_name,
                 "currentVersion": self.version,
             }
         if path == "/Api/Capabilities/DirectDownloads":

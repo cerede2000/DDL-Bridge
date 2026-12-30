@@ -220,3 +220,13 @@ consultables ; elles ne priment pas sur la cible.
 | D98 | Le flux des nouveautés n'interroge que les sources `download`. | Il n'alimente que Newznab. |
 | D99 | Version 0.8.0, SDK 1.2 inchangé. | Le contrat des plugins ne change pas ; le comportement de la sortie Stream, si. |
 | D100 | La documentation déconseille le proxy d'AIOStreams pour DDL Bridge. Aucun contournement dans le bridge. | Avec la 2.39.3, il casse le HLS à segments relatifs ; une correction relève d'AIOStreams. |
+
+## D101 à D105 — revue indépendante de la 0.8.0
+
+| # | Décision | Raison |
+|---|---|---|
+| D101 | Un lien virtuel n'est remis à RDT que si le compte de RDT est constaté identique, ou déclaré par `DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT`. | Comparer le seul nom du débrideur présumait le compte. Une installation dont RDT n'annonce pas son compte doit le déclarer une fois. |
+| D102 | `compte_non_premium` et `serveur_refuse` ne bloquent que l'usage qui les a reçus. | Un refus au déblocage ne dit rien de la préqualification, et inversement. |
+| D103 | Adresses à paramètres et en-têtes de lecture : en mémoire seulement. Une adresse temporaire sans paramètres reste en cache jusqu'à son échéance, comme avant. | Ils valent souvent un jeton ; la base et ses sauvegardes n'en ont pas besoin. |
+| D104 | Une version sans aucun fichier lisible ne compte pas dans les limites de la réponse Stream. | Des archives bien classées masquaient la seule version lisible. |
+| D105 | Une adresse de débrideur reprise est sondée d'un octet, puis débloquée de nouveau si elle est révoquée. | Éviter de rediriger vers un lien mort sans débloquer à chaque demande. |

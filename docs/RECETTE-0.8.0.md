@@ -42,8 +42,15 @@ une session).
 
 ## 4. Vérifier le téléchargement
 
-Inchangé : une recherche dans Sonarr ou Radarr, **un seul** grab, une seule tâche
-dans RDT Client.
+Une recherche dans Sonarr ou Radarr, **un seul** grab, une seule tâche dans RDT
+Client.
+
+Si la préqualification est activée et que la recherche ne rend plus de résultat,
+regarder les motifs dans la console. `compte_debrideur_different` : la clé de
+préqualification n'est pas celle du compte de RDT.
+`compte_debrideur_non_verifie` : RDT n'annonce pas son compte ; après
+vérification par vous, ajouter à `compose.yml`
+`DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT: "true"`.
 
 ## Retour arrière
 

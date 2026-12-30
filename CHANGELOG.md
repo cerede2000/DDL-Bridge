@@ -3,7 +3,7 @@
 ## 0.8.0 — 2026-12-30 (non publiée)
 
 Le Bridge devient un indexeur seul ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-D86 à D100). SDK `1.2` inchangé, aucune migration de base.
+D86 à D105). SDK `1.2` inchangé, aucune migration de base.
 
 ### Retiré
 - Relais `/play`, cache disque des vidéos, limiteur de débit, intégration
@@ -17,10 +17,24 @@ D86 à D100). SDK `1.2` inchangé, aucune migration de base.
   n'est plus proposée ([docs/STREAM.md](docs/STREAM.md)).
 - Un seul client AllDebrid ; même clé, mêmes limites.
 - Le flux des nouveautés n'interroge plus les sources réservées au Stream.
+- **Lien virtuel et RDT** : il faut désormais que le compte AllDebrid de RDT
+  soit constaté ou déclaré identique
+  (`DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT`).
+- Un refus de compte du Stream ne bloque plus la préqualification du Download.
+- Adresses à paramètres et en-têtes de lecture : plus écrits dans la base.
 
 ### Ajouté
 - `contrib/mac/DDL-Bridge-Remise.command` : vérifier ce qu'un manifeste remet.
 - Exemples `example_stream` et `example_download`.
+- `X-DDL-Stream-Error` sur `/play` quand la source retrouvée ne peut pas être
+  remise.
+
+### Corrigé
+- En-têtes exigés par `resolve()` ou gardés après une redirection, non annoncés.
+- Fichier d'un autre épisode proposé dans une release multi-épisodes.
+- Versions illisibles occupant les places de la réponse.
+- Adresse de débrideur révoquée redirigée telle quelle.
+- Jeton et nom de fichier sous `/play/` visibles dans le journal.
 - Banc : en-têtes à travers AIOStreams 2.39.3, remise sans transport.
 
 ## 0.7.0 — 2026-12-30 (image non publiée)

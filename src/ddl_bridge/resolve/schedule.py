@@ -19,7 +19,14 @@ from dataclasses import dataclass
 from math import ceil
 
 from ddl_bridge.net.http import QueueClock, queued_time
-from ddl_bridge.resolve.pipeline import Accept, Qualification, Resolver, restrict, searching
+from ddl_bridge.resolve.pipeline import (
+    Accept,
+    Package,
+    Qualification,
+    Resolver,
+    restrict,
+    searching,
+)
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.search.engine import Group, Stored
 
@@ -79,9 +86,11 @@ class Walk:
         cap: int | None = None,
         first_success: bool = False,
         accept: Accept | None = None,
+        select: Callable[[Package], str] | None = None,
     ) -> None:
         self.resolver = resolver
         self.accept = accept
+        self.select = select
         self.groups = list(groups)
         self.states = states
         self.budget = budget
@@ -137,8 +146,8 @@ class Walk:
         return self
 
     def _restrict(self, result: Qualification) -> None:
-        if self.accept is not None:
-            restrict(result, self.accept)
+        if self.accept is not None or self.select is not None:
+            restrict(result, self.accept, self.select)
 
     async def _known(self) -> None:
         """D'abord ce qui est déjà connu : ni appel ni attente."""
@@ -426,6 +435,7 @@ async def walk(
     cap: int | None = None,
     first_success: bool = False,
     accept: Accept | None = None,
+    select: Callable[[Package], str] | None = None,
 ) -> Walk:
     return await Walk(
         resolver,
@@ -436,4 +446,5 @@ async def walk(
         cap=cap,
         first_success=first_success,
         accept=accept,
+        select=select,
     ).run()

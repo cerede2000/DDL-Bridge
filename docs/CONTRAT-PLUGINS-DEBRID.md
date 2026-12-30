@@ -177,6 +177,20 @@ La remise n'a lieu que si RDT Client utilise AllDebrid, lu chez lui ou déclaré
 par `RDT_DEBRID_PROVIDER` : un lien virtuel n'a de sens que chez ce débrideur
 (`debrideur_incompatible` sinon, `debrideur_inconnu` si rien ne l'établit).
 
+Il faut aussi que ce soit **le même compte**. Le bridge compare le nom de compte
+de la clé de préqualification à celui que RDT annonce
+(`GET /Api/Settings/Profile`) :
+
+| Constat | Remise d'un lien virtuel |
+|---|---|
+| mêmes noms | oui |
+| noms différents | non : `compte_debrideur_different` |
+| l'un des deux illisible | non, pour l'instant : `compte_debrideur_non_verifie` |
+
+Si RDT n'annonce pas le compte, vérifier soi-même que la clé est la sienne puis
+poser `DEBRID_INSPECTION_SAME_ACCOUNT_AS_RDT=true`. La déclaration remplace la
+comparaison. Non vérifié sur un vrai RDT Client.
+
 ## 5. Migrer un plugin 1.1 vers 1.2
 
 Rien n'est obligatoire : les plugins 1.0 et 1.1 se chargent et fonctionnent sans
@@ -231,8 +245,8 @@ La sortie donne les releases, les états et les tailles, aucune adresse.
   profil.
 * Seul AllDebrid sait lire les pages intermédiaires.
 * AllDebrid ne documente pas la durée de vie d'un lien virtuel, ni son usage par
-  un autre compte : utiliser le même compte pour cette clé, RDT Client et le
-  Stream. Non vérifié en réel.
+  un autre compte : le bridge ne le présume jamais (partie 4). Utiliser le même
+  compte pour cette clé, RDT Client et le Stream. Non vérifié en réel.
 * Les limites de taille d'un profil s'appliquent aux tailles connues avant la
   vérification : avec le parcours A seul, régler `unknown.size` sur `keep` ou
   utiliser le parcours B.

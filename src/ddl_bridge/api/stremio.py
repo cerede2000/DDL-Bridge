@@ -26,7 +26,7 @@ from ddl_bridge.parsing.release import parse_release
 from ddl_bridge.parsing.traits import traits
 from ddl_bridge.profiles import Profile
 from ddl_bridge.resolve import schedule
-from ddl_bridge.resolve.pipeline import Accept, Qualification, part_number
+from ddl_bridge.resolve.pipeline import Accept, Package, Qualification, part_number
 from ddl_bridge.resolve.stream_offer import (
     Offer,
     hoster_name,
@@ -125,9 +125,11 @@ def _size_text(size: int | None) -> str:
 
 
 def _label(candidate: Candidate, resolution, release_name: str) -> str:
-    """Nom sous lequel un fichier est proposé."""
-    filename = candidate.filename or url_name(resolution.url) or release_name
-    if "." not in filename:
+    """Nom sous lequel un fichier est proposé. Un bout d'adresse sans extension de
+    média peut être un jeton d'accès : le nom de la release le remplace."""
+    named = url_name(resolution.url)
+    filename = candidate.filename or (named if _MEDIA_NAME.search(named) else release_name)
+    if not _MEDIA_NAME.search(filename):
         filename += ".m3u8" if resolution.state == ResolutionState.PLAYABLE_HLS else ".mp4"
     return filename
 
@@ -213,29 +215,24 @@ def _same_account(services: Services) -> bool:
     )
 
 
-def _offers(
-    services: Services, result: Qualification, query: SearchQuery
-) -> tuple[list[Offer], Counter[str]]:
-    """Ce qu'un groupe vérifié peut proposer à un lecteur, et le motif de chaque
-    fichier écarté. Sans appel réseau."""
-    found: list[Offer] = []
-    refused: Counter[str] = Counter()
-    for package in result.packages:
-        answer = offer(
-            package,
-            season=query.season,
-            episode=query.episode,
-            debrid=services.stream is not None,
-            virtual_allowed=_same_account(services),
-            demo=services.settings.demo,
-        )
-        if isinstance(answer, Offer):
-            found.append(answer)
-        else:
-            refused[answer] += 1
+def _offer(services: Services, package: Package, query: SearchQuery) -> Offer | str:
+    return offer(
+        package,
+        season=query.season,
+        episode=query.episode,
+        debrid=services.stream is not None,
+        virtual_allowed=_same_account(services),
+        demo=services.settings.demo,
+    )
+
+
+def _offers(services: Services, result: Qualification, query: SearchQuery) -> list[Offer]:
+    """Ce qu'un groupe vérifié peut proposer à un lecteur. Sans appel réseau."""
+    answers = (_offer(services, package, query) for package in result.packages)
+    found = [answer for answer in answers if isinstance(answer, Offer)]
     # Ce qui se lit déjà passe devant ce qu'il faudra débloquer.
     found.sort(key=lambda entry: entry.on_demand)
-    return found, refused
+    return found
 
 
 def _accept_stream(services: Services) -> Accept | None:
@@ -262,14 +259,11 @@ def group_streams(
     query: SearchQuery,
     access: tuple[str, str],
     wanted: int = MAX_PER_GROUP,
-    refused: Counter[str] | None = None,
 ) -> list[dict]:
     episode = None
     if query.season is not None and query.episode is not None:
         episode = (query.season, query.episode)
-    offers, reasons = _offers(services, result, query)
-    if refused is not None:
-        refused.update(reasons)
+    offers = _offers(services, result, query)
     return [
         _stream(services, found, mirror, access, episode)
         for mirror, found in enumerate(offers[: min(wanted, MAX_PER_GROUP)])
@@ -303,7 +297,6 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
     access = (services.tokens.reference(token), profile.id)
     started = time.monotonic()
     excluded: Counter[str] = Counter()
-    refused: Counter[str] = Counter()  # fichiers vérifiés que le lecteur ne peut recevoir
     verdicts: dict[str, Counter[str]] = {}
     request_id = uuid4().hex
     rules = profile.for_type(media_type)
@@ -315,7 +308,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
             return False
         total, per_resolution = 0, Counter[str | None]()
         for other, found in above:
-            count = min(len(_offers(services, found, query)[0]), MAX_PER_GROUP)
+            count = min(len(_offers(services, found, query)), MAX_PER_GROUP)
             resolution = other.primary.release.resolution
             if rules.max_per_resolution:
                 count = min(count, rules.max_per_resolution - per_resolution[resolution])
@@ -326,6 +319,12 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         limit = rules.max_per_resolution
         return not limit or per_resolution[group.primary.release.resolution] < limit
 
+    def unreadable(package: Package) -> str:
+        """Pourquoi un fichier vérifié ne peut pas être remis à un lecteur : un
+        groupe qui n'a que ceux-là ne prend pas la place d'un autre."""
+        answer = _offer(services, package, query)
+        return "" if isinstance(answer, Offer) else answer
+
     walk = await schedule.walk(
         services.resolver,
         result.groups,
@@ -334,16 +333,19 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         gate=room,
         cap=MAX_GROUPS,
         accept=_accept_stream(services),
+        select=unreadable,
     )
     status = "group_limit" if walk.capped else "timeout" if walk.timed_out else "complete"
     shown: Counter[str | None] = Counter()
     examined = 0
+    passing = False  # un fichier écarté pour une raison peut-être passagère
     kept = 0  # groupes utilisables retenus : la réponse en montre MAX_GROUPS au plus
     seen = 0  # groupes traités, vérifiés ou écartés faute de place
     for index, group in enumerate(result.groups):
         found = walk.result(index)
         services.excluded.update(found.excluded)
         excluded.update(found.excluded)
+        passing |= found.transient
         for provider, counts in found.verdicts.items():
             verdicts.setdefault(provider, Counter()).update(counts)
         outcome = walk.outcome(index, found)
@@ -365,12 +367,11 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         wanted = MAX_PER_GROUP
         if rules.max_per_resolution:
             wanted = rules.max_per_resolution - shown[resolution]
-        added = group_streams(services, found, query, access, wanted, refused)
+        added = group_streams(services, found, query, access, wanted)
         shown[resolution] += len(added)
         streams += added
     if rules.max_results:
         streams = streams[: rules.max_results]
-    services.excluded.update(refused)
     services.last_qualification["stremio"] = {
         "status": status,
         "request_id": request_id,
@@ -380,7 +381,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         "search_cached": result.cached,
         "search_partial": result.partial,
         "provider_reports": [r.public() for r in result.reports],
-        "excluded_candidates": dict(excluded + refused),
+        "excluded_candidates": dict(excluded),
         "sources_stalled": walk.left_behind(),
         "qualification": walk.report(),
         "resolution_verdicts": {p: dict(c) for p, c in verdicts.items()},
@@ -393,7 +394,7 @@ async def stream(token: str, kind: str, content_id: str, request: Request) -> Re
         {"streams": streams},
         headers={
             "Cache-Control": "no-store"
-            if result.partial or status == "timeout" or walk.unverified()
+            if result.partial or status == "timeout" or walk.unverified() or passing
             else "max-age=60",
             "X-DDL-Search-Partial": str(result.partial).lower(),
             "X-DDL-Search-Cached": str(result.cached).lower(),
@@ -417,6 +418,12 @@ _STREAM_STATUS = {
     "fichier_different": 409,
     "destination_refusee": 502,
     "interaction_requise": 403,
+    # La source retrouvée ne peut pas être remise à un lecteur.
+    "entetes_non_transmissibles": 409,
+    "adresse_injoignable_par_le_lecteur": 409,
+    "archive": 415,
+    "autre_episode": 409,
+    "source_indisponible": 404,
 }
 
 
@@ -469,6 +476,10 @@ async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") ->
     virtual = {"hoster": hoster} if hoster else {}
     await stream.ensure()
     found = stream.known(link)
+    # Une adresse reprise a pu être révoquée depuis : un octet le dit.
+    if found is not None and not play.head and await stream.revoked(found):
+        stream.invalidate(link)
+        found = None
     if found is None and play.head:
         media = "video/mp4" if _WEB_READY.search(filename) else "video/x-matroska"
         answer = Response(media_type=media)
@@ -483,10 +494,8 @@ async def _on_demand(play: _Play, link: str, filename: str, hoster: str = "") ->
         if not play.alive():  # le déblocage a pu durer
             return Response(status_code=404)
     # Jamais un autre fichier à la place de celui qui a été choisi.
-    if (
-        await services.resolver.other_edition(play.item, found.filename)
-        or names_another_episode(found.url, play.episode)
-        or names_another_episode(found.filename, play.episode)
+    if await services.resolver.other_edition(play.item, found.filename) or names_another_episode(
+        play.episode, url_name(found.url), found.filename
     ):
         stream.invalidate(link)
         return _refused("fichier_different")
@@ -556,6 +565,7 @@ async def _play(
     current = _Play(services, request, item, profile, token_ref, episode)
 
     refusal = ""  # pourquoi le fichier retrouvé ne peut pas être lu
+    found_again = False
     for fresh in (False, True):
         for candidate in await services.resolver.candidates(item, fresh=fresh):
             # Même adresse d'abord ; renouvelée, le fichier signé doit s'y retrouver.
@@ -565,6 +575,7 @@ async def _play(
                 continue
             if is_pack and not (episode and matches_episode(candidate, *episode)):
                 continue
+            found_again = True
             resolution = await services.resolver.resolve(item, candidate)
             if resolution.state == ResolutionState.INTERACTION_REQUIRED:
                 refusal = "interaction_requise"
@@ -576,7 +587,9 @@ async def _play(
                 and resolution.state == ResolutionState.HOSTER_LINK
                 # Un lien sans nom de fichier ne se reconnaît qu'à son adresse.
                 and (_identity_name(candidate) or services.resolver._key(candidate) == link_key)
-                and not names_another_episode(resolution.url, episode)
+                and not names_another_episode(
+                    episode, url_name(resolution.url), candidate.filename, resolution.filename
+                )
                 and (not resolution.via or _same_account(services))
             ):
                 return partial(
@@ -586,11 +599,20 @@ async def _play(
                     resolution.filename or hoster_name(candidate, resolution.url, release.name),
                     hoster_url(resolution) if resolution.via else "",
                 )
-            if (
-                resolution.url
-                and resolution.state in PLAYABLE_STATES
-                and not resolution.needs_headers
-                and not names_another_episode(resolution.url, episode)
-            ):
-                return _redirect(resolution.url)
+            if resolution.url and resolution.state in PLAYABLE_STATES:
+                package = Package(item, release.name, [candidate], [resolution])
+                answer = offer(
+                    package,
+                    season=episode[0] if episode else None,
+                    episode=episode[1] if episode else None,
+                    debrid=services.stream is not None,
+                    virtual_allowed=_same_account(services),
+                    demo=services.settings.demo,
+                )
+                # Une redirection ne garantit pas que des en-têtes suivent.
+                if isinstance(answer, Offer) and not answer.headers:
+                    return _redirect(resolution.url)
+                refusal = answer if isinstance(answer, str) else "entetes_non_transmissibles"
+    if not refusal and found_again:
+        refusal = "source_indisponible"
     return _refused(refusal) if refusal else Response(status_code=404)

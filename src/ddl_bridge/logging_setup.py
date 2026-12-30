@@ -11,7 +11,8 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<=[\w/.\-%])[?#][^\s\"']+"), "?<masqué>"),
     # Jeton du manifeste dans le chemin.
     (re.compile(r"/[^/\s\"']{16,}(?=/(?:manifest\.json|stream/))"), "/<jeton>"),
-    (re.compile(r"(?<=/play/)[^/\s\"']+"), "<opaque>"),
+    (re.compile(r"(?<=/play/)[^/\s\"']+/[^\s\"']*"), "<opaque>/<fichier>"),
+    (re.compile(r"(?<=/play/)(?!<opaque>)[^/\s\"']+"), "<opaque>"),
     # Avant la règle « clé=valeur », qui sinon ne masquerait que le schéma.
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), r"\1 <masqué>"),
     (

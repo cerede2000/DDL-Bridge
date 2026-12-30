@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from ddl_bridge.integrations.debrid_account import account_identity
 from ddl_bridge.integrations.debrid_hosts import (
     DiscoveryError,
     Hoster,
@@ -74,6 +75,8 @@ class Capabilities:
     fetched_at: float | None = None  # horloge murale, pour l'affichage
     stale: bool = False  # dernier relevé réussi, conservé faute de mieux
     error: str = ""  # ce qui a empêché le dernier relevé
+    # Empreinte du compte que RDT dit utiliser ; "" s'il ne le dit pas.
+    account: str = field(default="", repr=False)
 
     @property
     def domains(self) -> tuple[str, ...]:
@@ -83,7 +86,7 @@ class Capabilities:
     def fingerprint(self) -> str:
         """Ce qui change un verdict : le débrideur et ses domaines, pas les
         états passagers des hébergeurs."""
-        raw = f"{self.provider}|{self.ddl}|{','.join(sorted(self.domains))}"
+        raw = f"{self.provider}|{self.ddl}|{self.account}|{','.join(sorted(self.domains))}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -97,6 +100,8 @@ class DownloadPolicy:
     domains: tuple[str, ...] = ()
     blocked: tuple[tuple[str, str], ...] = ()  # (domaine, motif passager)
     provider: str = ""  # débrideur de RDT, pour les liens propres à l'un d'eux
+    # Les liens virtuels de la préqualification viennent-ils du compte de RDT ?
+    account_check: str = "unknown"  # same | different | unknown
 
     def verdict(self, url: str) -> tuple[str, bool]:
         """(motif du refus ou "", refus passager)."""
@@ -249,8 +254,10 @@ class CapabilityService:
         lists_ttl: float = 3600.0,
         clock: Callable[[], float] = time.monotonic,
         on_change: Callable[[Capabilities], None] | None = None,
+        read_account: bool = False,
     ) -> None:
         self.client = client
+        self.read_account = read_account
         self.public = public
         self.ttl = ttl
         self.max_age = max_age
@@ -403,7 +410,19 @@ class CapabilityService:
                 known = replace(native, listing=HosterList())
                 raise DiscoveryError(exc.status, exc.retry_after, known) from None
             return replace(native, status="available", listing=listing)
+        if self.read_account and native.provider == "alldebrid" and native.status not in REFUSED:
+            return replace(native, account=await self._account(native.provider))
         return native
+
+    async def _account(self, provider: str) -> str:
+        """En mode natif, le compte se lit à part ; son absence ne casse rien."""
+        try:
+            data = _json(await self.client.profile())
+        except (DiscoveryError, RateLimited, FetchError, BlockedDestination, RdtError):
+            return ""
+        if not isinstance(data, dict) or normalize_provider(data.get("provider")) != provider:
+            return ""
+        return account_identity(data.get("userName"))
 
     async def _compatible(self, before: Capabilities) -> Capabilities:
         data = _json(await self.client.profile())
@@ -416,6 +435,7 @@ class CapabilityService:
             provider=provider,
             mode="compatible",
             rdt_version=raw[:20] if version and isinstance(raw, str) else "",
+            account=account_identity(data.get("userName")),
         )
         if provider is None:  # un débrideur inconnu d'ici : rien n'est supposé
             return replace(base, status="unknown")

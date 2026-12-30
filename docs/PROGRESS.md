@@ -226,6 +226,9 @@ aucun serveur, aucune image ni branche principale modifiés.
       secret ; client AllDebrid et comptes communs ; exemples Stream et Download.
 - [x] Suite complète, image, recettes `stream`, `recette`, `compose`, `rollback`,
       et en-têtes à travers AIOStreams 2.39.3.
-- [ ] Revue indépendante et bilan AUD-01 à AUD-11.
+- [x] Revue indépendante : douze défauts corrigés, essais d'abord en échec ;
+      bilan AUD-01 à AUD-11 ([AUDIT-0.8.0.md](AUDIT-0.8.0.md)). Suite : 1327
+      réussis (dont deux relancés seuls après correction) puis un essai ajouté,
+      1 ignoré, couverture 91 %.
 - [ ] Essais réels ; fusion et publication sur accord.
 

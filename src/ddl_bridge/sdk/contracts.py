@@ -256,6 +256,9 @@ class Resolution(BaseModel):
     expires_at: float | None = None
     detail: str = ""  # diagnostic sans URL ni secret
     needs_headers: bool = False
+    # Les en-têtes que la destination exige, s'ils sont connus. En mémoire
+    # seulement : jamais sérialisés, donc ni écrits ni exportés.
+    headers: dict[str, str] = Field(default_factory=dict, exclude=True, repr=False)
     interaction: InteractionSignal | None = None
     operation: OperationSignal | None = None
     # Posés par le noyau seul pour un lien virtuel d'un débrideur : son nom, le

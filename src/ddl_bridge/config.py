@@ -134,6 +134,9 @@ class Settings(BaseModel):
     # instances de providers.yaml qui l'autorisent. Rien n'est débloqué.
     debrid_inspection_enabled: bool = False
     debrid_inspection_alldebrid_api_key: str = ""
+    # Déclaration de l'administrateur : cette clé est celle du compte AllDebrid
+    # qu'utilise RDT. Utile seulement si RDT ne permet pas de le constater.
+    debrid_inspection_same_account_as_rdt: bool = False
     debrid_inspection_max_per_search: int = Field(64, ge=4, le=1000)
     debrid_inspection_cache_seconds: int = Field(900, ge=60, le=3600)
     # Noms des réglages retirés présents dans l'environnement (jamais leurs valeurs).
