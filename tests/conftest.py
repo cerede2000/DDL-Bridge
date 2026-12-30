@@ -211,6 +211,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
         "internal_url": "http://ddl-bridge:8787",
         "public_url": "http://bridge.test",
         "cinemeta_enabled": False,
+        "wikidata_enabled": False,
         "demo": True,
         "newznab_api_key": "nzb-key",
         "admin_api_key": "admin-key",

@@ -86,6 +86,12 @@ class Settings(BaseModel):
     tmdb_url: str = "https://api.themoviedb.org/3"
     cinemeta_enabled: bool = True
     cinemeta_url: str = "https://v3-cinemeta.strem.io"
+    # Titres sans clé (SPARQL, identifiant exact seulement).
+    wikidata_enabled: bool = True
+    wikidata_url: str = "https://query.wikidata.org/sparql"
+    # La politique de Wikimedia demande un agent descriptif ; y mettre son contact.
+    wikidata_user_agent: str = ""
+    metadata_budget_seconds: float = Field(8.0, gt=0, le=30)
 
     rdt_base_url: str = ""
     rdt_username: str = ""
@@ -213,8 +219,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         if name == "obsolete_settings":
             continue
         key = name.upper()
-        if key == "CINEMETA_ENABLED":
-            key = "METADATA_CINEMETA_ENABLED"
+        if key in ("CINEMETA_ENABLED", "WIKIDATA_ENABLED"):
+            key = f"METADATA_{key}"
         raw = env.get(key, "")
         if key in SECRET_NAMES and not raw and env.get(f"{key}_FILE"):
             path = Path(env[f"{key}_FILE"])

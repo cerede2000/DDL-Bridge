@@ -1,24 +1,30 @@
-"""IMDb/TMDB → titres et année. TMDB est optionnel ; Cinemeta (sans clé) sert de
-repli désactivable. Les réponses sont mises en cache localement.
+"""IMDb/TMDB → titres et année. TMDB (avec clé) d'abord, Wikidata puis Cinemeta
+(sans clé, désactivables) pour compléter ou prendre le relais. Chaque source est
+isolée des pannes des autres ; les réponses sont mises en cache localement.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
+from contextvars import Context
 from urllib.parse import urlsplit
 
+from ddl_bridge.aio import Flights
 from ddl_bridge.db.database import Database
 from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE
-from ddl_bridge.net.http import DomainLimiter, FetchError, SafeHttp
-from ddl_bridge.net.safety import BlockedDestination, HostPolicy
+from ddl_bridge.metadata import wikidata
+from ddl_bridge.net.http import DomainLimiter, SafeHttp
+from ddl_bridge.net.safety import HostPolicy
+from ddl_bridge.parsing.text import normalize_title
 from ddl_bridge.sdk.contracts import Media, MediaType
 
 log = logging.getLogger("ddl_bridge.metadata")
 
 
-METADATA_FORMAT = 2  # à incrémenter quand le contenu d'une réponse change
+METADATA_FORMAT = 3  # à incrémenter quand le contenu d'une réponse change
 
 
 def _translations(
@@ -53,6 +59,56 @@ def normalize_imdb(value: str | None) -> str | None:
     return f"tt{match.group(1).zfill(7)}" if match else None
 
 
+# Une réponse amputée par une panne est gardée peu de temps : elle sera complétée.
+PARTIAL_TTL = 300
+SOURCE_TIMEOUT = 5.0
+DEFAULT_BUDGET = 8.0
+SOURCE_ORDER = ("tmdb", "wikidata", "cinemeta")  # de la plus fiable à la moins
+
+
+class Unavailable(Exception):
+    """Le service n'a pas répondu à la question : ni trouvé, ni absent."""
+
+
+def merge(first: Media, second: Media) -> Media:
+    """``second``, moins fiable, ne fait que compléter ``first``. Un identifiant
+    contradictoire désigne une autre œuvre : rien n'en est repris."""
+    for name in ("imdb_id", "tmdb_id"):
+        mine, theirs = getattr(first, name), getattr(second, name)
+        if mine and theirs and mine != theirs:
+            return first
+    update: dict = {
+        name: getattr(second, name)
+        for name in (
+            "imdb_id",
+            "tmdb_id",
+            "title",
+            "year",
+            "original_title",
+            "original_language",
+            "english_title",
+        )
+        if not getattr(first, name) and getattr(second, name)
+    }
+    titles = {normalize_title(t) or t: t for t in (*second.titles, *first.titles) if t}
+    titles.update({normalize_title(t) or t: t for t in first.titles})
+    ordered = [normalize_title(t) or t for t in (*first.titles, *second.titles)]
+    update["titles"] = tuple(titles[key] for key in dict.fromkeys(ordered))[:10]
+    update["localized"] = {**second.localized, **first.localized}
+    provenance = [p for p in (first.provenance, second.provenance) if p]
+    update["provenance"] = "+".join(provenance)
+    return first.model_copy(update=update)
+
+
+def _lacking(media: Media, language: str) -> bool:
+    """Reste-t-il à apprendre ce qu'une source de titres peut dire ?"""
+    primary = language.split("-")[0]
+    translated = media.original_language == primary or any(
+        tag.split("-")[0] == primary for tag in media.localized
+    )
+    return not (media.title and media.original_title and media.year and translated)
+
+
 class MetadataResolver:
     def __init__(
         self,
@@ -62,27 +118,51 @@ class MetadataResolver:
         tmdb_url: str = "",
         tmdb_api_key: str = "",
         cinemeta_url: str = "",
+        wikidata_url: str = "",
+        wikidata_user_agent: str = "ddl-bridge",
         ttl: int = 7 * 86400,
         language: str = DEFAULT_SEARCH_LANGUAGE,
+        budget: float = DEFAULT_BUDGET,
     ) -> None:
         self.language = language  # demandée à TMDB
         self.db = db
         self.ttl = ttl
+        self.budget = budget
         self.tmdb_url = tmdb_url.rstrip("/")
         self.tmdb_api_key = tmdb_api_key
         self.cinemeta_url = cinemeta_url.rstrip("/")
-        hosts = tuple(urlsplit(u).hostname or "" for u in (self.tmdb_url, self.cinemeta_url) if u)
+        self.wikidata_url = wikidata_url
+        self.wikidata_user_agent = wikidata_user_agent
+        urls = (self.tmdb_url, self.cinemeta_url, self.wikidata_url)
+        hosts = tuple(urlsplit(u).hostname or "" for u in urls if u)
         # Cinemeta redirige vers son domaine de cache.
-        self.http = SafeHttp(HostPolicy(allowed_domains=(*hosts, "strem.io")), limiter, timeout=5.0)
+        self.http = SafeHttp(
+            HostPolicy(allowed_domains=(*hosts, "strem.io")), limiter, timeout=SOURCE_TIMEOUT
+        )
+        self.failures: dict[str, str] = {}  # source → dernier échec (nom seulement)
+        self._flights: Flights[Media] = Flights()
 
     async def close(self) -> None:
+        await self._flights.close()
         await self.http.close()
+
+    def sources(self) -> tuple[str, ...]:
+        enabled = {
+            "tmdb": bool(self.tmdb_api_key),
+            "wikidata": bool(self.wikidata_url),
+            "cinemeta": bool(self.cinemeta_url),
+        }
+        return tuple(name for name in SOURCE_ORDER if enabled[name])
+
+    def status(self) -> dict:
+        return {"sources": list(self.sources()), "last_failures": dict(self.failures)}
 
     async def resolve(
         self, media_type: MediaType, imdb_id: str | None, tmdb_id: int | None
     ) -> Media:
+        """Ne lève pas : au pire, les seuls identifiants de la demande."""
         # Les réglages qui changent la réponse font partie de la clé.
-        sources = ("t" if self.tmdb_api_key else "") + ("c" if self.cinemeta_url else "")
+        sources = "".join(name[0] for name in self.sources())
         key = (
             f"meta:{METADATA_FORMAT}:{sources}:{self.language}:"
             f"{media_type}:{imdb_id or ''}:{tmdb_id or ''}"
@@ -93,28 +173,67 @@ class MetadataResolver:
         if row:
             return Media.model_validate_json(row["value"])
         media = Media(type=media_type, imdb_id=imdb_id, tmdb_id=tmdb_id)
-        found = None
-        try:
-            if self.tmdb_api_key:
-                found = await self._tmdb(media)
-            if found is None and self.cinemeta_url and imdb_id:
-                found = await self._cinemeta(media)
-        except (FetchError, BlockedDestination, ValueError, KeyError, TypeError) as exc:
-            log.warning("métadonnées indisponibles (%s)", type(exc).__name__)
-            return media
+        # Contexte neuf : ces échanges ne sont pas ceux d'une source.
+        found, _ = await self._flights.run(key, lambda: self._gather(key, media), context=Context())
+        return found
+
+    async def _gather(self, key: str, media: Media) -> Media:
+        """Les sources une à une, chacune isolée, dans un budget commun."""
+        deadline = time.monotonic() + self.budget
+        found: Media | None = None
+        failed = False
+        for name in self.sources():
+            known = found or media
+            if found is not None:
+                if name == "cinemeta" and found.title and found.year:
+                    continue
+                if name == "wikidata" and not _lacking(found, self.language):
+                    continue
+            if name == "cinemeta" and not known.imdb_id:
+                continue
+            left = deadline - time.monotonic()
+            if left <= 0:
+                failed = True
+                break
+            try:
+                answer = await asyncio.wait_for(self._ask(name, known), min(left, SOURCE_TIMEOUT))
+            except Exception as exc:  # cette source seule échoue
+                failed = True
+                self.failures[name] = type(exc).__name__
+                log.warning("métadonnées %s indisponibles (%s)", name, type(exc).__name__)
+                continue
+            self.failures.pop(name, None)
+            if answer is None:
+                continue
+            found = answer if found is None else merge(found, answer)
         if found is None:
-            return media
+            return media  # rien n'est gardé : la prochaine demande réessaiera
+        ttl = min(self.ttl, PARTIAL_TTL) if failed else self.ttl
         self.db.execute(
             "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (?, ?, ?)",
-            (key, found.model_dump_json(), time.time() + self.ttl),
+            (key, found.model_dump_json(), time.time() + ttl),
         )
         return found
+
+    async def _ask(self, name: str, media: Media) -> Media | None:
+        # La question ne porte que les identifiants : la réponse d'une source ne
+        # doit rien devoir à une autre.
+        asked = Media(type=media.type, imdb_id=media.imdb_id, tmdb_id=media.tmdb_id)
+        if name == "tmdb":
+            return await self._tmdb(asked)
+        if name == "wikidata":
+            return await wikidata.lookup(
+                self.http, self.wikidata_url, self.wikidata_user_agent, asked
+            )
+        return await self._cinemeta(asked)
 
     async def _cinemeta(self, media: Media) -> Media | None:
         kind = "movie" if media.type == MediaType.MOVIE else "series"
         response = await self.http.get(f"{self.cinemeta_url}/meta/{kind}/{media.imdb_id}.json")
-        if response.status != 200:
+        if response.status == 404:
             return None
+        if response.status != 200:
+            raise Unavailable(f"HTTP {response.status}")
         meta = (response.json() or {}).get("meta") or {}
         title = meta.get("name")
         if not title:
@@ -141,7 +260,11 @@ class MetadataResolver:
         else:
             url += f"&api_key={self.tmdb_api_key}"
         response = await self.http.get(url, headers=headers)
-        return response.json() if response.status == 200 else {}
+        if response.status == 404:
+            return {}
+        if response.status != 200:
+            raise Unavailable(f"HTTP {response.status}")
+        return response.json()
 
     async def _tmdb(self, media: Media) -> Media | None:
         movie = media.type == MediaType.MOVIE

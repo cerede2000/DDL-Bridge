@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from ddl_bridge import __version__
 from ddl_bridge.config import Settings
 from ddl_bridge.config_reload import ConfigGate, Snapshot, snapshot
 from ddl_bridge.db.database import Database
@@ -210,6 +211,9 @@ class Services:
             tmdb_url=settings.tmdb_url,
             tmdb_api_key=settings.tmdb_api_key,
             cinemeta_url=settings.cinemeta_url if settings.cinemeta_enabled else "",
+            wikidata_url=settings.wikidata_url if settings.wikidata_enabled else "",
+            wikidata_user_agent=settings.wikidata_user_agent or f"ddl-bridge/{__version__}",
+            budget=settings.metadata_budget_seconds,
             ttl=settings.cache_ttl_metadata,
             language=settings.tmdb_language or settings.ddl_search_language,
         )

@@ -57,19 +57,21 @@ def integrations(services: Services) -> dict:
         "flaresolverr": services.renderer.enabled,
         "tmdb": bool(settings.tmdb_api_key),
         "cinemeta": settings.cinemeta_enabled,
+        "wikidata": settings.wikidata_enabled,
         "webhook": bool(settings.notify_webhook_url),
     }
 
 
 def languages(services: Services) -> dict:
     settings = services.settings
-    sources = ["tmdb"] if settings.tmdb_api_key else []
-    sources += ["cinemeta"] if settings.cinemeta_enabled else []
+    metadata = services.metadata.status()
+    failures = metadata["last_failures"]
     return {
         "search": settings.ddl_search_language,
         "tmdb": settings.tmdb_language or settings.ddl_search_language,
         "tmdb_override": bool(settings.tmdb_language),
-        "metadata_sources": sources,
+        "metadata_sources": metadata["sources"],
+        **({"metadata_failures": failures} if failures else {}),
     }
 
 

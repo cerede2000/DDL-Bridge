@@ -26,6 +26,7 @@ def build_services(settings: Settings):
             update={
                 "rdt_supported_hosters": (*settings.rdt_supported_hosters, DEMO_HOSTER),
                 "cinemeta_enabled": False,
+                "wikidata_enabled": False,
             }
         )
     return Services(settings, extra)
