@@ -4,6 +4,12 @@ Noyau : DDL Bridge **0.7.0**, SDK **`1.2`**. Aucune signature du SDK n'a changé
 depuis la 0.4.0 ; la 1.2 ajoute deux valeurs de `capabilities`. Un plugin 1.0 ou
 1.1 n'a rien à changer.
 
+## Pages intermédiaires et préqualification
+
+Liens cachés derrière une page lue par un débrideur, ou disponibilité à vérifier
+avant publication : voir [CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md).
+Le plugin n'embarque aucun client de débrideur.
+
 ## Nouveau en 0.7.0 : sorties `stream` et `download` (facultatif)
 
 Dans le manifeste, avec `sdk_version: "1.2"` :

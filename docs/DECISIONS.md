@@ -179,3 +179,15 @@ repart des verdicts acquis.
 | D76 | Une source qui ignore les plages est rendue au lecteur par redirection, sans cache. | Ne pas télécharger tout un remux pour atteindre une position. |
 | D77 | Une source qui répond sans aucun lien est comptée « aucun_lien ». | La distinguer d'un compte expiré ou d'une vérification humaine. |
 
+## D78 à D85 — préqualification des débrideurs (0.7.0, SDK 1.2)
+
+| # | Décision | Raison |
+|---|---|---|
+| D78 | Un seul SDK 1.2 : le socle `b02c25c` et les capacités `stream`/`download` sont réunis. La version `X.Y` ou `X.Y.Z` est acceptée ; l'essai du socle qui refusait « 1.2.0 » a été retiré. | La règle AUD-05 déjà livrée accepte les deux formes. |
+| D79 | La préqualification a son compte et sa clé, distincts du Stream et de RDT Client ; désactivée par défaut, puis autorisée par instance et domaines. | Un plugin ne doit pas obtenir un compte par son seul manifeste. |
+| D80 | Une page intermédiaire est un `Candidate(kind="redirector")` que le noyau lit ; le même service sert à `context.debrid`. | Un seul mécanisme pour les deux parcours. |
+| D81 | RDT reçoit le lien virtuel du débrideur, seulement s'il utilise AllDebrid. Jamais de déblocage par le bridge à la remise, jamais de repli Real-Debrid. | Un seul débridage, fait par RDT. |
+| D82 | Liens virtuels et constats en mémoire seulement ; les verdicts qui en portent un ne sont pas écrits dans `resolutions`. | Ce sont des adresses privées et éphémères. |
+| D83 | « Impossible à vérifier » (débit, compte, panne, réponse illisible) rend un bilan partiel et un verdict passager ; « ne sert pas » (hébergeur, fichier absent ou ambigu) est retenu. | Une panne n'est pas un résultat vide. |
+| D84 | La taille du fichier vérifié est publiée à Sonarr/Radarr quand la source n'en annonce pas. | Elle fait partie du choix d'une édition. |
+| D85 | Les clés de cache ne changent que pour les instances qui ont la préqualification ; elles séparent alors clé et profil. | Mise à jour sans purge ni changement d'identité. |

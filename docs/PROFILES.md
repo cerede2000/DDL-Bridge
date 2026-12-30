@@ -27,6 +27,7 @@ suit est facultatif.
 | `hdr`, `excluded_hdr` | `DV`, `HDR10+`, `HDR10`, `HLG`, `SDR` ; `HDR` désigne toute la famille, Dolby Vision compris. Autorisé : un format suffit. Exclu : sa présence suffit. |
 | `exclude_packs` | Écarte les saisons entières. |
 | `exclude_cam` | Écarte CAM, TS, TC, screener, workprint, R5. |
+| `debrid_inspection` | `true` par défaut. `false` : ce profil ne consulte jamais le débrideur, et les versions qui l'exigent ne sont pas proposées ([contrat](CONTRAT-PLUGINS-DEBRID.md)). |
 
 ### Informations absentes
 

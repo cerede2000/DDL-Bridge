@@ -51,6 +51,12 @@ Le rechargement à chaud remplace le client si le réglage change.
 
 
 
+### Préqualification par un débrideur (option par instance)
+
+`allow_debrid_inspection` (`false` par défaut) et `debrid_inspection_hosts`
+(domaines des pages intermédiaires) : voir
+[CONTRAT-PLUGINS-DEBRID.md](CONTRAT-PLUGINS-DEBRID.md).
+
 ## Identité d'une édition
 
 Une édition est désignée par sa référence **et** par ses champs d'édition :

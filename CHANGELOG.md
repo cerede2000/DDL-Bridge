@@ -2,10 +2,19 @@
 
 ## 0.7.0 — 2026-12-30 (image non publiée)
 
-SDK **`1.2`** : deux capacités facultatives, `stream` et `download`. Les plugins
-1.0 et 1.1 fonctionnent sans changement. Aucune migration de base.
+SDK **`1.2`** : trois capacités facultatives, `stream`, `download` et
+`debrid_inspection`. Les plugins 1.0 et 1.1 fonctionnent sans changement. Aucune
+migration de base.
 
 ### Ajouté
+- Préqualification des fichiers par le noyau (`link/redirector` et `link/infos`
+  d'AllDebrid) : `context.debrid`, candidats `kind="redirector"`, taille publiée
+  à Sonarr/Radarr, remise à RDT sans déblocage
+  ([docs/CONTRAT-PLUGINS-DEBRID.md](docs/CONTRAT-PLUGINS-DEBRID.md)).
+  Désactivée par défaut (`compose.inspection.yaml`).
+- `ddl-bridge inspect-check` : essai à blanc d'une instance, sans base ni RDT.
+- Exemple `examples/providers/example_debrid` et essais de contrat
+  `ddl_bridge.testing.debrid_contract`.
 - Débrideur et hébergeurs de RDT Client découverts automatiquement, avec la
   version officielle actuelle (mode compatible) ou l'endpoint de capacités quand
   il existera ([docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md)). TorBox et

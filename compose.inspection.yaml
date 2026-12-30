@@ -1,0 +1,18 @@
+# Préqualification des pages intermédiaires par AllDebrid, à ajouter au Compose
+# principal (docs/CONTRAT-PLUGINS-DEBRID.md) :
+#   mkdir -p secrets && (umask 077; cat > secrets/inspection_alldebrid_api_key)
+#   sudo chown 10001:10001 secrets/inspection_alldebrid_api_key
+#   docker compose -f compose.yaml -f compose.inspection.yaml up -d
+# La clé est propre à ce service : ne pas la tirer de RDT Client. Il faut aussi,
+# par instance, allow_debrid_inspection dans providers.yaml.
+services:
+  ddl-bridge:
+    environment:
+      DEBRID_INSPECTION_ENABLED: ${DEBRID_INSPECTION_ENABLED:-true}
+      DEBRID_INSPECTION_ALLDEBRID_API_KEY_FILE: /run/secrets/inspection_alldebrid_api_key
+    secrets:
+      - inspection_alldebrid_api_key
+
+secrets:
+  inspection_alldebrid_api_key:
+    file: ${INSPECTION_ALLDEBRID_KEY_PATH:-./secrets/inspection_alldebrid_api_key}
