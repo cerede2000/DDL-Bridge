@@ -38,6 +38,25 @@ sur les spécifications historiques incompatibles. Lire aussi le
 10. La branche documentaire ne modifie pas le code de la candidate 0.7.0 :
     vérifier et retirer les voies historiques de transport avant livraison.
 
+## Référence permanente : DDLArr Suite
+
+Avant toute nouvelle fonctionnalité ou modification significative du noyau,
+examiner les fonctionnalités équivalentes de DDLArr Suite
+(`https://github.com/z-m-g/ddlarr-suite`). Identifier ce qui existe déjà dans
+DDL Bridge, ce qui peut être adapté et ce qui doit être écarté. Privilégier la
+réutilisation des algorithmes, contrats, tests et composants compatibles avec
+l'architecture de référence. Ne pas dupliquer une fonction commune existante.
+Respecter les licences et documenter toute réutilisation dans
+`THIRD_PARTY_NOTICES.md`.
+
+Cette étude est systématique, pas facultative. Chaque reprise est consignée dans
+[docs/ETUDE-DDLARR.md](docs/ETUDE-DDLARR.md) : dépôt et commit source, fichiers,
+fonctionnalité, décision (reprise, adaptation, rejet), justification, licence,
+essais. Ne jamais importer DDLArr comme dépendance, ne pas copier son
+architecture, et ne pas reprendre le traitement automatique des vérifications
+humaines, les caches distants de résolution ni ce qui contredit la politique
+réseau du bridge.
+
 ## Repères
 
 - Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
