@@ -8,11 +8,11 @@ import hashlib
 import json
 import logging
 import time
-import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, fields, replace
 
+from ddl_bridge.aio import CANCEL_GRACE, Flights
 from ddl_bridge.db.database import Database
 from ddl_bridge.integrations.debrid_service import CountingSession, profile_allows
 from ddl_bridge.net.http import observe
@@ -45,6 +45,8 @@ from ddl_bridge.search.ranking import default_order, preference
 
 log = logging.getLogger("ddl_bridge.search")
 MAX_PREVIEWS = 100  # réponses de diagnostic gardées en mémoire
+# Chaque source s'arrête d'elle-même à son délai ; l'échéance commune vient après.
+DEADLINE_GRACE = 0.5
 
 
 @dataclass
@@ -132,15 +134,6 @@ class ProviderResult:
     items: list[Stored]
     report: ProviderReport
     key: str = ""
-
-
-@dataclass(eq=False)
-class _Flight:
-    """Une question en cours auprès d'une source, et sa dernière réponse."""
-
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    done_at: float = 0.0
-    result: ProviderResult | None = None
 
 
 @dataclass
@@ -378,7 +371,7 @@ class SearchEngine:
         self.breaker = breaker or CircuitBreaker()
         self.metrics = metrics or Metrics()
         self.last_reports: dict[str, ProviderReport] = {}
-        self._flights: weakref.WeakValueDictionary[str, _Flight] = weakref.WeakValueDictionary()
+        self._flights: Flights[ProviderResult] = Flights()
         self._secrets: dict[str, str] = {}  # source → secrets vus en dernier
         # Réponses obtenues pour un diagnostic : en mémoire, jamais dans l'index.
         self._previews: dict[str, tuple[float, list[Stored], ProviderReport]] = {}
@@ -721,79 +714,87 @@ class SearchEngine:
             if publish:
                 raise ValueError("reprise dans le diagnostic seulement")
             lane = f"interaction:{resume.id}"
-        flight = self._flights.get(lane)
-        if flight is None:
-            self._flights[lane] = flight = _Flight()
         metrics = self.metrics.provider(instance.id)
-        arrived = time.monotonic()
-        async with flight.lock:
-            if not refresh and (cached := self._cached(key, publish=publish)) is not None:
-                if publish:
-                    metrics.cache_hits += 1
-                else:
-                    metrics.diagnostic_cache_hits += 1
-                return cached
-            if flight.result is not None and flight.done_at >= arrived:
-                # Obtenu pendant l'attente, sans avoir été gardé en cache.
-                shared = flight.result
-                report = replace(shared.report, rejected=dict(shared.report.rejected))
-                return ProviderResult(_detached(shared.items), report, key)
+        if not refresh and (cached := self._cached(key, publish=publish)) is not None:
             if publish:
-                metrics.cache_misses += 1
-            if resume is not None and self.breaker.state(instance.id)["last_failure_kind"] in {
-                "verification_required",
-                "session_expired",
-                "auth",
-            }:
-                # L'action explicite permet une seule sonde après validation ;
-                # un Retry-After ou une panne réseau ne sont jamais neutralisés.
-                self.breaker.reset(instance.id, keep_rate_limit=True)
-            ticket = self.breaker.acquire(instance.id)
-            if ticket is None:
-                if publish:
-                    metrics.skipped_circuit_open += 1
-                circuit = self.breaker.state(instance.id)
-                report = ProviderReport(
-                    instance.id,
-                    ok=False,
-                    error="circuit_ouvert",
-                    error_kind=circuit["last_failure_kind"],
-                    retry_after=circuit["retry_in_seconds"],
-                )
-                return ProviderResult([], report, key)
-            releases, report = await self._ask(
-                instance,
-                (lambda i: i.provider.resume_search(query, resume))
-                if resume is not None
-                else (lambda i: i.provider.search(query)),
+                metrics.cache_hits += 1
+            else:
+                metrics.diagnostic_cache_hits += 1
+            return cached
+        result, joined = await self._flights.run(
+            lane,
+            lambda: self._fetch(instance, query, variants, key, publish=publish, resume=resume),
+        )
+        if not joined:
+            return result
+        # Obtenu par la demande d'un autre : une copie, comme depuis le cache.
+        report = replace(result.report, rejected=dict(result.report.rejected))
+        return ProviderResult(_detached(result.items), report, key)
+
+    async def _fetch(
+        self,
+        instance: Instance,
+        query: SearchQuery,
+        variants: list[SearchQuery],
+        key: str,
+        *,
+        publish: bool,
+        resume: InteractionResume | None,
+    ) -> ProviderResult:
+        """Un appel à la source, partagé par les demandes simultanées."""
+        metrics = self.metrics.provider(instance.id)
+        if publish:
+            metrics.cache_misses += 1
+        if resume is not None and self.breaker.state(instance.id)["last_failure_kind"] in {
+            "verification_required",
+            "session_expired",
+            "auth",
+        }:
+            # L'action explicite permet une seule sonde après validation ;
+            # un Retry-After ou une panne réseau ne sont jamais neutralisés.
+            self.breaker.reset(instance.id, keep_rate_limit=True)
+        ticket = self.breaker.acquire(instance.id)
+        if ticket is None:
+            if publish:
+                metrics.skipped_circuit_open += 1
+            circuit = self.breaker.state(instance.id)
+            report = ProviderReport(
                 instance.id,
-                ticket,
-                publish=publish,
-                variants=variants if len(variants) > 1 else None,
-                # Après une action humaine, les mêmes titres sont recontrôlés.
-                search=(lambda q: instance.provider.resume_search(q, resume))
-                if resume is not None
-                else instance.provider.search,
+                ok=False,
+                error="circuit_ouvert",
+                error_kind=circuit["last_failure_kind"],
+                retry_after=circuit["retry_in_seconds"],
             )
-            if not report.queries and query.search_title:
-                report.queries = [query.search_title]
-            # Réinitialisé pendant l'appel : cet échec ne vaut plus rien.
-            stale = not report.ok and self.breaker.outdated(instance.id, ticket)
-            try:
-                items = self._index(releases, query, report, publish=publish)
-                ids = list(dict.fromkeys(item.id for item in items))
-                state, ttl = self._lifetime(report, bool(ids))
-                if not stale and resume is None:
-                    self._keep(key, instance.id, query, state, items, report, ttl, publish)
-            except Exception as exc:  # cette source seule échoue, pas la recherche
-                log.warning("résultats de %s inutilisables (%s)", instance.id, type(exc).__name__)
-                items, report.ok, report.error = [], False, type(exc).__name__
-                report.error_kind = "provider"
-            flight.result = ProviderResult(
-                _detached(items), replace(report, rejected=dict(report.rejected)), key
-            )
-            flight.done_at = time.monotonic()
-            return ProviderResult(items, report, key)
+            return ProviderResult([], report, key)
+        releases, report = await self._ask(
+            instance,
+            (lambda i: i.provider.resume_search(query, resume))
+            if resume is not None
+            else (lambda i: i.provider.search(query)),
+            instance.id,
+            ticket,
+            publish=publish,
+            variants=variants if len(variants) > 1 else None,
+            # Après une action humaine, les mêmes titres sont recontrôlés.
+            search=(lambda q: instance.provider.resume_search(q, resume))
+            if resume is not None
+            else instance.provider.search,
+        )
+        if not report.queries and query.search_title:
+            report.queries = [query.search_title]
+        # Réinitialisé pendant l'appel : cet échec ne vaut plus rien.
+        stale = not report.ok and self.breaker.outdated(instance.id, ticket)
+        try:
+            items = self._index(releases, query, report, publish=publish)
+            ids = list(dict.fromkeys(item.id for item in items))
+            state, ttl = self._lifetime(report, bool(ids))
+            if not stale and resume is None:
+                self._keep(key, instance.id, query, state, items, report, ttl, publish)
+        except Exception as exc:  # cette source seule échoue, pas la recherche
+            log.warning("résultats de %s inutilisables (%s)", instance.id, type(exc).__name__)
+            items, report.ok, report.error = [], False, type(exc).__name__
+            report.error_kind = "provider"
+        return ProviderResult(items, report, key)
 
     def _keep(
         self,
@@ -950,9 +951,7 @@ class SearchEngine:
         self.metrics.requests += 1
         instances = self.instances_for(profile, query.media_type, output)
         with profile_allows(profile, query.media_type):
-            results = await asyncio.gather(
-                *(self.provider_results(i, query, refresh=refresh) for i in instances)
-            )
+            results = await self._collect(instances, query, refresh=refresh)
         kept: list[Stored] = []
         reports = []
         for result in results:
@@ -964,6 +963,43 @@ class SearchEngine:
             cached=bool(reports) and all(r.cached for r in reports),
             partial=any(not r.ok for r in reports),
         )
+
+    async def _collect(
+        self, instances: list[Instance], query: SearchQuery, *, refresh: bool
+    ) -> list[ProviderResult]:
+        """Toutes les sources à la fois, sous une échéance commune. Celles qui ont
+        fini gardent leurs résultats ; une erreur ou un retard ne touche que la
+        sienne. Une requête abandonnée interrompt tout, sans tâche orpheline.
+        """
+        if not instances:
+            return []
+        tasks = [
+            asyncio.create_task(self.provider_results(i, query, refresh=refresh)) for i in instances
+        ]
+        started = time.monotonic()
+        try:
+            await asyncio.wait(tasks, timeout=self.budget + DEADLINE_GRACE)
+        finally:
+            late = [task for task in tasks if not task.done()]
+            for task in late:
+                task.cancel()
+            if late:
+                await asyncio.wait(late, timeout=CANCEL_GRACE)
+        results = []
+        for instance, task in zip(instances, tasks, strict=True):
+            report = ProviderReport(instance.id, ok=False, language=instance.search_language)
+            report.duration_ms = int((time.monotonic() - started) * 1000)
+            if task in late or task.cancelled():
+                report.error, report.error_kind = "delai_global_depasse", "timeout"
+                log.warning("fournisseur %s : échéance globale atteinte", instance.id)
+            elif (error := task.exception()) is not None:
+                report.error, report.error_kind = type(error).__name__, "provider"
+                log.warning("fournisseur %s : %s", instance.id, type(error).__name__)
+            else:
+                results.append(task.result())
+                continue
+            results.append(ProviderResult([], report))
+        return results
 
     @staticmethod
     def _finalize(items: list[Stored], profile: Profile) -> list[Group]:

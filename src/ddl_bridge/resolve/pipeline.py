@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -437,7 +437,7 @@ class Resolver:
         cached = self._links.get(item.id)
         if (
             cached
-            and cached[2] == epoch + instance.inspection_key(item.release.type)
+            and cached[2] == self._link_tag(instance, item, epoch)
             and resume is None
             and not fresh
             and cached[0] > time.monotonic()
@@ -468,6 +468,11 @@ class Resolver:
             interactions[item.id] = signal
         return list(links)
 
+    def _link_tag(self, instance: Instance, item: Stored, epoch: str) -> str:
+        """Ce sous quoi des liens ont été obtenus : configuration, secrets,
+        préqualification. Un appel fini après un rechargement ne resert pas."""
+        return f"{instance.fingerprint}\x1f{epoch}{instance.inspection_key(item.release.type)}"
+
     async def _shared(
         self,
         instance: Instance,
@@ -476,20 +481,30 @@ class Resolver:
         resume: InteractionResume | None = None,
         epoch: str = "",
     ) -> tuple[list[Candidate], bool, InteractionSignal | None]:
-        """Les demandes simultanées d'une même version attendent le même appel ;
-        il n'est interrompu que lorsque plus personne ne l'attend."""
         key = (
+            "links",
             item.id,
             fresh,
             resume.id if resume else "",
-            epoch + instance.inspection_key(item.release.type),
+            self._link_tag(instance, item, epoch),
+            self._usage(instance),
         )
+        return await self._once(key, lambda: self._ask(instance, item, resume, epoch))
+
+    @staticmethod
+    def _usage(instance: Instance) -> bool | None:
+        """Recherche et remise consultent le débrideur sous des quotas différents."""
+        return _SEARCH.get() if instance.hub is not None else None
+
+    async def _once(self, key: tuple, call: Callable[[], Coroutine]):
+        """Les demandes simultanées d'une même clé attendent le même appel ; il
+        n'est interrompu que lorsque plus personne ne l'attend."""
         flight = self._flights.get(key)
         if flight is None:
             clock = QueueClock()  # propre à l'appel : il sert toutes les attentes
             token = queued_time.set(clock)
             try:
-                task = asyncio.create_task(self._ask(instance, item, resume, epoch))
+                task = asyncio.create_task(call())
             finally:
                 queued_time.reset(token)
             flight = self._flights[key] = [task, 0, clock]
@@ -627,7 +642,7 @@ class Resolver:
             self._unverified.discard(item.id)
         # Une liste vide aussi remplace l'ancienne.
         if not item.superseded and not partial and not unverified:
-            tag = epoch + instance.inspection_key(item.release.type)
+            tag = self._link_tag(instance, item, epoch)
             self._links[item.id] = (time.monotonic() + min(self.ttl, 300), list(links), tag)
         return links, True, None
 
@@ -906,6 +921,22 @@ class Resolver:
             return Resolution(state=State.ERROR, detail="source_en_pause")
         if work is not None:
             work.add(key)
+        flight = ("resolve", item.id, key, fresh, self._usage(instance), _SEARCH.get())
+        return await self._once(
+            flight, lambda: self._obtain(item, instance, candidate, key, epoch, fresh=fresh)
+        )
+
+    async def _obtain(
+        self,
+        item: Stored,
+        instance: Instance,
+        candidate: Candidate,
+        key: str,
+        epoch: str,
+        *,
+        fresh: bool,
+    ) -> Resolution:
+        """Un appel réel, commun aux demandes simultanées, et son verdict."""
         renders = RenderTrace(label=item.id[:12])
         try:
             result = await self._bounded(
