@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ddl_bridge.parsing.text import normalize_title
+from ddl_bridge.parsing.text import normalize_title, title_key
 from ddl_bridge.sdk import Release, SearchQuery
 
 
@@ -19,8 +19,8 @@ def reject_reason(release: Release, query: SearchQuery) -> str | None:
             if media.tmdb_id != release.tmdb_id:
                 return "identifiant"
         else:
-            titles = {normalize_title(t) for t in media.all_titles()}
-            if normalize_title(release.title) not in titles:
+            titles = {title_key(t) for t in media.all_titles()}
+            if title_key(release.title) not in titles:
                 return "titre"
             movie = release.type == "movie"
             # Homonymes et remakes : un film sans année n'est pas confirmé.

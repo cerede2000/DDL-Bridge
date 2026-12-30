@@ -11,7 +11,7 @@ Deux parcours, les mêmes objets :
   disponible. Le noyau refait ses contrôles ensuite.
 
 Le catalogue est un fichier JSON : remplacer sa lecture par l'API ou les pages
-de la source. Il n'importe que ``ddl_bridge.sdk`` et l'analyseur de noms.
+de la source. Il n'importe que ``ddl_bridge.sdk`` (SDK 1.3).
 """
 
 from __future__ import annotations
@@ -23,8 +23,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from ddl_bridge.parsing.text import normalize_title
-from ddl_bridge.providers.builtin.common import release_from_name
 from ddl_bridge.sdk import (
     Candidate,
     DebridSource,
@@ -35,6 +33,8 @@ from ddl_bridge.sdk import (
     SearchQuery,
     contradiction,
     edition_key,
+    normalize_title,
+    release_from_name,
 )
 
 

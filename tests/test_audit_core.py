@@ -24,7 +24,7 @@ def manifest(**changes) -> ProviderManifest:
     )
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.0.7", "1.2.0"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.0.7", "1.2.0"])
 def test_supported_sdk_versions(version):
     assert manifest(sdk_version=version).sdk_version == version
 
@@ -33,7 +33,8 @@ def test_supported_sdk_versions(version):
     "version",
     [
         *("1", "1.", ".1", "1.x", "1.1.x", "1.1.0.0", "1.01", "01.1"),
-        *(" 1.1", "1.1 ", "1.1-beta", "", "1.3", "1.99", "2.0", "0.9", "10.1"),
+        # 1.3 est la mineure courante depuis la 0.9.0 ; la suivante reste refusée.
+        *(" 1.1", "1.1 ", "1.1-beta", "", "1.4", "1.99", "2.0", "0.9", "10.1"),
     ],
 )
 def test_refused_sdk_versions(version):
@@ -47,7 +48,7 @@ def test_unquoted_yaml_number_is_refused():
 
 
 def test_outputs_default_to_both_and_need_sdk_1_2():
-    assert SDK_VERSION == "1.2"
+    assert SDK_VERSION == "1.3"
     assert manifest().outputs == {"stream", "download"}
     assert manifest(capabilities=["search", "links"]).outputs == {"stream", "download"}
     only = manifest(sdk_version="1.2", capabilities=["search", "links", "stream"])

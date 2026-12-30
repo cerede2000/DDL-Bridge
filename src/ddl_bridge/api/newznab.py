@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from email.utils import format_datetime
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -168,6 +168,15 @@ def _episode(value: str | None) -> int | None:
     return _digits(value, r"[Ee]?([0-9]{1,4})")
 
 
+def _year(value: str | None) -> int | None:
+    """``year`` n'est pas annoncé dans les capacités : ni Prowlarr ni les Arr ne
+    le transmettent (docs/upstream.md). Un client direct qui le donne est écouté."""
+    year = _digits(value, r"([0-9]{4})")
+    if year is not None and not 1870 <= year <= 2100:
+        raise ValueError("annee invalide")
+    return year
+
+
 async def build_query(services: Services, mode: str, params) -> SearchQuery | None:
     """None : flux des nouveautés (aucun critère)."""
     text = (params.get("q") or "").strip()[:200] or None
@@ -175,6 +184,7 @@ async def build_query(services: Services, mode: str, params) -> SearchQuery | No
     tmdb = _tmdb_id(params.get("tmdbid"))
     season = _season(params.get("season"))
     episode = _episode(params.get("ep"))
+    asked_year = _year(params.get("year"))
     media_type = {"movie": MediaType.MOVIE, "tvsearch": MediaType.SERIES}.get(mode)
     if media_type is None:
         wanted = _wanted_categories(params.get("cat"))
@@ -204,8 +214,14 @@ async def build_query(services: Services, mode: str, params) -> SearchQuery | No
             if parsed.season is not None and season is None:
                 season = parsed.season
                 episode = parsed.episodes[0] if parsed.episodes and episode is None else episode
-            year = parsed.year
-            text = parsed.title or text
+            # « Blade Runner 2049 » : un millésime pas encore venu, ou autre que
+            # celui demandé à part, appartient au titre.
+            titled = parsed.year is not None and (
+                parsed.year > date.today().year + 1 or asked_year not in (None, parsed.year)
+            )
+            year = asked_year or (None if titled else parsed.year)
+            if not titled:
+                text = parsed.title or text
     if episode is not None and season is None:
         raise ValueError("episode sans saison")
     if season is not None:
@@ -215,6 +231,9 @@ async def build_query(services: Services, mode: str, params) -> SearchQuery | No
     media = None
     if imdb or tmdb:
         media = await services.metadata.resolve(media_type or MediaType.MOVIE, imdb, tmdb)
+        # L'année de l'identifiant prime sur celle de la demande.
+        if asked_year and not media.year and media.type == MediaType.MOVIE:
+            media = media.model_copy(update={"year": asked_year})
         if text:
             media = media.model_copy(update={"titles": (*media.titles, text)})
         text = None

@@ -37,12 +37,15 @@ class Media(BaseModel):
     original_title: str | None = None
     original_language: str | None = None  # « en », « fr »
     english_title: str | None = None
-    localized: dict[str, str] = Field(default_factory=dict)  # « fr-FR » → titre
-    provenance: str = ""  # « tmdb », « cinemeta », vide : la requête seule
+    localized: dict[str, str] = Field(default_factory=dict)  # « fr-FR » ou « fr » → titre
+    provenance: str = ""  # « tmdb », « wikidata+cinemeta »…, vide : la requête seule
 
     def localized_title(self, language: str | None) -> str | None:
-        """Le titre de cette langue et région, sans repli."""
-        return self.localized.get(language) if language else None
+        """Le titre de cette langue et région, sinon celui de la langue sans
+        région (SDK 1.3, Wikidata). Jamais celui d'une autre région."""
+        if not language:
+            return None
+        return self.localized.get(language) or self.localized.get(language.split("-")[0])
 
     def titles_by_preference(self, language: str | None = None) -> tuple[str, ...]:
         """Ordre de recherche : langue demandée, original, anglais, titre

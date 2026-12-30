@@ -320,12 +320,13 @@ async def test_invalid_constructed_result_fails_closed():
     await inspector.close()
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
 def test_sdk_versions(version):
     assert ProviderManifest(sdk_version=version, id="demo", name="Demo", version="1.0.0")
 
 
-@pytest.mark.parametrize("version", ["1", "1.a", "1.3", "2.0", "01.2", "1.02"])
+# 1.3 est la mineure courante depuis la 0.9.0 ; la suivante reste refusée.
+@pytest.mark.parametrize("version", ["1", "1.a", "1.4", "2.0", "01.2", "1.02"])
 def test_invalid_sdk_versions(version):
     with pytest.raises(ValidationError):
         ProviderManifest(sdk_version=version, id="demo", name="Demo", version="1.0.0")

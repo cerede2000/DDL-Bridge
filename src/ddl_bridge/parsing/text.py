@@ -23,6 +23,39 @@ def normalize_title(text: str | None) -> str:
     return " ".join(value.split())
 
 
+# « II » à « X » : « V » seul ou en tête reste un mot (« V pour Vendetta »).
+_ROMAN = {
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+}
+# Un article entier reste un mot (« Them » n'est pas « The M ») ; « l' » se colle.
+_ARTICLES = frozenset(("the", "a", "an", "le", "la", "les", "un", "une"))
+
+
+def title_key(text: str | None) -> str:
+    """Clé de comparaison de deux titres : accents, apostrophes, ponctuation,
+    espaces et numéros romains ignorés. Égalité seulement, aucune ressemblance.
+
+    Elle ne sert jamais à l'identité d'une édition, qui garde
+    ``normalize_title`` (les GUID publiés en dépendent)."""
+    words = normalize_title(text).split()
+    key = ""
+    for index, word in enumerate(words):
+        word = _ROMAN.get(word, word) if index else word
+        # Deux nombres voisins ne se collent pas : « 1 2 » n'est pas « 12 ».
+        if (index and words[index - 1] in _ARTICLES) or (key[-1:].isdigit() and word[:1].isdigit()):
+            key += " "
+        key += word
+    return key
+
+
 def dotted(text: str) -> str:
     """Titre au format « scène » : mots séparés par des points, sans accents."""
     value = strip_accents(text.translate(_APOSTROPHES)).replace("&", "and")

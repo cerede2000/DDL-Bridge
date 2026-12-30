@@ -1,6 +1,6 @@
 """Exemple de fournisseur externe : lit un CSV ``name;url`` monté dans /config.
 
-Il n'importe que le SDK public (``ddl_bridge.sdk``) et l'analyseur de noms.
+Il n'importe que le SDK public (``ddl_bridge.sdk``, 1.3).
 """
 
 from __future__ import annotations
@@ -11,8 +11,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from ddl_bridge.parsing.text import normalize_title
-from ddl_bridge.providers.builtin.common import release_from_name
 from ddl_bridge.sdk import (
     Candidate,
     HealthStatus,
@@ -20,6 +18,8 @@ from ddl_bridge.sdk import (
     Release,
     SearchQuery,
     edition_key,
+    normalize_title,
+    release_from_name,
 )
 
 

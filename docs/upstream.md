@@ -86,6 +86,17 @@ accès à la production, volontairement). La remise DDL exige **rdt-client ≥
 la version dans Réglages ou le tag de l'image. Une image construite depuis la
 branche `integration` du fork ne convient pas.
 
+## Paramètre `year` (lu le 2026-12-30, branches `develop`)
+
+| Code | Ce qu'il envoie |
+|---|---|
+| Radarr, `Indexers/Newznab/NewznabRequestGenerator.cs` | `t=movie` avec `tmdbid` ou `imdbid`, sans `year` ; en recherche texte, l'année est ajoutée **dans `q`** (sauf option « Remove year ») |
+| Sonarr, même fichier | `season=<année>` pour les séries quotidiennes ; jamais `year` |
+| Prowlarr, `Indexers/Definitions/Newznab/NewznabRequestGenerator.cs` | `tmdbid`, `imdbid`, `traktid`, `q` pour un film ; `year` n'est pas transmis à l'indexeur, même reçu d'un client (`{year:…}`) |
+
+Conséquences : `year` est lu s'il vient d'un client direct, mais **n'est pas
+annoncé** dans `t=caps` ; l'année portée par `q` reste le chemin réel.
+
 ## Images utilisées sur le banc
 
 Voir `lab/compose.yaml` (empreintes) et `docs/LAB.md` (versions).

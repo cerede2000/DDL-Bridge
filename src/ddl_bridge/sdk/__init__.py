@@ -31,6 +31,19 @@ from ddl_bridge.sdk.identity import (
     substituted,
 )
 from ddl_bridge.sdk.manifest import SDK_VERSION, ProviderManifest
+from ddl_bridge.sdk.naming import (
+    ParsedRelease,
+    canonical_value,
+    dotted,
+    has_french_audio,
+    metadata_languages,
+    normalize_title,
+    parse_episode,
+    parse_release,
+    parse_size,
+    release_from_name,
+    title_key,
+)
 from ddl_bridge.sdk.provider import (
     HealthStatus,
     InteractionRequired,
@@ -60,6 +73,7 @@ __all__ = [
     "MediaType",
     "OperationSignal",
     "PageRenderer",
+    "ParsedRelease",
     "Provider",
     "ProviderContext",
     "ProviderError",
@@ -75,10 +89,20 @@ __all__ = [
     "SafeHttp",
     "SearchOutcome",
     "SearchQuery",
+    "canonical_value",
     "contradiction",
+    "dotted",
     "edition_key",
+    "has_french_audio",
+    "metadata_languages",
+    "normalize_title",
+    "parse_episode",
+    "parse_release",
     "parse_retry_after",
+    "parse_size",
+    "release_from_name",
     "release_identity",
     "substituted",
+    "title_key",
     "valid_candidates",
 ]

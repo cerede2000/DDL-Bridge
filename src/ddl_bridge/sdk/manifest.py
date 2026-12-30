@@ -9,8 +9,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # 1.1 : rendu, langue et titres de recherche. 1.2 : sorties ``stream`` et
-# ``download``, préqualification ``debrid_inspection``.
-SDK_VERSION = "1.2"
+# ``download``, préqualification ``debrid_inspection``. 1.3 : fonctions communes de
+# nommage (``sdk.naming``), titres dans une langue sans région.
+SDK_VERSION = "1.3"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # Majeure et mineure obligatoires, correctif facultatif, sans zéro de tête.
