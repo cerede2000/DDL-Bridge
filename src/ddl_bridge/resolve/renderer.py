@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -280,6 +281,9 @@ class RenderService:
         self._lanes: asyncio.Queue[int] = asyncio.Queue()
         for lane in range(lanes):
             self._lanes.put_nowait(lane)
+        # Les appels qui ne sont pas des rendus peuvent durer des minutes : ils
+        # laissent toujours une voie aux rendus, dès qu'il y en a deux.
+        self._side = asyncio.Semaphore(max(1, lanes - 1))
         self._pending: set[asyncio.Task] = set()
         self.in_flight = 0
         self.waiting = 0
@@ -382,22 +386,48 @@ class RenderService:
         finally:
             self.waiting -= 1
 
+    async def take_side_lane(self, deadline: float | None) -> int:
+        """Une voie pour un appel qui n'est pas un rendu. ``free_side_lane``
+        la rend."""
+        self.waiting += 1
+        try:
+            await asyncio.wait_for(self._side.acquire(), _remaining(deadline))
+        finally:
+            self.waiting -= 1
+        try:
+            return await self.take_lane(_remaining(deadline))
+        except BaseException:
+            self._side.release()
+            raise
+
     def free_lane(self, lane: int) -> None:
         self._lanes.put_nowait(lane)
 
-    async def dispatch[T](self, lane: int, work: Coroutine[Any, Any, T]) -> T:
+    def free_side_lane(self, lane: int) -> None:
+        self.free_lane(lane)
+        self._side.release()
+
+    async def dispatch[T](
+        self,
+        lane: int,
+        work: Coroutine[Any, Any, T],
+        done: Callable[[asyncio.Task], None] | None = None,
+    ) -> T:
         """Une demande au solver. La voie n'est rendue qu'à la fin de la
         demande : un appelant annulé n'arrête pas le navigateur distant."""
         task = asyncio.create_task(work)
         self.in_flight += 1
         self._pending.add(task)
 
-        def finished(done: asyncio.Task) -> None:
-            self._pending.discard(done)
+        def finished(ended: asyncio.Task) -> None:
+            self._pending.discard(ended)
             self.in_flight -= 1
-            self.free_lane(lane)
-            if not done.cancelled():
-                done.exception()  # collecte une demande abandonnée
+            if not ended.cancelled():
+                ended.exception()  # collecte une demande abandonnée
+            if done is None:
+                self.free_lane(lane)
+            else:
+                done(ended)  # l'appelant rend la voie et juge le service
 
         task.add_done_callback(finished)
         try:
@@ -576,6 +606,10 @@ class ScopedRenderer:
             call.service_fault = True
             return refused
         challenged = self._challenged(source)
+        if challenged and source.method != "GET":
+            # Rejouer en GET une recherche envoyée autrement rendrait un
+            # formulaire vide, que le plugin lirait « aucun résultat ».
+            return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
         if not challenged and (refused := self._direct(source)):
             # La demande du plugin n'était pas présentable au navigateur : rien
             # n'est reproché à la source.
@@ -899,33 +933,42 @@ class ScopedRenderer:
         ticket = service.breaker.acquire(CIRCUIT)
         if ticket is None:
             raise SolverError("service_suspendu")
-        judged = False
+        handed = False  # la demande partie, c'est sa fin qui juge le service
+
+        def ended(lane: int, task: asyncio.Task) -> None:
+            service.free_side_lane(lane)
+            error = None if task.cancelled() else task.exception()
+            if not task.cancelled() and error is None:
+                service.breaker.success(CIRCUIT, ticket)
+            elif isinstance(error, SolverError) and error.reason in _BROKEN:
+                service.breaker.failure(CIRCUIT, error.reason, ticket=ticket)
+            else:
+                service.breaker.release(CIRCUIT, ticket)
+
         try:
             with _solver_time():
                 try:
-                    lane = await service.take_lane(_remaining(deadline))
+                    lane = await service.take_side_lane(deadline)
                 except TimeoutError:
                     raise SolverError("file_d_attente") from None
                 if refused := self._unavailable():  # rechargé pendant l'attente
-                    service.free_lane(lane)
+                    service.free_side_lane(lane)
                     raise SolverError(refused.detail)
+                left = _remaining(deadline)
+                if left is not None and left <= 0:
+                    # ``wait_for`` annulerait la demande avant son départ, et la
+                    # voie ne serait jamais rendue.
+                    service.free_side_lane(lane)
+                    raise SolverError("delai_restant_insuffisant")
+                handed = True
                 try:
-                    result = await asyncio.wait_for(
-                        service.dispatch(lane, work(backend)), _remaining(deadline)
+                    return await asyncio.wait_for(
+                        service.dispatch(lane, work(backend), partial(ended, lane)), left
                     )
                 except TimeoutError:
                     raise SolverError("delai_restant_insuffisant") from None
-        except SolverError as exc:
-            if exc.reason in _BROKEN:
-                judged = True
-                service.breaker.failure(CIRCUIT, exc.reason, ticket=ticket)
-            raise
-        else:
-            judged = True
-            service.breaker.success(CIRCUIT, ticket)
-            return result
         finally:
-            if not judged:
+            if not handed:
                 service.breaker.release(CIRCUIT, ticket)
 
 

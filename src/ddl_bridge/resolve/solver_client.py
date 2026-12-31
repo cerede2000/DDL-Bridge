@@ -36,7 +36,11 @@ LOGIN_SECONDS = 190.0
 CONTROL_SECONDS = 10.0  # santé et sessions
 MAX_URL = 2048
 # Endpoints du cœur : ``/v1`` contournerait les contrôles de destination.
-RESERVED_ENDPOINTS = frozenset({"v1", "health", "metrics", "docs", "redoc", "openapi.json"})
+RESERVED_ENDPOINTS = frozenset(
+    {"v1", "resolve", "health", "metrics", "docs", "redoc", "openapi.json"}
+)
+# Ces deux-là ont leur méthode dédiée, qui contrôle l'adresse visée.
+RESERVED_PATHS = frozenset({"/loadix/turnstile"})
 # Segments simples seulement : ni schéma, ni requête, ni fragment, ni encodage.
 _ENDPOINT = re.compile(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+")
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
@@ -46,7 +50,7 @@ def check_addon_endpoint(endpoint: str) -> str:
     """Un chemin d'addon relatif au service. Lève ``SolverError``."""
     if not _ENDPOINT.fullmatch(endpoint) or ".." in endpoint:
         raise SolverError("endpoint_refuse")
-    if endpoint.split("/")[1].lower() in RESERVED_ENDPOINTS:
+    if endpoint.split("/")[1].lower() in RESERVED_ENDPOINTS or endpoint.lower() in RESERVED_PATHS:
         raise SolverError("endpoint_reserve")
     return endpoint
 

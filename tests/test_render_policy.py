@@ -3,6 +3,8 @@ passées par le solver (turnsolver)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import httpx
 import pytest
 
@@ -196,6 +198,15 @@ async def test_a_login_or_a_quota_is_not_a_challenge(renderers, status, failure)
     result = await renderer.render(fetched(html=INTERSTITIAL, status=status))
     assert result.failure is failure
     assert not solver.calls
+
+
+async def test_a_challenged_post_is_never_replayed_as_a_get(renderers):
+    renderer, solver = renderers(RULES)
+    source = replace(fetched(html=INTERSTITIAL, status=503, anonymous=False), method="POST")
+    result = await renderer.render(source)
+    assert result.failure is RenderFailure.HUMAN_VERIFICATION and not result.content
+    assert not solver.calls
+    assert (await renderer.render(fetched())).ok  # aucune mise à l'écart de l'hôte
 
 
 async def test_a_widget_in_a_content_page_is_not_sent_to_the_solver(renderers):

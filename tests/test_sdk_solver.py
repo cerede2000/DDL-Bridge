@@ -3,12 +3,15 @@ l'instance, addons, liens, jetons, coupe-circuit et réglages obsolètes."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 
 import pytest
 
 from conftest import start_server
 from ddl_bridge.config import load_settings
+from ddl_bridge.resolve.renderer import rendering
 from ddl_bridge.sdk import ResolvedLink, SolverError, SolverService
 from test_solver_client import Api, says
 
@@ -113,7 +116,9 @@ async def test_addon_call_routes_to_the_addon(built, api):
 
 async def test_addon_call_never_reaches_the_core(built, api):
     _, _, context = await built(api)
-    assert await reason(context.solver.addon_call("test", "/v1", {})) == "endpoint_reserve"
+    for endpoint in ("/v1", "/resolve", "/loadix/turnstile"):
+        refused = context.solver.addon_call("loadix", endpoint, {"site_url": "http://interne"})
+        assert await reason(refused) == "endpoint_reserve"
     assert await reason(context.solver.addon_call("Test !", "/test/x", {})) == "parametres_refuses"
     assert Api.requests == []
 
@@ -191,6 +196,51 @@ async def test_a_refusal_of_the_service_does_not_open_the_circuit(built, api):
     for _ in range(4):
         assert await reason(context.solver.addon_call("test", "/test/ping", {})) == "refus"
     assert services.renderer.status()["circuit"]["state"] == "closed"
+
+
+async def test_a_deadline_that_passes_in_the_queue_keeps_the_lane(built, api, monkeypatch):
+    services, _, context = await built(api, solver_max_concurrency=1)
+    take = services.renderer.take_side_lane
+
+    async def late(deadline):
+        lane = await take(deadline)
+        await asyncio.sleep(0.3)
+        return lane
+
+    monkeypatch.setattr(services.renderer, "take_side_lane", late)
+    for _ in range(2):
+        with rendering(time.monotonic() + 0.2):
+            work = context.solver.addon_call("test", "/test/ping", {})
+            assert await reason(work) == "delai_restant_insuffisant"
+    monkeypatch.setattr(services.renderer, "take_side_lane", take)
+    says("/test/ping", {"pong": True})
+    assert await context.solver.addon_call("test", "/test/ping", {}) == {"pong": True}
+    assert services.renderer.status()["in_flight"] == 0
+
+
+async def test_a_long_call_leaves_a_lane_to_the_renders(built, api):
+    services, _, context = await built(api, solver_max_concurrency=2)
+    Api.delay = 0.5
+    says("/test/ping", {"pong": True})
+    calls = [
+        asyncio.create_task(context.solver.addon_call("test", "/test/ping", {})) for _ in range(2)
+    ]
+    await asyncio.sleep(0.15)
+    lane = await services.renderer.take_lane(0.05)
+    services.renderer.free_lane(lane)
+    assert services.renderer.status()["in_flight"] == 1
+    assert await asyncio.gather(*calls) == [{"pong": True}] * 2
+
+
+async def test_a_mute_service_opens_the_circuit_even_when_nobody_waits(built, api):
+    services, _, context = await built(api)
+    Api.delay = 1.0
+    for _ in range(3):
+        with rendering(time.monotonic() + 0.15):
+            work = context.solver.addon_call("test", "/test/ping", {}, timeout=0.4)
+            assert await reason(work) == "delai_restant_insuffisant"
+        await asyncio.sleep(0.8)
+    assert services.renderer.status()["circuit"]["state"] == "open"
 
 
 def test_the_old_enable_switch_is_still_read():

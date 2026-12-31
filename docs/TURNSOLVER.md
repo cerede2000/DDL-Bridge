@@ -185,3 +185,16 @@ les refus et le dernier rendu.
 turnsolver. `lab/recette_test.sh` rejoue la chaîne complète sur cinq faux sites
 avec un **double** de turnsolver : elle prouve la logique du bridge, pas
 l'exécution de JavaScript.
+\n
+## Files d'attente et appels longs
+
+`SOLVER_MAX_CONCURRENCY` borne les demandes simultanées. `resolve_link`,
+`turnstile_token` et `addon_call` peuvent durer plusieurs minutes : avec au
+moins deux voies, ils en laissent toujours une aux rendus. Le plugin, lui, reste
+borné par le délai de son fournisseur (60 s au plus) : passé ce délai il reçoit
+`delai_restant_insuffisant`, mais la demande se poursuit chez turnsolver et
+garde sa voie jusqu'à sa réponse.
+
+`/resolve` et `/loadix/turnstile` ne passent pas par `addon_call` : utiliser
+`resolve_link` et `turnstile_token`. Un écran de vérification opposé à un POST
+n'est pas confié au solver, qui ne sait faire qu'un GET.

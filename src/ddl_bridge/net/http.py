@@ -60,6 +60,7 @@ class Fetched:
     truncated: bool = False
     http_version: str | None = None  # protocole de la réponse, non celui demandé
     anonymous_get: bool = False  # ni cookie, secret ou en-tête propre, redirections comprises
+    method: str = "GET"  # celle de la dernière demande de la chaîne
 
     @property
     def content_type(self) -> str:
@@ -416,6 +417,7 @@ class SafeHttp:
                 bytes(body),
                 truncated,
                 http_version=response.http_version,
+                method=method,
                 anonymous_get=(
                     method == "GET"
                     and set(request.headers)
