@@ -245,7 +245,7 @@ async def test_untrusted_plugin_is_not_imported(load, tmp_path):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"sdk_version": '"2.0"'},
+        {"sdk_version": '"2.1"'},
         {"dependencies": "[module_absent_xyz]"},
         {"entrypoint": "../x:Y"},
         {"capabilities": "[inconnue]"},

@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# La recette complète avec le VRAI FlareSolverr, sur un réseau sans Internet :
-# recherche sur cinq faux sites, rendu par le SDK, reprise sur la même page,
-# livraison unique à un DOUBLE de RDT (réponse perdue, second clic, redémarrage).
-# Le script Turnstile est un substitut : seul le verdict est simulé.
+# La recette complète sur un réseau sans Internet : recherche sur cinq faux
+# sites, rendu par le SDK, reprise sur la même page, livraison unique à un
+# DOUBLE de RDT (réponse perdue, second clic, redémarrage). turnsolver est lui
+# aussi un DOUBLE : voir lab/recette/solver_double.py ; le vrai est essayé par
+# lab/turnsolver_test.sh.
 #   DDL_BRIDGE_IMAGE=… lab/recette_test.sh
-# Avec un FlareSolverr déjà en service, sur son réseau Docker :
-#   RECETTE_FLARESOLVERR_NETWORK=… RECETTE_FLARESOLVERR_CONTAINER=ddlflaresolverr \
-#   DDL_BRIDGE_IMAGE=… lab/recette_test.sh
-# Et avec le vrai widget Cloudflare à clé d'essai (ce réseau doit avoir Internet) :
-#   RECETTE_TURNSTILE=reel …
 set -euo pipefail
 cd "$(dirname "$0")/recette"
 : "${DDL_BRIDGE_IMAGE:?}"
@@ -18,21 +14,9 @@ export DDL_BRIDGE_IMAGE CONFIG_DIR RDT_PASSWORD
 mkdir -p "$CONFIG_DIR/providers"
 cp config/providers.yaml "$CONFIG_DIR/"
 cp -R ../../examples/providers/recette_coquille "$CONFIG_DIR/providers/"
-chmod -R a+rX "$CONFIG_DIR" sites.py rdt_double.py
+chmod -R a+rX "$CONFIG_DIR" sites.py rdt_double.py solver_double.py
 project="ddl-recette-$$"
 compose=(docker compose -p "$project" -f compose.yaml)
-external="${RECETTE_FLARESOLVERR_NETWORK:-}"
-if [ -n "$external" ]; then
-  : "${RECETTE_FLARESOLVERR_CONTAINER:?nom du conteneur FlareSolverr}"
-  export RECETTE_FLARESOLVERR_URL="${RECETTE_FLARESOLVERR_URL:-http://$RECETTE_FLARESOLVERR_CONTAINER:8191/v1}"
-  compose+=(-f compose.external.yaml)
-fi
-if [ "${RECETTE_TURNSTILE:-}" = reel ]; then
-  export TURNSTILE_SCRIPT=https://challenges.cloudflare.com/turnstile/v0/api.js
-  # Le filtre du navigateur doit laisser passer le script du widget.
-  sed -i 's/^    private_hosts: .*/&\n    domains: [challenges.cloudflare.com]/' "$CONFIG_DIR/providers.yaml"
-fi
-since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 finish() {
   local status=$?
   [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge >&2 || true
@@ -60,34 +44,30 @@ absent() {
   fi
 }
 
-# 1. Un navigateur qui exécute vraiment JavaScript, à travers le filtre.
+# 1. Le service solver répond.
 for _ in $(seq 60); do
   report="$(bridge ddl-bridge renderer-test 2>&1)" && break
   sleep 2
 done
 echo "$report"
-[ "$(grep -c '^ok ' <<<"$report")" = 6 ]
-grep -q '^ok *javascript' <<<"$report"
+[ "$(grep -c '^ok ' <<<"$report")" = 4 ]
+grep -q '^ok *addons' <<<"$report"
 
-# 2. Recherche : le fournisseur appelle le rendu, le rendu appelle FlareSolverr.
+# 2. Recherche : le fournisseur appelle le rendu, le rendu appelle le solver.
 absent -q 'demande navigateur' <<<"$("${compose[@]}" logs sites)"
 # Aucun débrideur ni hébergeur déclaré : tout vient de RDT Client (mode compatible).
 step compatible
 step search
 sites="$("${compose[@]}" logs sites)"
-if [ -n "$external" ]; then
-  solver="$(docker logs --since "$since" "$RECETTE_FLARESOLVERR_CONTAINER" 2>&1)"
-else
-  solver="$("${compose[@]}" logs flaresolverr)"
-fi
-# La page demandée par le bridge ET par Chrome ; FlareSolverr l'a bien reçue.
+solver="$("${compose[@]}" logs turnsolver)"
+# La page demandée par le bridge ET par le double ; le double l'a bien reçue.
 grep -q 'demande client /s3/p/stick-s01e02' <<<"$sites"
 grep -q 'demande navigateur /s3/p/stick-s01e02' <<<"$sites"
 grep -q 'http://s3:8000/s3/p/stick-s01e02' <<<"$solver"
-# Ni le lien direct ni la page protégée ne sont confiés au navigateur.
+# Ni le lien direct ni la page protégée ne sont confiés au solver.
 absent -q 'demande navigateur /s3/p/stick-s01e05' <<<"$sites"
 absent -q 'demande navigateur /s1/p/stick-s01e02' <<<"$sites"
-echo "ok    pages demandées par le bridge puis par Chrome : $(grep -c 'demande navigateur /s./p/' <<<"$sites")"
+echo "ok    pages demandées par le bridge puis par le solver : $(grep -c 'demande navigateur /s./p/' <<<"$sites")"
 
 # 3. Livraison à RDT : réponse perdue, second clic, puis redémarrage.
 step deliver

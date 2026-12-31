@@ -24,10 +24,11 @@ Un succès HTTP sans les éléments métier n'est pas une recherche complète.
 422 employée est une fixture, à adapter après contrôle des réponses réelles.
 Aucun lien ni téléchargement n'est produit par ce plugin.
 
-Rendu désactivé par défaut globalement. `allow_render: true` ne dispense pas de
-la politique réseau : tout le trafic du navigateur passe par le filtre du
-bridge, limité aux domaines de cette instance (voir `docs/FLARESOLVERR.md`).
-Jamais de vérification humaine automatisée.
+Solver désactivé par défaut globalement (`SOLVER_ENABLED`). `allow_render: true`
+autorise l'instance à demander SES domaines à turnsolver (voir
+`docs/TURNSOLVER.md`). Ce plugin attend une page dont le JavaScript est exécuté ;
+turnsolver ne l'exécute aujourd'hui que derrière une vérification : sinon le
+bridge répond `rendu_indisponible`.
 
 `js-test.html` est une fixture statique (sans média, compte ou secret) pour la
 commande `render-check` : servir cette page sur une origine de test autorisée

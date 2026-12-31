@@ -1,7 +1,8 @@
 """Classement d'une page HTML intermédiaire. Une page n'est jamais une vidéo.
 
-Une vérification humaine n'est jamais contournée : sa seule présence donne
-``interaction_required``, même si le widget affiche un succès.
+La chaîne de résolution ne traite aucune vérification elle-même : sa présence
+donne ``interaction_required``. Le solver, lui, est appelé par
+``resolve.renderer``.
 """
 
 from __future__ import annotations
@@ -92,14 +93,23 @@ def has_password_field(html: str) -> bool:
     return page.password
 
 
-def challenge_page(status: int, headers, html: str) -> bool:
-    """La réponse demande-t-elle une vérification humaine ?"""
+# Écrans qui ne montrent que la vérification : un widget posé dans une page de
+# contenu n'en est pas un.
+_INTERSTITIAL_MARKERS = re.compile(
+    r"cf-challenge-running|challenge-running|challenge-form|cf_chl_opt|"
+    r"<title>\s*(just a moment|un instant|ddos-guard)",
+    re.IGNORECASE,
+)
+
+
+def interstitial_page(status: int, headers, html: str) -> bool:
+    """Reste-t-on devant un écran de vérification, après exécution de la page ?"""
     if str(headers.get("cf-mitigated", "")).lower() == "challenge":
         return True
-    if status in (403, 503) and _CAPTCHA_MARKERS.search(html):
-        return True
-    if _CHALLENGE_MARKERS.search(html):
-        return True
+    return bool(_INTERSTITIAL_MARKERS.search(html)) or _challenge_text(html)
+
+
+def _challenge_text(html: str) -> bool:
     page = _Page()
     page.feed(html)
     text = " ".join(" ".join(page.text).split())
@@ -109,55 +119,13 @@ def challenge_page(status: int, headers, html: str) -> bool:
     )
 
 
-# Clés publiques de Cloudflare « toujours réussies » pour les essais. Elles ne
-# produisent que le jeton factice, qu'un secret de production refuse : une page
-# qui les emploie ne protège rien.
-TURNSTILE_TEST_SITEKEYS = frozenset({"1x00000000000000000000AA", "1x00000000000000000000BB"})
-TURNSTILE_TEST_TOKEN = "XXXX.DUMMY.TOKEN.XXXX"  # noqa: S105 - jeton factice public
-_SITEKEY = re.compile(r"""sitekey["']?\s*[:=]\s*(["'])([^"'<>]*)\1""", re.IGNORECASE)
-_OTHER_CAPTCHA = re.compile(
-    r"g-recaptcha|grecaptcha|google\.com/recaptcha|recaptcha\.net|h-captcha|hcaptcha",
-    re.IGNORECASE,
-)
-
-
-class _Widgets(HTMLParser):
-    """La clé de chaque widget Turnstile et les jetons déjà posés dans la page."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.keys: list[str | None] = []
-        self.tokens: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        values = {name: value or "" for name, value in attrs}
-        if "cf-turnstile" in values.get("class", "").lower().split():
-            self.keys.append(values.get("data-sitekey"))
-        if values.get("name", "").lower() == "cf-turnstile-response":
-            self.tokens.append(values.get("value", ""))
-
-
-def only_test_turnstile(status: int, headers, html: str) -> bool:
-    """La page ne porte que des widgets Turnstile à clé d'essai, et rien d'autre
-    ne demande une vérification humaine.
-
-    Refusés : une clé calculée, inconnue ou absente d'un widget, même à côté
-    d'un widget d'essai ; un jeton qui n'est pas le jeton factice ; un autre
-    captcha.
-    """
-    keys = [match.group(2) for match in _SITEKEY.finditer(html)]
-    if not keys or len(keys) != len(re.findall("sitekey", html, re.IGNORECASE)):
-        return False
-    widgets = _Widgets()
-    widgets.feed(html)
-    if any(key not in TURNSTILE_TEST_SITEKEYS for key in (*keys, *widgets.keys)):
-        return False
-    if any(token not in ("", TURNSTILE_TEST_TOKEN) for token in widgets.tokens):
-        return False
-    if _OTHER_CAPTCHA.search(html):
-        return False
-    others = re.sub(r"cf-turnstile(-response)?", "", html, flags=re.IGNORECASE)
-    return not challenge_page(status, headers, others)
+def challenge_page(status: int, headers, html: str) -> bool:
+    """La réponse demande-t-elle une vérification humaine ?"""
+    if str(headers.get("cf-mitigated", "")).lower() == "challenge":
+        return True
+    if status in (403, 503) and _CAPTCHA_MARKERS.search(html):
+        return True
+    return bool(_CHALLENGE_MARKERS.search(html)) or _challenge_text(html)
 
 
 def is_hoster(url: str, hosters: tuple[str, ...]) -> bool:

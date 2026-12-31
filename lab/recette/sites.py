@@ -132,6 +132,22 @@ window.reveler = function (jeton) {{
     return document(shell + reveal + "<script>window.reveler();</script>")
 
 
+def rendered(episode: int, behaviour: str) -> str:
+    """Ce que le script de la page écrirait : sert aux doubles du solver."""
+    revision = 2 if behaviour == "drift" else 1
+    token = f' data-turnstile="{TEST_TOKEN}"' if behaviour == "turnstile" else ""
+    inside = (
+        '<table id="liens"></table>'
+        if behaviour == "empty"
+        else f'<a id="destination" href="{destination(episode)}">lien</a>'
+    )
+    return (
+        f'<div data-rendered="rendu-js" data-edition="{ref(episode)}" '
+        f'data-revision="{revision}" data-season="1" data-episode="{episode}" '
+        f'data-type="episode"{token}>{inside}</div>'
+    )
+
+
 # Remplace le script de Cloudflare quand le réseau d'essai est coupé d'Internet :
 # le verdict est alors SIMULÉ.
 STUB = f"""

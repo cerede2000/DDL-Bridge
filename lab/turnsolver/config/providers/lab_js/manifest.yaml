@@ -7,4 +7,4 @@ capabilities: [search, links]
 domains: []
 timeout_seconds: 30
 dependencies: []
-description: Plugin du banc FlareSolverr ; il ne lit qu'une page synthétique.
+description: Plugin du banc turnsolver ; il ne lit qu'une page synthétique.

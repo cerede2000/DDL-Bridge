@@ -54,7 +54,7 @@ def integrations(services: Services) -> dict:
             "url": safe_url(settings.rdt_base_url) if settings.rdt_base_url else "",
         },
         "obsolete_settings": list(services.settings.obsolete_settings),
-        "flaresolverr": services.renderer.enabled,
+        "solver": services.renderer.enabled,
         "tmdb": bool(settings.tmdb_api_key),
         "cinemeta": settings.cinemeta_enabled,
         "wikidata": settings.wikidata_enabled,

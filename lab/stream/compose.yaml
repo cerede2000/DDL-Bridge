@@ -28,7 +28,7 @@ services:
     environment:
       DEMO: "false"
       CINEMETA_ENABLED: "false"
-      FLARESOLVERR_ENABLED: "false"
+      SOLVER_ENABLED: "false"
       STREAM_ALLDEBRID_ENABLED: "true"
       STREAM_ALLDEBRID_API_KEY_FILE: /run/secrets/stream_alldebrid_api_key
       ALLDEBRID_API_URL: http://debrid:8099

@@ -87,7 +87,7 @@ async def test_changed_headers_are_checked_again(bridge_factory, tmp_path, media
     "change",
     [
         {"rdt_supported_hosters": ("autre.example",)},
-        {"flaresolverr_enabled": True, "flaresolverr_allowed_hosts": ("example.org",)},
+        {"solver_enabled": True, "solver_url": "http://127.0.0.1:1"},
     ],
 )
 async def test_resolution_settings_change_is_checked_again(bridge_factory, tmp_path, media, change):

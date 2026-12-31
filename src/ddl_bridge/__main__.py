@@ -107,8 +107,6 @@ async def _renderer_test(settings: Settings, provider: str | None, url: str | No
         detail = last.get("detail") or f"{len(rendered[1].content)} octets reçus"
         name = rendered[1].failure or "ok"
         print(f"{'ok   ' if rendered[1].ok else 'ÉCHEC'} {provider:<12} {name} : {detail}")
-        for host in last.get("blocked_hosts", []):
-            print(f"       refusé par le filtre : {host}")
         return 0 if result["ok"] and rendered[1].ok else 1
     finally:
         await _close_uninitialized(registry, service)
@@ -166,9 +164,7 @@ async def _render_check(settings: Settings, provider: str, url: str, marker: str
             if not capability.allowed:
                 result.update(ok=False, failure=str(capability.reason))
             else:
-                async with asyncio.timeout(
-                    instance.timeout + settings.flaresolverr_timeout_ms / 1000
-                ):
+                async with asyncio.timeout(instance.timeout + settings.solver_timeout_ms / 1000):
                     source, rendered = await _direct_then_render(instance, limiter, url)
                 changed = marker not in source.text() and marker in rendered.text()
                 last = service.provider_status(instance.renderer)["last"] or {}
@@ -288,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect.add_argument("--season", type=int)
     inspect.add_argument("--episode", type=int)
     inspect.add_argument("--limit", type=int, default=5, help="releases examinées")
-    renderer = commands.add_parser("renderer-test", help="essaie le service de rendu JavaScript")
+    renderer = commands.add_parser("renderer-test", help="essaie le service solver (turnsolver)")
     renderer.add_argument("--provider", help="essayer l'accès de ce fournisseur")
     renderer.add_argument("--url", help="une page d'un domaine de ce fournisseur")
     token = commands.add_parser("token", help="gère les jetons Stremio")

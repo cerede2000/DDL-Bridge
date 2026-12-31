@@ -3,7 +3,7 @@
     uv run python examples/sdk11_demo.py
 
 Le plugin ``example_render`` est chargé par le vrai registre et interrogé par le
-vrai moteur, contre un faux site local. FlareSolverr n'est pas configuré : la
+vrai moteur, contre un faux site local. turnsolver n'est pas configuré : la
 page qui exige JavaScript montre donc l'erreur typée que le plugin doit remonter.
 Aucun compte, aucun lien, aucun téléchargement.
 """
@@ -78,7 +78,7 @@ async def run(root: Path, base: str) -> None:
         public_url="http://bridge.test",
         cinemeta_enabled=False,
         demo=False,
-        flaresolverr_enabled=False,
+        solver_enabled=False,
     )
     services = Services(settings)
     try:

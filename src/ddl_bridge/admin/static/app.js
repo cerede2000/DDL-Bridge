@@ -133,7 +133,7 @@ async function dashboard() {
     card(null, pairs([
       ["RDT Client", i.rdt.enabled ? `remise active · ${i.rdt.url}` : "remise inactive"],
       ["Réglages ignorés (transport retiré)", i.obsolete_settings.join(", ") || "aucun"],
-      ["FlareSolverr", i.flaresolverr ? "actif" : "inactif"],
+      ["Solver (turnsolver)", i.solver ? "actif" : "inactif"],
       ["TMDB", i.tmdb ? "clé configurée" : "sans clé"],
       ["Cinemeta", i.cinemeta],
       ["Langue des titres", d.languages.search],
@@ -155,7 +155,7 @@ async function dashboard() {
 }
 
 function rendererCard(r) {
-  if (!r.enabled) return card(null, h("p", null, "Désactivé (FLARESOLVERR_ENABLED)."));
+  if (!r.enabled) return card(null, h("p", null, "Désactivé (SOLVER_ENABLED)."));
   const output = h("pre", { hidden: true });
   return card(null,
     pairs([
@@ -166,8 +166,7 @@ function rendererCard(r) {
       ["Durée moyenne", ms(r.average_ms)],
       ["En cours", `${r.in_flight} sur ${r.max_concurrency} · ${r.waiting} en attente`],
       ["Délai maximal", ms(r.timeout_ms)],
-      ["Filtre du navigateur", r.filter ? `${r.filter}${r.filter_refused_peer ? ` · connexion refusée depuis ${r.filter_refused_peer}` : ""}` : "pas encore utilisé"],
-      ["Restriction globale", r.global_restriction.length ? r.global_restriction.join(", ") : "aucune (domaines des fournisseurs)"],
+      ["Autres appels solver", r.solver_calls],
     ]),
     h("div", { class: "actions" }, h("button", { type: "button", onclick: run(async () => {
       const result = await api("renderer/test", { confirm: true });
@@ -210,7 +209,7 @@ function providerCard(p) {
       ["Rendu JavaScript", !p.renderer.allow_render ? "non autorisé (allow_render)" : p.renderer.active ? `autorisé · ${p.renderer.domains.join(", ") || "aucun domaine"}` : "autorisé, service désactivé"],
       ["Rendus demandés", p.renderer.requests ? `${p.renderer.requests} · ${p.renderer.rendered} réussis` : "aucun"],
       ["Refus de rendu", p.renderer.refusals],
-      ["Hôtes refusés par le filtre (dernier rendu)", p.renderer.last?.blocked_hosts?.length ? p.renderer.last.blocked_hosts.join(", ") : "aucun"],
+      ["Appels solver", p.renderer.solver_calls],
       ["Dernier rendu", p.renderer.last ? `${p.renderer.last.status} ${p.renderer.last.detail} · ${p.renderer.last.host} · ${ms(p.renderer.last.duration_ms)} · ${stamp(p.renderer.last.at)}` : "aucun"],
     ]),
     h("details", null, h("summary", null, "Configuration effective (valeurs sensibles masquées)"),

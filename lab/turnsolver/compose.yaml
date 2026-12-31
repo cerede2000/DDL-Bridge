@@ -1,10 +1,16 @@
-# Banc jetable : vrai FlareSolverr, page JavaScript synthétique, image du bridge.
-# Réseau sans Internet, sans navigateur manuel ni proxy de sortie.
-name: ddl-flaresolverr-test
+# Banc jetable : vrai turnsolver, pages synthétiques, image du bridge.
+# Réseau sans Internet.
+name: ddl-turnsolver-test
 
 services:
-  flaresolverr:
-    image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+  turnsolver:
+    image: ${TURNSOLVER_IMAGE:?}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    shm_size: 1g
+    environment:
+      TURNSOLVER_ADDONS_ENABLED: "*"
     networks: [rendu]
 
   pages: &pages
@@ -21,7 +27,7 @@ services:
       interval: 2s
       retries: 15
 
-  # Un voisin qu'aucun fournisseur n'a le droit de joindre.
+  # Un voisin qu'aucun fournisseur ne déclare.
   intrus: *pages
 
   ddl-bridge:
@@ -33,10 +39,10 @@ services:
     environment:
       DEMO: "true"
       DEMO_MEDIA_URL: http://pages:8000
-      FLARESOLVERR_ENABLED: "true"
-      FLARESOLVERR_URL: http://flaresolverr:8191/v1
-      FLARESOLVERR_TIMEOUT_MS: "20000"
-      FLARESOLVERR_MAX_CONCURRENCY: "1"
+      SOLVER_ENABLED: "true"
+      SOLVER_URL: http://turnsolver:8191
+      SOLVER_TIMEOUT_MS: "30000"
+      SOLVER_MAX_CONCURRENCY: "1"
       MANUAL_BROWSER_ENABLED: "false"
       # Une erreur est d'ordinaire gardée 60 s avant de réinterroger la source.
       CACHE_TTL_ERROR: "2"

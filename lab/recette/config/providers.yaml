@@ -1,14 +1,10 @@
 # Instances de recette : un faux site par instance, données fictives.
-# render_wait_seconds : le widget d'essai répond après le chargement.
-# render_turnstile_test : clés d'essai Cloudflare uniquement.
 providers:
   - id: s1
     type: recette_coquille
     enabled: true
     trusted: true
     allow_render: true
-    render_wait_seconds: 2
-    render_turnstile_test: true
     private_hosts: [s1]
     render_pages: ["http://s1:8000/s1/p/"]
     config: {base_url: "http://s1:8000/s1"}
@@ -17,8 +13,6 @@ providers:
     enabled: true
     trusted: true
     allow_render: true
-    render_wait_seconds: 2
-    render_turnstile_test: true
     private_hosts: [s2]
     render_pages: ["http://s2:8000/s2/p/"]
     config: {base_url: "http://s2:8000/s2"}
@@ -27,8 +21,6 @@ providers:
     enabled: true
     trusted: true
     allow_render: true
-    render_wait_seconds: 2
-    render_turnstile_test: true
     private_hosts: [s3]
     render_pages: ["http://s3:8000/s3/p/"]
     config: {base_url: "http://s3:8000/s3"}
@@ -37,8 +29,6 @@ providers:
     enabled: true
     trusted: true
     allow_render: true
-    render_wait_seconds: 2
-    render_turnstile_test: true
     private_hosts: [s4]
     render_pages: ["http://s4:8000/s4/p/"]
     config: {base_url: "http://s4:8000/s4"}
@@ -47,8 +37,6 @@ providers:
     enabled: true
     trusted: true
     allow_render: true
-    render_wait_seconds: 2
-    render_turnstile_test: true
     private_hosts: [s5]
     render_pages: ["http://s5:8000/s5/p/"]
     config: {base_url: "http://s5:8000/s5"}

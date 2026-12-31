@@ -10,8 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # 1.1 : rendu, langue et titres de recherche. 1.2 : sorties ``stream`` et
 # ``download``, préqualification ``debrid_inspection``. 1.3 : fonctions communes de
-# nommage (``sdk.naming``), titres dans une langue sans région.
-SDK_VERSION = "1.3"
+# nommage (``sdk.naming``), titres dans une langue sans région. 2.0 : façade
+# ``context.solver`` (turnsolver) ; les plugins 1.x fonctionnent sans changement.
+SDK_VERSION = "2.0"
+# Dernière mineure de chaque majeure encore prise en charge.
+_SUPPORTED = {1: 3, 2: 0}
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # Majeure et mineure obligatoires, correctif facultatif, sans zéro de tête.
@@ -75,13 +78,13 @@ class ProviderManifest(BaseModel):
     @field_validator("sdk_version")
     @classmethod
     def _check_sdk(cls, value: str) -> str:
-        """Même majeure, mineure déjà prise en charge : un fournisseur écrit pour
-        une mineure plus récente attend des capacités absentes d'ici."""
+        """Majeure et mineure déjà prises en charge : un fournisseur écrit pour
+        une version plus récente attend des capacités absentes d'ici."""
         match = _SDK_RE.match(value)
         if match is None:
             raise ValueError("sdk_version attendue : X.Y ou X.Y.Z")
-        major, minor = _sdk_version(SDK_VERSION)
-        if int(match[1]) != major or int(match[2]) > minor:
+        minor = _SUPPORTED.get(int(match[1]))
+        if minor is None or int(match[2]) > minor:
             raise ValueError(f"SDK {value} incompatible avec {SDK_VERSION}")
         return value
 

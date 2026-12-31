@@ -1,7 +1,7 @@
 # Fournisseurs. Tous désactivés par défaut. Voir docs/PROVIDERS.md.
 # Facultatif sur chacun :
 #   search_language: fr-CA   # titre cherché ; sinon groupe, puis DDL_SEARCH_LANGUAGE
-#   allow_render: true       # peut demander au FlareSolverr de rendre SES domaines
+#   allow_render: true       # peut passer par le solver (turnsolver), pour SES domaines
 # Facultatif au premier niveau (voir docs/LANGUES.md) :
 # groups:
 #   quebec: {providers: [distant], search_language: fr-CA}

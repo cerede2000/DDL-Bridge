@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# L'image du bridge face à un vrai FlareSolverr, sur un réseau sans Internet :
-# auto-essai à travers le filtre, rendu par le SDK jusque dans Newznab, domaine
-# refusé, page qui tente de sortir de ses domaines, arrêt puis retour du service.
-#   DDL_BRIDGE_IMAGE=… lab/flaresolverr_test.sh
+# L'image du bridge face à un vrai turnsolver, sur un réseau sans Internet :
+# auto-essai, page derrière une vérification levée par son navigateur jusque
+# dans Newznab, page JavaScript sans vérification signalée comme non exécutée,
+# destinations refusées, arrêt puis retour du service.
+#   DDL_BRIDGE_IMAGE=… [TURNSOLVER_IMAGE=…] lab/turnsolver_test.sh
 set -euo pipefail
-cd "$(dirname "$0")/flaresolverr"
+cd "$(dirname "$0")/turnsolver"
 : "${DDL_BRIDGE_IMAGE:?}"
-export DDL_BRIDGE_IMAGE
+# Image publiée de turnsolver, figée par son empreinte.
+TURNSOLVER_IMAGE="${TURNSOLVER_IMAGE:-ghcr.io/cerede2000/turnsolver@sha256:2463d6b127f853f8ae47c7859233b52d2a1f8370fbf42e580dcb48726c4bf481}"
+export DDL_BRIDGE_IMAGE TURNSOLVER_IMAGE
 chmod -R a+rX config pages.py
 compose=(docker compose -f compose.yaml)
 finish() {
   local status=$?
   # En cas d'échec, les journaux (sans clés par construction) disent pourquoi.
-  [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge >&2 || true
+  [ "$status" = 0 ] || "${compose[@]}" logs --tail 40 ddl-bridge turnsolver >&2 || true
   "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1
 }
 trap finish EXIT
@@ -35,7 +38,7 @@ search() {
     /app/.venv/bin/python -c '
 import os, urllib.parse, urllib.request
 query = urllib.parse.urlencode({"t": "search", "q": os.environ["QUERY"], "apikey": os.environ["APIKEY"]})
-print(urllib.request.urlopen("http://127.0.0.1:8787/api?" + query, timeout=90).read().decode())'
+print(urllib.request.urlopen("http://127.0.0.1:8787/api?" + query, timeout=120).read().decode())'
 }
 dashboard() {
   ADMINKEY="$adminkey" "${compose[@]}" exec -T -e ADMINKEY ddl-bridge /app/.venv/bin/python -c '
@@ -45,39 +48,37 @@ request = urllib.request.Request("http://127.0.0.1:8787/admin/api/dashboard",
 print(urllib.request.urlopen(request, timeout=15).read().decode())'
 }
 
-# 1. FlareSolverr prêt, puis auto-essai complet et domaines déduits.
+# 1. turnsolver prêt, puis auto-essai et domaines déduits.
 for _ in $(seq 60); do
   report="$(bridge ddl-bridge renderer-test 2>&1)" && break
   sleep 2
 done
 echo "$report"
-[ "$(grep -c '^ok ' <<<"$report")" = 6 ]
-grep -q '^ok *filtre' <<<"$report"
+[ "$(grep -c '^ok ' <<<"$report")" = 4 ]
+grep -q '^ok *addons' <<<"$report"
 grep -q '^rendu autorisé *rendu-lab : pages$' <<<"$report"
 
-# 2. Le rendu par le SDK, et un domaine que le fournisseur n'a pas.
+# 2. La page derrière une vérification, puis celle sans vérification.
 allowed="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/catalogue)"
 grep -q '^ok *rendu-lab' <<<"$allowed"
-refused="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://flaresolverr:8191/ || true)"
-grep -q 'destination_denied' <<<"$refused"
+plain="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/sans-defi || true)"
+echo "$plain"
+grep -q 'javascript_non_execute' <<<"$plain"
 checked="$(bridge ddl-bridge render-check --provider rendu-lab \
   --url http://pages:8000/catalogue --marker 'data-release="Atelier')"
 grep -q '"ok": true' <<<"$checked"
 
-# 2 bis. Une page qui tente d'aller ailleurs, avec le vrai Chromium : le filtre
-# refuse, et le voisin ne reçoit rien.
-evasion="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/evasion)"
-echo "$evasion"
-grep -q 'refusé par le filtre : intrus' <<<"$evasion"
-grep -q 'refusé par le filtre : flaresolverr' <<<"$evasion"
+# 2 bis. Destinations refusées. turnsolver n'a pas de filtre réseau : seule
+# l'adresse finale du rendu est contrôlée par le bridge.
+refused="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://turnsolver:8191/ || true)"
+grep -q 'destination_denied' <<<"$refused"
 redirected="$(bridge ddl-bridge renderer-test --provider rendu-lab --url http://pages:8000/redirige || true)"
 echo "$redirected"
 grep -q 'destination_denied' <<<"$redirected"
-absent -q 'demande' <<<"$("${compose[@]}" logs intrus)"
 
-# 3. FlareSolverr arrêté : le bridge reste sain, les autres sources répondent et
+# 3. turnsolver arrêté : le bridge reste sain, les autres sources répondent et
 # la page non rendue ne donne aucune release.
-"${compose[@]}" stop flaresolverr >/dev/null
+"${compose[@]}" stop turnsolver >/dev/null
 grep -q 'Sintel.2010' <<<"$(search 'Sintel')"
 bridge ddl-bridge renderer-test >/dev/null 2>&1 && { echo "essai réussi sans service" >&2; exit 1; }
 empty="$(search 'Atelier Lumiere')"
@@ -87,7 +88,7 @@ grep -q '"ok"' <<<"$(bridge /app/.venv/bin/python -c \
 
 # 4. De retour, sans redémarrer le bridge : l'échec n'a pas été gardé en cache et
 # la release écrite par JavaScript arrive dans Newznab.
-"${compose[@]}" start flaresolverr >/dev/null
+"${compose[@]}" start turnsolver >/dev/null
 for _ in $(seq 60); do
   bridge ddl-bridge renderer-test >/dev/null 2>&1 && break
   sleep 2
@@ -101,4 +102,4 @@ logs="$("${compose[@]}" logs ddl-bridge)"
 absent -qF "$apikey" <<<"$logs"
 absent -qF "$adminkey" <<<"$logs"
 absent -qE ' (ERROR|Traceback)' <<<"$logs"
-echo "flaresolverr : OK"
+echo "turnsolver : OK"

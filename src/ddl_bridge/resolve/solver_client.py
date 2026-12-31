@@ -124,8 +124,9 @@ class TurnsolverClient:
             raise SolverError("endpoint_inconnu", status)
         if status != 200:
             code = data.get("code") if isinstance(data, dict) else None
-            known = isinstance(code, str) and _CODE.fullmatch(code)
-            raise SolverError(code if known else "service_en_erreur", status)
+            if not isinstance(code, str) or not _CODE.fullmatch(code):
+                code = "service_en_erreur"
+            raise SolverError(code, status)
         if not isinstance(data, dict):
             raise SolverError("contrat_non_respecte", status)
         return data

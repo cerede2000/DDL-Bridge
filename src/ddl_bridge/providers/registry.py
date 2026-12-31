@@ -37,7 +37,14 @@ from ddl_bridge.integrations.debrid_service import (
 from ddl_bridge.language import DEFAULT_SEARCH_LANGUAGE, normalize_language
 from ddl_bridge.net.http import DomainLimiter, SafeHttp
 from ddl_bridge.net.safety import BlockedDestination, HostPolicy, host_matches
-from ddl_bridge.resolve.renderer import RenderRules, RenderService, ScopedRenderer, page_key
+from ddl_bridge.resolve.renderer import (
+    RendererFacade,
+    RenderRules,
+    RenderService,
+    ScopedRenderer,
+    SolverFacade,
+    page_key,
+)
 from ddl_bridge.sdk import Provider, ProviderContext, ProviderManifest
 from ddl_bridge.sdk.contracts import MediaType
 from ddl_bridge.sdk.debrid import DebridSource, Inspection, InspectionIntent
@@ -67,8 +74,9 @@ class InstanceConfig(BaseModel):
     # intermédiaires sont désignés par l'administrateur, jamais par le plugin.
     allow_debrid_inspection: StrictBool = False
     debrid_inspection_hosts: tuple[str, ...] = Field(default=(), max_length=50)
-    # Politique de rendu (0.6.0), facultative et seulement restrictive, sauf
-    # ``render_turnstile_test`` qui ne tolère que les clés d'essai de Cloudflare.
+    # Politique de rendu (0.6.0), facultative et seulement restrictive.
+    # ``render_turnstile_test`` est obsolète (D129) : accepté et sans effet, pour
+    # qu'une configuration existante se charge encore.
     render_pages: tuple[str, ...] = Field(default=(), max_length=20)
     render_wait_seconds: int = Field(default=0, ge=0, le=10)
     render_turnstile_test: StrictBool = False
@@ -472,14 +480,9 @@ class ProviderRegistry:
                 raise RegistryError("render_pages hors des domaines de l'instance") from None
             if urlsplit(page).scheme == "http" and host not in private:
                 raise RegistryError("render_pages : https obligatoire hors private_hosts")
-        if conf.render_turnstile_test and not (conf.allow_render and conf.render_pages):
-            raise RegistryError("render_turnstile_test demande allow_render et render_pages")
-        if conf.render_turnstile_test and not all(
-            policy.check_url(page) in private for page in conf.render_pages
-        ):
-            raise RegistryError("render_turnstile_test : recette sur private_hosts uniquement")
-        rules = RenderRules(conf.render_pages, conf.render_wait_seconds, conf.render_turnstile_test)
+        rules = RenderRules(conf.render_pages, conf.render_wait_seconds)
         renderer = self.renderer.scoped(conf.id, policy, conf.allow_render, rules)
+        solver = SolverFacade(renderer)
         declares = INSPECTION in manifest.capabilities
         if conf.allow_debrid_inspection and not declares:
             raise RegistryError("allow_debrid_inspection : le plugin ne le demande pas")
@@ -490,8 +493,9 @@ class ProviderRegistry:
             config,
             http,
             logging.getLogger(f"ddl_bridge.provider.{conf.id}"),
-            renderer,
+            RendererFacade(solver),
             binding.inspector if binding else None,
+            solver if self.renderer.enabled else None,
         )
 
         # La langue ne change pas l'identité d'une édition : hors de l'empreinte.
@@ -525,9 +529,7 @@ class ProviderRegistry:
         )
         service = self.renderer
         render_cache_key = repr(
-            (service.enabled, service.allowed_hosts, service.backend.timeout_ms)
-            if service.backend
-            else None
+            (service.enabled, service.backend.timeout_ms) if service.backend else None
         )
         return Instance(
             conf.id,

@@ -1,11 +1,21 @@
-# Banc jetable : vrai FlareSolverr, image du bridge, cinq faux sites et un double
-# de RDT, sur un réseau sans Internet. Lancé par lab/recette_test.sh.
+# Banc jetable : image du bridge, cinq faux sites, un DOUBLE de turnsolver et un
+# double de RDT, sur un réseau sans Internet. Lancé par lab/recette_test.sh.
 name: ddl-recette
 
 services:
-  flaresolverr:
-    image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+  turnsolver:
+    image: ${DDL_BRIDGE_IMAGE:?}
+    entrypoint: [/app/.venv/bin/python, -u, /lab/solver_double.py]
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["./solver_double.py:/lab/solver_double.py:ro", "./sites.py:/lab/sites.py:ro"]
     networks: [recette]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8191/health', timeout=2)"]
+      interval: 2s
+      retries: 15
 
   sites:
     image: ${DDL_BRIDGE_IMAGE:?}
@@ -15,8 +25,6 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes: ["./sites.py:/lab/sites.py:ro"]
-    environment:
-      TURNSTILE_SCRIPT: ${TURNSTILE_SCRIPT:-/turnstile-stub.js}
     networks:
       recette:
         aliases: [s1, s2, s3, s4, s5]
@@ -63,10 +71,10 @@ services:
     environment:
       DEMO: "false"
       CINEMETA_ENABLED: "false"
-      FLARESOLVERR_ENABLED: "true"
-      FLARESOLVERR_URL: http://flaresolverr:8191/v1
-      FLARESOLVERR_TIMEOUT_MS: "30000"
-      FLARESOLVERR_MAX_CONCURRENCY: "3"
+      SOLVER_ENABLED: "true"
+      SOLVER_URL: http://turnsolver:8191
+      SOLVER_TIMEOUT_MS: "30000"
+      SOLVER_MAX_CONCURRENCY: "3"
       QUALIFY_BUDGET_SECONDS: "80"
       MAX_QUALIFY: "100"
       RDT_LINK_DELIVERY_ENABLED: "true"

@@ -108,11 +108,7 @@ def accept_download(policy: DownloadPolicy) -> Accept | None:
 
 def _resolution_settings(settings: Settings) -> str:
     """Réglages globaux qui peuvent changer un verdict de résolution."""
-    renderer = (
-        settings.flaresolverr_enabled,
-        settings.flaresolverr_url,
-        settings.flaresolverr_allowed_hosts,
-    )
+    renderer = (settings.solver_enabled, settings.solver_url)
     raw = json.dumps([settings.rdt_supported_hosters, renderer])
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -144,6 +140,15 @@ class Services:
         self.profiles = parse_profiles(self._config_snapshot[0])
         self.limiter = DomainLimiter(settings.domain_concurrency)
         self.renderer = renderer_from(settings, self.limiter)
+        if settings.legacy_solver_enabled:
+            log.warning(
+                "FLARESOLVERR_ENABLED est obsolète : définir SOLVER_ENABLED (service turnsolver)"
+            )
+        if settings.legacy_solver_settings:
+            log.warning(
+                "réglages ignorés, FlareSolverr est remplacé par turnsolver : %s",
+                ", ".join(settings.legacy_solver_settings),
+            )
         if settings.obsolete_settings:
             log.warning(
                 "réglages ignorés, le bridge ne transporte plus aucun média : %s",

@@ -27,28 +27,39 @@ services:
     volumes:
       - data:/data
       - ${CONFIG_PATH:-./config}:/config:ro
-    networks: [default, browser]
+    networks: [default]
 
-  # -- Profil « browser » : un FlareSolverr local (docker compose --profile browser) --
-  # Inutile avec un FlareSolverr déjà installé. Il n'a pas d'accès extérieur :
-  # tout son trafic passe par le filtre que le bridge lui impose.
+  # -- Profil « solver » : un turnsolver local (docker compose --profile solver) --
+  # Puis SOLVER_ENABLED=true. Inutile avec un turnsolver déjà installé
+  # (SOLVER_URL). Son API n'est pas authentifiée : aucun port publié.
+  # Son navigateur a un accès réseau direct, sans filtre : voir docs/TURNSOLVER.md.
 
-  flaresolverr:
-    profiles: [browser]
-    image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+  turnsolver:
+    profiles: [solver]
+    image: ${TURNSOLVER_IMAGE:-ghcr.io/cerede2000/turnsolver:latest}
     restart: unless-stopped
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    mem_limit: 1g
-    shm_size: 256m
+    mem_limit: 2g
+    shm_size: 1g
     environment:
-      LOG_LEVEL: info
-    networks: [browser]
+      TURNSOLVER_MAX_BROWSERS: "2"
+      TURNSOLVER_ADDONS_ENABLED: "*"
+    healthcheck:
+      # L'image n'a pas curl : sonde par Python, comme la sienne.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8191/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks: [default]
 
 volumes:
   data:
 
 networks:
   default: {}
-  browser:
-    internal: true

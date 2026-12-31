@@ -1,5 +1,5 @@
 # Pile pour /server/stacks/ddlbridge/compose.yml : le seul bridge, avec un
-# FlareSolverr déjà installé ailleurs. Sans fichier .env.
+# turnsolver déjà installé ailleurs. Sans fichier .env.
 #
 # C'est un modèle, pas un remplacement : ne reportez dans votre fichier que les
 # lignes qui vous manquent. Vos variables, volumes, ports et réseaux (lignes
@@ -19,17 +19,16 @@ services:
       # À REPRENDRE : toutes vos variables actuelles (PUBLIC_URL, clés, RDT_…).
       DDL_SEARCH_LANGUAGE: "fr-FR"
       # TMDB_LANGUAGE: "fr-FR"          # facultative
-      FLARESOLVERR_ENABLED: "true"
-      FLARESOLVERR_URL: "http://flaresolverr:8191/v1"   # nom de VOTRE conteneur
-      FLARESOLVERR_TIMEOUT_MS: "20000"
-      FLARESOLVERR_MAX_CONCURRENCY: "1"
-      # FLARESOLVERR_ALLOWED_HOSTS: ""  # facultative, restriction seulement
+      SOLVER_ENABLED: "true"
+      SOLVER_URL: "http://turnsolver:8191"   # nom de VOTRE conteneur
+      SOLVER_TIMEOUT_MS: "60000"
+      SOLVER_MAX_CONCURRENCY: "2"
     ports:
       - "127.0.0.1:8787:8787" # À REPRENDRE : votre ligne actuelle
     volumes:
       - data:/data # À REPRENDRE : vos volumes actuels
       - ./config:/config:ro
-    # À REPRENDRE : vos réseaux actuels, plus celui de FlareSolverr.
+    # À REPRENDRE : vos réseaux actuels, plus celui de turnsolver.
     networks: [default, rendu]
 
 volumes:
@@ -39,4 +38,4 @@ networks:
   default: {}
   rendu:
     external: true
-    name: NOM_DU_RESEAU_DE_FLARESOLVERR # voir docs/FLARESOLVERR.md
+    name: NOM_DU_RESEAU_DE_TURNSOLVER # voir docs/TURNSOLVER.md

@@ -326,7 +326,7 @@ def test_sdk_versions(version):
 
 
 # 1.3 est la mineure courante depuis la 0.9.0 ; la suivante reste refusée.
-@pytest.mark.parametrize("version", ["1", "1.a", "1.4", "2.0", "01.2", "1.02"])
+@pytest.mark.parametrize("version", ["1", "1.a", "1.4", "2.1", "01.2", "1.02"])
 def test_invalid_sdk_versions(version):
     with pytest.raises(ValidationError):
         ProviderManifest(sdk_version=version, id="demo", name="Demo", version="1.0.0")

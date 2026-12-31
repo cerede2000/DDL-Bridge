@@ -74,8 +74,8 @@ jobs:
       # 3. Essai de la candidate.
       - name: Essayer l'image candidate
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" scripts/smoke.sh
-      - name: Essayer avec un vrai FlareSolverr
-        run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/flaresolverr_test.sh
+      - name: Essayer avec un vrai turnsolver
+        run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/turnsolver_test.sh
       - name: Recette simulée complète
         run: DDL_BRIDGE_IMAGE="$IMAGE:${{ steps.tags.outputs.sha }}" lab/recette_test.sh
       - name: Remise Stream sans transport (faux AllDebrid)

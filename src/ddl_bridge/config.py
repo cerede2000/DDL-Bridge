@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -27,6 +26,10 @@ SECRET_NAMES = (
 )
 # Réglages du transport média retiré : ignorés, et signalés au démarrage.
 OBSOLETE_PREFIXES = ("STREAM_CACHE_", "MEDIAFLOW_")
+# Ancien service de rendu : seul FLARESOLVERR_ENABLED est encore lu, à défaut de
+# SOLVER_ENABLED. Les autres sont ignorés, et signalés au démarrage.
+LEGACY_SOLVER_PREFIX = "FLARESOLVERR_"
+LEGACY_SOLVER_ENABLED = "FLARESOLVERR_ENABLED"
 DEFAULT_HOSTERS = (
     "rapidgator.net,rg.to,nitroflare.com,nitro.download,ddownload.com,ddl.to,"
     "1fichier.com,katfile.com,fikper.com,turbobit.net"
@@ -123,14 +126,11 @@ class Settings(BaseModel):
     # Langue demandée à TMDB ; vide : la langue de recherche globale.
     tmdb_language: str = ""
 
-    flaresolverr_enabled: bool = False
-    flaresolverr_url: str = "http://flaresolverr:8191/v1"
-    flaresolverr_timeout_ms: int = Field(20000, ge=1, le=60000)
-    flaresolverr_max_concurrency: int = Field(1, ge=1, le=16)
-    flaresolverr_allowed_hosts: tuple[str, ...] = ()
-    # Nom ou adresse du bridge vus de FlareSolverr, pour le filtre imposé à son
-    # navigateur. Vide : l'adresse du bridge sur le réseau qu'ils partagent.
-    flaresolverr_proxy_host: str = ""
+    # Service solver (turnsolver) : rendu, liens protégés, jetons. Sans « /v1 ».
+    solver_enabled: bool = False
+    solver_url: str = "http://turnsolver:8191"
+    solver_timeout_ms: int = Field(60000, ge=1, le=180000)  # un rendu
+    solver_max_concurrency: int = Field(2, ge=1, le=16)
 
     # Stream : hébergeurs débloqués à la lecture, avec une clé AllDebrid propre
     # au bridge. Jamais celle de RDT Client, et rien n'est envoyé à RDT.
@@ -147,6 +147,8 @@ class Settings(BaseModel):
     debrid_inspection_cache_seconds: int = Field(900, ge=60, le=3600)
     # Noms des réglages retirés présents dans l'environnement (jamais leurs valeurs).
     obsolete_settings: tuple[str, ...] = ()
+    legacy_solver_settings: tuple[str, ...] = ()  # FLARESOLVERR_* ignorés
+    legacy_solver_enabled: bool = False  # FLARESOLVERR_ENABLED lu à la place de SOLVER_ENABLED
 
     @field_validator("ddl_search_language")
     @classmethod
@@ -158,9 +160,7 @@ class Settings(BaseModel):
     def _tmdb_language(cls, value: str) -> str:
         return normalize_language(value) if value.strip() else ""
 
-    _csv_fields = field_validator(
-        "rdt_supported_hosters", "rdt_categories", "flaresolverr_allowed_hosts", mode="before"
-    )(_csv)
+    _csv_fields = field_validator("rdt_supported_hosters", "rdt_categories", mode="before")(_csv)
 
     @field_validator(
         "internal_url",
@@ -171,6 +171,7 @@ class Settings(BaseModel):
         "realdebrid_api_url",
         "torbox_api_url",
         "debridlink_api_url",
+        "solver_url",
     )
     @classmethod
     def _check_url(cls, value: str) -> str:
@@ -182,14 +183,6 @@ class Settings(BaseModel):
         if parts.query or parts.fragment or parts.username:
             raise ValueError("URL sans identifiants ni paramètres attendue")
         return value.rstrip("/")
-
-    @field_validator("flaresolverr_proxy_host")
-    @classmethod
-    def _proxy_host(cls, value: str) -> str:
-        value = value.strip()
-        if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,253}|[0-9a-fA-F:]{2,45}", value):
-            raise ValueError("nom d'hôte ou adresse attendu, sans schéma ni port")
-        return value
 
     @property
     def profiles_target(self) -> Path:
@@ -215,8 +208,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     obsolete = sorted(k for k, v in env.items() if k.startswith(OBSOLETE_PREFIXES) and v)
     if obsolete:
         values["obsolete_settings"] = tuple(obsolete)
+    legacy = {k for k, v in env.items() if k.startswith(LEGACY_SOLVER_PREFIX) and v}
+    if LEGACY_SOLVER_ENABLED in legacy and not env.get("SOLVER_ENABLED"):
+        values["solver_enabled"] = env[LEGACY_SOLVER_ENABLED]
+        values["legacy_solver_enabled"] = True
+        legacy.discard(LEGACY_SOLVER_ENABLED)
+    if legacy:
+        values["legacy_solver_settings"] = tuple(sorted(legacy))
     for name in Settings.model_fields:
-        if name == "obsolete_settings":
+        if name in ("obsolete_settings", "legacy_solver_settings", "legacy_solver_enabled"):
             continue
         key = name.upper()
         if key in ("CINEMETA_ENABLED", "WIKIDATA_ENABLED"):
