@@ -69,6 +69,10 @@ SUBSTITUTED = "fichier_substitue"
 CROWDED = "quota_occupe"  # le quota du domaine a mangé le délai : pas un verdict
 DEBRIDER = "alldebrid"  # seul débrideur dont le noyau sait lire une page intermédiaire
 PRIVATE_SECONDS = 60  # un lien virtuel n'est repris que pour les demandes rapprochées
+# Refus imputables à NOTRE propre délai ou budget d'inspection, jamais à l'état du
+# lien : comme Crowded, ils ne sont pas écrits en base. Sinon un grab juste après une
+# recherche écourtée relirait un faux « mort » et échouerait tout le temps du cache.
+UNRETAINED = frozenset({"delai_depasse", "erreur_inspection"})
 # En-têtes que le client HTTP garde en changeant d'origine et dont un lecteur peut
 # avoir besoin (voir net/http.py).
 _KEPT_ACROSS_ORIGINS = frozenset({"accept", "accept-language", "user-agent"})
@@ -1014,6 +1018,9 @@ class Resolver:
         )
         if result.state == State.INTERACTION_REQUIRED or result.operation is not None:
             return result  # no persistent refusal, never an empty result
+        if result.state == State.ERROR and result.detail in UNRETAINED:
+            # Notre délai/budget d'inspection, pas l'état du lien : rien à retenir.
+            return result
         if result.via:  # un lien virtuel n'est jamais écrit sur le disque
             if len(self._private) > 2000:
                 self._private.clear()

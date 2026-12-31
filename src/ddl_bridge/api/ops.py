@@ -191,6 +191,9 @@ async def links(release_id: str, request: Request) -> Response:
         result = await services.resolver.qualify(
             services.siblings(item, profile),
             frozenset({ResolutionState.HOSTER_LINK}),
+            # Diagnostic : on veut le vrai lien, pas un verdict d'une recherche
+            # écourtée resté en cache (cf. le grab /nzb et UNRETAINED, pipeline).
+            fresh=True,
             accept=exportable,
         )
     text = "\n".join(one_package_per_hoster(result, services.hoster_directory()))

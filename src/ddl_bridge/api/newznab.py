@@ -38,6 +38,12 @@ NEWZNAB_NS = "http://www.newznab.com/DTD/2010/feeds/attributes/"
 NZB_NS = "http://www.newzbin.com/DTD/2003/nzb"
 ET.register_namespace("newznab", NEWZNAB_NS)
 MAX_LIMIT = 100  # accepté (l'interface de Prowlarr demande 100)
+# La recherche /api est interactive : Prowlarr abandonne au bout de ~1 min. La
+# qualification partage ``qualify_budget_seconds``, que la remise /nzb et le
+# diagnostic peuvent vouloir larges (ou qu'une installation relève par variable
+# d'environnement) ; on la plafonne pour cette seule sortie afin qu'une recherche
+# reste rapide quelle que soit cette valeur. La remise, §3 et le Stream gardent la leur.
+SEARCH_QUALIFY_BUDGET_CAP = 20.0
 # Page annoncée. Sonarr et Radarr cessent de paginer à la première page plus
 # courte : plus elle est petite, plus elle se remplit dans le délai (D49).
 PAGE_SIZE = 50
@@ -315,7 +321,7 @@ async def usable_groups(
         services.resolver,
         todo,
         frozenset({ResolutionState.HOSTER_LINK}),
-        budget=services.settings.qualify_budget_seconds,
+        budget=min(services.settings.qualify_budget_seconds, SEARCH_QUALIFY_BUDGET_CAP),
         gate=room,
         cap=services.settings.max_qualify + min(needed, 2 * MAX_LIMIT),
         first_success=True,
@@ -708,6 +714,9 @@ async def nzb(release_id: str, request: Request) -> Response:
         result = await services.resolver.qualify(
             services.siblings(stored, wanted),
             frozenset({ResolutionState.HOSTER_LINK}),
+            # Résout le vrai lien : une recherche écourtée ne doit pas faire relire
+            # un faux « mort » encore en cache (cf. UNRETAINED, pipeline).
+            fresh=True,
             accept=accept_download(policy),
         )
     if not result.usable:
