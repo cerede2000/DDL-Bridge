@@ -10,7 +10,7 @@ import pytest
 
 from conftest import catalog_provider, start_server
 from ddl_bridge.net.safety import host_matches
-from ddl_bridge.sdk import Candidate, Release
+from ddl_bridge.sdk import Candidate, Release, Resolution
 from ddl_bridge.sdk import ResolutionState as State
 from ddl_bridge.sdk.contracts import PLAYABLE_STATES
 from ddl_bridge.testing import media_server
@@ -112,6 +112,39 @@ async def test_expired_link_is_renewed_once(bridge_factory, tmp_path, media):
     result = await services.resolver.qualify([item], PLAYABLE_STATES)
     assert result.usable
     assert len(calls) == 2
+
+
+async def test_our_timeout_never_freezes_a_link(bridge_factory, tmp_path, media):
+    """Un échec dû à NOTRE délai de vérification n'est pas écrit en base : un
+    appel suivant réessaie la source au lieu de relire un faux « mort » (cf.
+    UNRETAINED, pipeline). C'est ce qui fait échouer les grabs après un timeout."""
+    bridge = await bridge_factory([catalog_provider(tmp_path, [], domains=["127.0.0.1"])])
+    services = bridge.services
+    item = services.engine.store(
+        Release(provider="catalogue", ref="a", name="X 2020", title="X", type="movie")
+    )
+    candidate = Candidate(url=f"{media}/media/demo.mp4")
+    provider = services.registry.get("catalogue").provider
+
+    async def timing_out(release, cand):
+        raise TimeoutError  # notre budget, pas l'état du lien
+
+    provider.resolve = timing_out
+    timed_out = await services.resolver.resolve(item, candidate)
+    assert timed_out.state == State.ERROR and timed_out.detail == "delai_depasse"
+    assert services.db.count("SELECT COUNT(*) FROM resolutions") == 0  # rien gelé
+
+    calls = []
+
+    async def responsive(release, cand):
+        calls.append(cand.url)
+        return Resolution(state=State.HOSTER_LINK, url="https://1fichier.com/?x")
+
+    provider.resolve = responsive
+    # Sans ``fresh`` : la preuve que rien n'a été figé, c'est que la source est
+    # rappelée et rend le vrai lien, pas un refus mémorisé.
+    renewed = await services.resolver.resolve(item, candidate)
+    assert renewed.state == State.HOSTER_LINK and calls == [candidate.url]
 
 
 class Solver(BaseHTTPRequestHandler):

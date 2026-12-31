@@ -112,6 +112,19 @@ MATRIX = [
 ]
 
 
+async def test_search_qualification_budget_is_capped(bridge_factory, tmp_path, monkeypatch):
+    """La recherche /api (Prowlarr) reste rapide quelle que soit la config : son
+    budget de qualification est plafonné, même si ``qualify_budget_seconds`` est
+    relevé (par variable d'environnement en production, p. ex. 60 s). La remise,
+    §3 et le Stream gardent la valeur configurée."""
+    from ddl_bridge.api.newznab import SEARCH_QUALIFY_BUDGET_CAP
+
+    bridge = await build(bridge_factory, tmp_path, monkeypatch, [("saine", "1080p", 1)], budget=60)
+    await search(bridge)
+    report = bridge.services.last_qualification["newznab"]
+    assert report["qualification"]["budget_seconds"] == SEARCH_QUALIFY_BUDGET_CAP < 60
+
+
 @pytest.mark.parametrize("stage", STAGES)
 @pytest.mark.parametrize("total, blocked, healthy", MATRIX)
 async def test_healthy_sources_answer_whatever_the_number_of_blocked_ones(

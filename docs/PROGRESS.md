@@ -269,3 +269,21 @@ aucun serveur, aucune image ni branche principale modifiés.
 - [x] Relecture critique : cinq constats, corrigés avec leurs essais
 - [x] Image `sha-015b2d0` publiée par la CI avec l'accord du mainteneur
 - [ ] Recette par l'utilisateur ([RECETTE-0.10.0.md](RECETTE-0.10.0.md))
+
+### Correctif — recherche lente et grabs gelés (2026-12-31, D133)
+
+Signalé par un retest type Prowlarr : recherche `/api` ~62 s finissant en
+`qualification=timeout`, puis grabs en échec 60 s. Moteur seulement (plugins hors
+périmètre).
+
+- [x] Recherche `/api` : budget de qualification plafonné à 20 s
+      (`SEARCH_QUALIFY_BUDGET_CAP`), indépendant de `qualify_budget_seconds` (que la
+      prod relève à 60 s pour la remise/§3). Qualification synchrone conservée
+      (recette intacte) ; paresseux écarté (invaliderait la recette) — D133.
+- [x] Cache non gelé : `delai_depasse`/`erreur_inspection` ne sont plus persistés
+      (`UNRETAINED`, modèle `Crowded`) ; `fresh=True` au grab `/nzb` et à §3 — D133b.
+- [x] Deux essais ajoutés (plafond de budget ; un échec de budget ne gèle pas un
+      lien) ; relecture critique (reviewer Opus) : garde redirector trop large retirée,
+      gel 10 min via `_redirected` vérifié impossible (budget → `delai_depasse`).
+- [x] Suite complète verte, ruff/mypy OK.
+- [ ] L'utilisateur rebâtit l'image et déploie.
