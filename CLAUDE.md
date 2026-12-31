@@ -21,22 +21,35 @@ sur les spécifications historiques incompatibles. Lire aussi le
 4. RDT Client est le seul gestionnaire de téléchargement DDL.
 5. Le bridge ne transfère aucun média : pas de téléchargement, pas de proxy,
    pas de transcodage, pas de stockage de film. Seulement métadonnées, petits
-   NZB de liaison, redirections contrôlées et sondes de métadonnées bornées.
-   Aucun cache vidéo, proxy HTTP/HLS, relayage Range ni appel MediaFlow ;
-   aucune option ne doit pouvoir réactiver le transport dans la cible.
-6. Aucune automatisation de CAPTCHA ou de contrôle d'accès :
-   `interaction_required`.
+   NZB de liaison, redirections contrôlées, sondes de métadonnées bornées
+   et appels bornés au service solver (turnsolver) pour le rendu, la
+   résolution de liens et l'obtention de jetons. Aucun cache vidéo, proxy
+   HTTP/HLS, relayage Range ni appel MediaFlow ; aucune option ne doit
+   pouvoir réactiver le transport dans la cible.
+6. Le service solver (turnsolver) est le seul point d'entrée pour le rendu
+   JavaScript, la résolution de liens protégés et les challenges. Les
+   plugins y accèdent exclusivement par le SDK (`context.solver`). Aucun
+   plugin n'appelle turnsolver directement, ne lance de navigateur headless
+   ni ne résout de CAPTCHA lui-même.
 7. Cache local des métadonnées, recherches et constats bornés (SQLite et
    mémoire selon leur nature) ; cloisonner compte, profil et usage lorsque
-   nécessaire. Pas de cache vidéo, cache tiers ni télémétrie.
+   nécessaire. Le cache de résolution (dl-protect) est géré par turnsolver,
+   hors du périmètre du bridge ; le bridge ne tient aucun cache de
+   résolution propre. Pas de cache vidéo, cache tiers ni télémétrie.
 8. Rien n'est publié (GitHub, GHCR) et aucun service existant n'est touché sans
    autorisation explicite.
 9. Le noyau possède toutes les fonctions communes réutilisables (HTTP,
-   sessions, renderer, débrideurs, qualification, quotas, diagnostics).
-   Les plugins implémentent les particularités de la source ; leur migration
-   est confiée à leurs agents, après stabilisation du SDK.
-10. La branche documentaire ne modifie pas le code de la candidate 0.7.0 :
-    vérifier et retirer les voies historiques de transport avant livraison.
+   sessions, solver, renderer, débrideurs, qualification, quotas,
+   diagnostics), y compris la façade vers le service solver (turnsolver) :
+   rendu JavaScript, résolution de liens protégés, obtention de jetons de
+   challenge. Les plugins accèdent à ces fonctions par le SDK, jamais par
+   appel direct au service. Les plugins implémentent les particularités de
+   la source ; leur migration est confiée à leurs agents, après
+   stabilisation du SDK.
+10. Le SDK expose un point de passage générique vers les endpoints des
+    addons turnsolver. L'ajout d'un addon à turnsolver ne nécessite pas de
+    modification du moteur ni du SDK : le plugin déclare l'addon et
+    l'endpoint, le SDK route l'appel.
 
 ## Référence permanente : DDLArr Suite
 
@@ -62,6 +75,8 @@ réseau du bridge.
 - Recherche : `search/engine.py` (cache par fournisseur, coupe-circuit,
   métriques, classement). Un échec n'est jamais un résultat vide. Ce qui est
   gardé ou partagé est copié (`_detached`) : `superseded` se marque en place.
+- Solver (turnsolver) : client `resolve/solver_client.py`, politique et façades
+  par instance `resolve/renderer.py`, contrat plugin `sdk/solver.py`.
 - Vérification : `resolve/schedule.py` (une file par source, délai commun) ;
   tout appel à une source passe par `candidates()` ou `resolve()`, qui respectent
   la pause.
@@ -77,7 +92,7 @@ réseau du bridge.
 - Exploitation : `scripts/stack/` (essais : `lab/rollback_test.sh`,
   `lab/compose_test.sh`) ; ne réécrire que l'image du service visé.
 - Docs : `ARCHITECTURE.md` (normative), `STREAM.md` (cible),
-  `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`.
+  `ADMIN.md`, `PROFILES.md`, `EXPLOITATION.md`, `RECETTE.md`, `TURNSOLVER.md`.
 
 ## Commandes
 
