@@ -22,7 +22,8 @@ Dépôts clonés hors du projet, lus sans exécuter leurs scripts ni leurs image
 | vatax3/ranger | 9885d8a (encore la dernière le 2026-12-29) | MIT | `core/{netsafety,search,cache,source_health,ranking,parsing,metadata,formatting}.py`, `main.py`, `templates/{admin,configure}.html`, `tests/test_providers.py` | **Adapté dans le principe, réécrit** : voir « Ranger » ci-dessous. Aucune couche réseau, cache, authentification ni interface reprise. |
 | genevieveringot/darkiarr | 6188abd | MIT | README | **Référence** (séparation indexeur/client). Émulation **écartée**. |
 | cerede2000/mediaflow-proxy, mhdzumair/mediaflow-proxy | 99f4af1 (identiques sur `main`) | MIT | `routes/proxy.py`, génération d'URL | **Contrat seulement** (aucun code copié). Essayé jusqu'à la 0.7.0, retiré en 0.8.0. |
-| FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. |
+| FlareSolverr/FlareSolverr | cc2224b (v3.5.2) | MIT | README (API `/v1`) | **Contrat seulement**. Remplacé par turnsolver en 0.10.0. |
+| cerede2000/turnsolver | 499bd8f (v0.2.1) | dépôt du mainteneur | `core/{api,challenge,solver,dto}.py`, `addons/`, `docs/USAGE.md` | **Contrat seulement** (service séparé, aucun code copié). |
 
 ## Pagination Newznab (lu le 2026-12-29, pour la 0.2.3)
 
@@ -61,6 +62,15 @@ arrivent en HTTP 500 avec `status: "error"` et un message (`Timeout after …`,
 est annoncé par `message: "Challenge solved!"`. Une URL `data:` exécute son
 JavaScript, ce qui sert à l'auto-essai sans site. Empreinte essayée :
 `flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767`.
+
+## turnsolver (vérifié le 2026-12-31 sur 0.2)
+
+`POST /v1` est compatible FlareSolverr, mais sert d'abord la page par un client
+HTTP : le navigateur n'est lancé que sur un défi détecté (`message: "Challenge
+solved!"`, sinon `"Challenge not detected!"` sans exécution). Les champs
+`waitInSeconds`, `disableMedia` et `forceBrowser` sont ignorés. `/resolve`
+répond 200 même en échec (champ `error`). Le seul endpoint de jeton Turnstile
+est `/loadix/turnstile`. Aucune authentification ni filtre réseau.
 
 ## Cinemeta (vérifié le 2026-12-29)
 

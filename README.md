@@ -10,13 +10,14 @@ Un seul moteur, un SDK commun, deux sorties indépendantes :
   métadonnées et conditions de lecture autorisées.
 
 Le noyau centralise le client HTTP, les sessions, la qualification, les
-débrideurs et le renderer FlareSolverr. Les plugins restent spécialisés
+débrideurs et le solver (turnsolver, facultatif). Les plugins restent spécialisés
 dans leur source. Aucun fournisseur n'est actif par défaut.
 
 **Architecture de référence approuvée le 30 décembre 2026 : le Bridge ne
 transporte, ne télécharge, ne stocke et ne transcode aucun média.**
 AIOStreams/lecteur (et leur proxy éventuel) transportent la vidéo ; RDT
-télécharge. Aucun contournement de vérification humaine ou de contrôle d'accès.
+télécharge. Rendu de pages et challenges passent exclusivement par
+[turnsolver](docs/TURNSOLVER.md), facultatif et désactivé par défaut.
 
 ```mermaid
 flowchart LR
@@ -26,7 +27,7 @@ flowchart LR
   A -->|Addon privé| B
   B <--> F[Plugins de sources]
   B --> C[Services communs SDK / cache métadonnées]
-  C --> D[Débrideurs / FlareSolverr]
+  C --> D[Débrideurs / turnsolver]
   B -->|Liens corrélés| R[RDT Client]
   B -->|URL et en-têtes autorisés| A
   H[Source média] -->|Fichier| R
@@ -61,9 +62,9 @@ série Pioneer One (`tt1748166`).
 | Architecture de référence (prioritaire) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Mission de recentrage pour Claude | [docs/PROMPT-CLAUDE-RECENTRAGE.md](docs/PROMPT-CLAUDE-RECENTRAGE.md) |
 | Installation, réseau, mise à jour | [docs/INSTALLATION.md](docs/INSTALLATION.md) |
-| RDT, Prowlarr, Sonarr, Radarr, AIOStreams, FlareSolverr | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
+| RDT, Prowlarr, Sonarr, Radarr, AIOStreams, turnsolver | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
 | Fournisseurs : catalogue JSON, HTTP/WebDAV, Internet Archive, plugins | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
-| Rendu JavaScript avec un FlareSolverr existant | [docs/FLARESOLVERR.md](docs/FLARESOLVERR.md) |
+| Solver : rendu, liens protégés, challenges | [docs/TURNSOLVER.md](docs/TURNSOLVER.md) |
 | Langue des titres recherchés | [docs/LANGUES.md](docs/LANGUES.md) |
 | Débrideur et hébergeurs de RDT Client, découverts | [docs/CAPACITES_RDT.md](docs/CAPACITES_RDT.md) |
 | Remise Stream à AIOStreams | [docs/STREAM.md](docs/STREAM.md) |

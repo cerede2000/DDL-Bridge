@@ -40,9 +40,11 @@ d'accès nécessaires à leur consommation.
    redirections contrôlées et effectuer des vérifications bornées de
    métadonnées (par exemple HEAD ou lecture d'un manifeste de taille limitée).
    Il ne relaie aucune plage vidéo et ne lit pas un fichier média entier.
-6. Aucun contournement de contrôle d'accès, CAPTCHA ou vérification humaine.
-   Seuls les comptes, sources, API officielles et destinations autorisés sont
-   éligibles. Un blocage est un diagnostic explicite, pas un défi à automatiser.
+6. Le service solver (turnsolver) est le seul point d'entrée pour le rendu
+   JavaScript, la résolution de liens protégés et les challenges (D129). Les
+   plugins y accèdent par le SDK ; aucun ne lance de navigateur ni ne résout de
+   CAPTCHA lui-même. Seuls les comptes, sources, API officielles et destinations
+   autorisés sont éligibles. Un blocage restant est un diagnostic explicite.
 7. Compatibilité des anciens plugins et stabilité des identifiants, GUID,
    références et remises RDT. Les résultats opérationnels restent distincts
    des diagnostics à blanc. Aucun secret dans les journaux ou sorties publiques.
@@ -71,7 +73,7 @@ flowchart LR
   B --> C
   SDK <--> PL[Plugins de sources]
   R -->|API officielles autorisées| AD[Débrideurs configurés]
-  SDK -->|rendu autorisé| FS[FlareSolverr existant]
+  SDK -->|solver autorisé| TS[turnsolver]
   R -->|remise de liens / tâche corrélée| RDT[RDT Client]
   R -->|URL et conditions d'accès| AIO
 ```
@@ -102,9 +104,9 @@ réelles. Prowlarr et RDT ne participent jamais au parcours Stream.
 
 | Composant | À sa charge | Hors périmètre |
 |---|---|---|
-| Plugin de catalogue | Requête/endpoint propre au site, parsing, navigation autorisée, identifiant stable, métadonnées du contenu, liens source, validation de l'édition | Client de débrideur ou de renderer privé, secrets de débrideur, proxy, navigateur, cache vidéo, remise RDT |
+| Plugin de catalogue | Requête/endpoint propre au site, parsing, navigation autorisée, identifiant stable, métadonnées du contenu, liens source, validation de l'édition | Client de débrideur ou de solver privé, secrets de débrideur, proxy, navigateur, cache vidéo, remise RDT |
 | SDK | Contrats typés et compatibles, accès aux façades autorisées du noyau, signaux d'échec | Client réseau du débrideur, choix arbitraire de compte/origine, octets vidéo, secrets |
-| Noyau | Fédération, identité, classement, validation, qualification et politiques de remise, sessions HTTP, renderer, API officielles, cache de métadonnées, diagnostics et sécurité | Parsing propre à un site intégré dans le noyau, transport ou stockage des médias |
+| Noyau | Fédération, identité, classement, validation, qualification et politiques de remise, sessions HTTP, solver et renderer, API officielles, cache de métadonnées, diagnostics et sécurité | Parsing propre à un site intégré dans le noyau, transport ou stockage des médias |
 | Prowlarr / Arr | Indexation côté Arr, sélection de la release, création de la demande, suivi/import | Résolution de sources propre au plugin |
 | RDT Client | Téléchargement et débridage final lorsque son contrat le prévoit, progression, fichier final | Transport Stream |
 | AIOStreams / lecteur | Agrégation, sélection, gestion des en-têtes et du proxy, transport, cache vidéo, lecture, seeks, éventuel transcodage | Fonctionnalités propres à la recherche des plugins de Bridge |
@@ -127,16 +129,18 @@ fournit les titres (TMDB, Wikidata, Cinemeta, isolées les unes des autres) par
 commune ; l'échec d'une source ne touche qu'elle, et les appels identiques sont
 partagés.
 
-### 4.1 HTTP, sessions et renderer
+### 4.1 HTTP, sessions et solver
 
 - Client HTTP filtré du noyau, isolation instance/compte/origine, génération de
   configuration, expiration, domaine/chemin des cookies, renouvellement
   mutualisé et borné. Aucun secret de compte ne quitte sa portée autorisée.
-- Renderer central via la façade SDK existante, disponible avant tout candidat.
-  Utiliser HTTP direct pour les APIs et les pages sans besoin de JavaScript.
-  Respecter `FLARESOLVERR_ENABLED`, `allow_render`, liste globale restrictive,
-  droits par instance et contrôles réseau réellement garantis. GET public
-  uniquement si supporté. Pas d'authentification privée transférée au renderer.
+- Solver central : turnsolver, service externe, derrière `context.solver`
+  (SDK 2.0 ; `context.renderer` y délègue). Utiliser HTTP direct pour les APIs
+  et les pages sans besoin de JavaScript. Respecter `SOLVER_ENABLED`,
+  `allow_render`, les droits par instance et les contrôles que le bridge
+  garantit réellement : adresse demandée et adresse finale, pas le trafic du
+  navigateur. Aucune authentification privée transférée par le rendu. Voir
+  [TURNSOLVER.md](TURNSOLVER.md).
 - Un HTTP 200 ne valide pas une page de vérification. Propager les erreurs
   typées, délais, limitation et interaction humaine ; poursuivre les autres
   sources autorisées sans mise en attente bloquante.
@@ -168,7 +172,7 @@ du client. Ne pas créer un client AllDebrid réservé à Stream. Comptes et
 politiques peuvent être distincts, mais adaptateurs, validation et quotas sont
 centralisés. Préserver la résolution au moment utile, éviter les opérations
 de déblocage en masse et les appels payants non nécessaires pendant search.
-Ne jamais automatiser une vérification humaine.
+Une vérification ne se traite que par turnsolver, jamais par le noyau ni un plugin.
 
 ## 5. Deux usages : politique de source, de lien et de profil
 

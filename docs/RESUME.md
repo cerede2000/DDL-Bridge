@@ -15,27 +15,23 @@ Créer le bundle : `scripts/bundle.sh`.
 
 ## Prochain geste
 
-Version **0.9.0** (candidate), SDK 1.3, branche
-`claude/noyau-ddlarr-1798646607`, empilée sur la PR 3 (0.8.1,
-`claude/recette-rendu-17985851919689`). `main` = `a62db2c`. Évolutions du noyau
-et réutilisation de DDLArr : [ETUDE-DDLARR.md](ETUDE-DDLARR.md), D118 à D128,
-revue et validation dans [AUDIT-0.9.0.md](AUDIT-0.9.0.md), guide des plugins
-[PLUGINS-SDK13.md](PLUGINS-SDK13.md). **Rien n'est fusionné ni
-déployé** : demander avant. Ordre de fusion : PR 3, puis la 0.9.0.
+Version **0.10.0** (candidate), SDK 2.0, branche
+`claude/turnsolver-integration-8b4f68`, empilée sur la 0.9.0
+(`claude/noyau-ddlarr-1798646607`). turnsolver remplace FlareSolverr
+([TURNSOLVER.md](TURNSOLVER.md), D129 à D132). **Rien n'est fusionné ni
+déployé** : demander avant.
 
-Dernière image publiée (0.9.0) : `:sha-8e66c25` (`sha256:9c857f1e…`),
-`publish.yml` run 52820877494, sans `test` ni `latest`. Précédentes : 0.8.1
-`:sha-565bd31` (`sha256:d47ed498…`), 0.8.0
-`:sha-3448c6c` (`sha256:7607bdd6…`), 0.7.0 avec transport `:sha-92cdd04`
-(`sha256:4669251c…`). Recette : [RECETTE-0.9.0.md](RECETTE-0.9.0.md).
+Ensuite : la partie **plugins** (migration vers `context.solver`, contrat dans
+[PROVIDERS.md](PROVIDERS.md)) ; côté dépôt turnsolver, une option de rendu forcé
+sans laquelle le JavaScript des pages sans vérification n'est pas exécuté.
 
-Reste : essais du laboratoire utilisateur (AIOStreams, lecteur, AllDebrid,
-RDT, Wikidata depuis le Bridge) ; signalement HLS à proposer à AIOStreams
+Précédente image publiée (0.9.0) : `:sha-8e66c25` (`sha256:9c857f1e…`).
+Point de retour : 0.9.0, puis 0.8.1 (`565bd31`).
+
+Reste aussi de la 0.9.0 : essais du laboratoire utilisateur (AIOStreams,
+lecteur, AllDebrid, RDT, Wikidata) ; signalement HLS à proposer à AIOStreams
 ([STREAM.md](STREAM.md), sur accord) ; PR rdt-client 1097/1100 à suivre ;
-migration des plugins par leurs agents ; pistes étudiées seulement dans
-[ROADMAP.md](ROADMAP.md).
-
-Point de retour : 0.8.1 (`565bd31`), puis 0.8.0 (`3448c6c`).
+pistes étudiées seulement dans [ROADMAP.md](ROADMAP.md).
 
 ## Branche isolée feature/interaction-delivery
 

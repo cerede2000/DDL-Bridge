@@ -258,3 +258,14 @@ aucun serveur, aucune image ni branche principale modifiés.
 - [x] Image `sha-3448c6c` publiée avec l'accord du mainteneur ; mise à jour
       depuis `92cdd04` et retour arrière essayés.
 - [ ] Essais réels ; fusion sur accord.
+
+### Lot 0.10.0 — turnsolver (2026-12-31)
+
+- [x] Invariants révisés, D129 à D132
+- [x] Client turnsolver, SDK 2.0 (`context.solver`), moteur sans FlareSolverr
+- [x] Proxy filtrant retiré ; essais réécrits, `test_solver_client.py` et
+      `test_sdk_solver.py`
+- [x] Bancs, Compose, CI et documentation convertis
+- [ ] Relecture critique
+- [ ] Image publiée par la CI
+- [ ] Recette par l'utilisateur ([RECETTE-0.10.0.md](RECETTE-0.10.0.md))

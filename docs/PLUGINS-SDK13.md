@@ -100,7 +100,7 @@ from ddl_bridge.sdk import (
     SearchOutcome,
 )
 
-# Vérification humaine : la signaler, ne jamais la traiter ni la déléguer.
+# Vérification restante : la signaler. Seul context.solver (SDK 2.0) en traite.
 InteractionRequired(InteractionSignal(stage="search", reason="human_verification"))
 # Refus ou panne : le noyau respecte Retry-After et ne mémorise pas un « vide ».
 ProviderOperationError(OperationSignal(stage="links", reason="rate_limited", retry_after=60))

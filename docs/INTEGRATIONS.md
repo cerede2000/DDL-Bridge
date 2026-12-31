@@ -79,28 +79,23 @@ Détail et cas vérifiés avec les vrais composants : [STREAM.md](STREAM.md).
 Ajouter la même URL de manifeste. L'addon ne fournit que des flux
 (`stream`) pour les identifiants IMDb.
 
-## FlareSolverr (facultatif, désactivé) — SDK 1.1
+## turnsolver (facultatif, désactivé) — SDK 2.0
 
-Sert uniquement à afficher une page HTML publique qui a besoin de JavaScript,
-pour les fournisseurs qui ont `allow_render: true`, sur leurs propres domaines.
-Jamais pour un CAPTCHA, un 403 ou un 429, et jamais avec une session. Une
-instance FlareSolverr existante convient : le bridge lui impose son filtre
-réseau à chaque rendu.
+Rendu de pages, liens protégés, jetons de challenge et addons, pour les
+fournisseurs qui ont `allow_render: true`. Le bridge ne traite aucun défi
+lui-même.
 
 ```ini
-FLARESOLVERR_ENABLED=true
-FLARESOLVERR_URL=http://flaresolverr:8191/v1
+SOLVER_ENABLED=true
+SOLVER_URL=http://turnsolver:8191
 ```
-
-Domaines, réseau, essai, pannes et limites : [FLARESOLVERR.md](FLARESOLVERR.md).
-Recette en une commande, sans RDT ni secret, depuis le conteneur actif :
 
 ```bash
-docker exec ddl-bridge ddl-bridge render-check \
-  --provider INSTANCE_DE_TEST \
-  --url https://DOMAINE_DE_TEST_AUTORISE/js-test \
-  --marker BRIDGE_JS_READY
+docker compose --profile solver up -d
 ```
+
+Réglages, droits, essai, pannes et limites (JavaScript exécuté seulement
+derrière une vérification, aucun filtre réseau) : [TURNSOLVER.md](TURNSOLVER.md).
 
 ## Notification (facultative)
 

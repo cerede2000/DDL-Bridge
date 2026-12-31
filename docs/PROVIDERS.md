@@ -1,10 +1,10 @@
 # Fournisseurs
 
 Les plugins suivent la [référence d'architecture](ARCHITECTURE.md) : les
-fonctions communes (HTTP, sessions, renderer, débrideurs, qualification,
+fonctions communes (HTTP, sessions, solver, renderer, débrideurs, qualification,
 quotas et diagnostics) sont centralisées et accessibles seulement par les
 interfaces publiques autorisées du SDK. La logique métier spécifique à la
-source reste dans le plugin. Aucun client FlareSolverr ou débrideur propre
+source reste dans le plugin. Aucun client turnsolver ou débrideur propre
 au plugin, aucun proxy ni navigateur embarqué.
 
 Le SDK 1.2 de la candidate possède les capacités facultatives `stream` et
@@ -23,7 +23,7 @@ et `enabled: true` pour être active. Champs communs :
 | `private_hosts` | noms ou IP privés que cette instance a le droit de joindre |
 | `domains` | domaines publics ajoutés à ceux du manifeste |
 | `timeout_seconds` | délai propre (60 s au plus) |
-| `allow_render` | peut faire rendre ses pages par [FlareSolverr](FLARESOLVERR.md), sur ses seuls domaines |
+| `allow_render` | peut demander au solver ([turnsolver](TURNSOLVER.md)) : rendu sur ses seuls domaines, liens, jetons, addons |
 | `search_language` | langue des titres cherchés, voir [LANGUES.md](LANGUES.md) |
 | `allow_http2` | booléen strict, `false` par défaut, négociation HTTP/2 pour le client SDK de cette instance |
 | `config` | réglages propres au type |
@@ -233,6 +233,25 @@ Ajouts facultatifs ; un plugin 1.0 fonctionne sans changement.
   `query.language`. Voir [LANGUES.md](LANGUES.md#pour-le-mainteneur-dun-plugin).
 - **Rendu JavaScript, erreurs typées, sessions** : [plus bas](#sdk-11--rendu-public-avant-la-création-dun-candidat).
 
+## SDK 2.0 — `context.solver`
+
+`self.context.solver` (ou `self.solver`) est la façade vers
+[turnsolver](TURNSOLVER.md) ; `None` sans solver configuré. Elle demande
+`allow_render` sur l'instance. Aucun plugin n'appelle le service lui-même.
+
+| Méthode | Retour | Échec |
+|---|---|---|
+| `render(page)` / `render_capability(url)` | `RenderResult` / `RenderCapability` | dans le résultat (`RenderFailure`) |
+| `resolve_link(url, disable_cache=False)` | `ResolvedLink` | `ResolvedLink.error` |
+| `turnstile_token(site_url, site_key=None, action=None)` | `str` | lève `SolverError(reason)` |
+| `addon_call(addon, endpoint, payload=None, method="POST", timeout=60)` | `dict` | lève `SolverError(reason, status)` |
+
+`context.renderer` (SDK 1.1 à 1.3) reste disponible et délègue à
+`solver.render`. Les manifestes `sdk_version` 1.0 à 1.3 se chargent sans
+changement ; `2.0` est la version courante. Contrôles, limites de turnsolver
+(JavaScript exécuté seulement derrière une vérification) et codes d'erreur :
+[TURNSOLVER.md](TURNSOLVER.md).
+
 ## Profils de filtrage
 
 Filtres, classement et limites de `config/profiles.yaml` : voir
@@ -240,7 +259,7 @@ Filtres, classement et limites de `config/profiles.yaml` : voir
 
 ## SDK 1.1 — rendu public avant la création d'un candidat
 
-Le plugin ne connaît ni l'adresse de FlareSolverr ni ses limites : il remet au
+Le plugin ne connaît ni l'adresse du solver ni ses limites : il remet au
 bridge la réponse HTTP qu'il a reçue, si elle a besoin de JavaScript.
 
 ```python
@@ -301,16 +320,15 @@ Signatures (asynchrones) :
 
 | `RenderFailure` | Sens |
 |---|---|
-| `disabled` | FlareSolverr non configuré |
+| `disabled` | solver non configuré (`SOLVER_ENABLED`) |
 | `instance_denied` | `allow_render` absent, ou instance rechargée |
 | `destination_denied` | hors des domaines de l'instance, adresse interne, port, paramètre sensible |
-| `unsafe_egress` | le rendu n'est pas passé par le filtre du bridge : résultat jeté |
 | `not_html`, `too_large` | la réponse directe ou le DOM ne convient pas |
 | `http_error` | la page a répondu autre chose que 200 (`source_status`) |
 | `human_verification` | vérification humaine : lever `InteractionRequired` |
 | `authentication_required` | page de connexion, ou réponse obtenue avec des cookies |
 | `rate_limited` | 429 ; respecter `retry_after` |
-| `unavailable`, `timeout`, `invalid_response` | le service de rendu ou le chargement a échoué |
+| `unavailable`, `timeout`, `invalid_response` | le solver ou le chargement a échoué, ou la page n'a pas été exécutée |
 
 Le bridge retient la cause : une recherche dont le rendu a échoué n'est ni
 comptée ni gardée comme « aucun résultat ». Les pages qu'un plugin désigne avec
@@ -336,7 +354,7 @@ GET anonyme de la page connue, signature positive de la coquille pour cette
 édition, `capability(page.url)` puis `render(page)` avec l'objet reçu, et
 résultat accepté seulement s'il décrit la même édition à la même révision. Un
 seul rendu par tentative. L'instance peut limiter le rendu à ces pages
-(`render_pages`, voir [FLARESOLVERR.md](FLARESOLVERR.md#restreindre-le-rendu-à-des-pages-désignées)).
+(`render_pages`, voir [TURNSOLVER.md](TURNSOLVER.md#droits-dune-instance)).
 
 Voir le plugin exécutable `examples/providers/example_render/` (catalogue
 synthétique, API JSON directe ou HTML avec marqueur JS et repli central).

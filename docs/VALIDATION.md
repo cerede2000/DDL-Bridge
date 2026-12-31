@@ -170,7 +170,7 @@ Trois niveaux, à ne pas confondre. Détail : [AUDIT-0.8.1.md](AUDIT-0.8.1.md).
 **FlareSolverr** : essayé avec la 3.5.2 et des pages synthétiques, pas sur un
 site réel ni avec votre instance. La boucle locale de son conteneur, les
 adresses `169.254` écrites telles quelles et l'UDP de WebRTC échappent au filtre
-(voir [FLARESOLVERR.md](FLARESOLVERR.md#ce-que-le-filtre-ne-couvre-pas)). Un
+(remplacé par turnsolver en 0.10.0 : [TURNSOLVER.md](TURNSOLVER.md)). Un
 refus que seul le navigateur voit (403 sans marque dans la page) n'est pas
 reconnu.
 

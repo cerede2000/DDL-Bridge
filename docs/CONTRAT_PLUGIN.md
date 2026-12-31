@@ -1,5 +1,12 @@
 # Contrat pour l'agent d'un plugin : rendu et reprise sur la même page
 
+> **0.10.0 (SDK 2.0).** turnsolver remplace FlareSolverr. `context.renderer`
+> reste valable et délègue à `context.solver`. Deux différences pratiques : le
+> JavaScript d'une page n'est exécuté que derrière un écran de vérification
+> (sinon `unavailable`, `javascript_non_execute`), et un tel écran est confié au
+> solver au lieu d'être refusé. `render_turnstile_test` n'a plus d'effet. Détail :
+> [TURNSOLVER.md](TURNSOLVER.md).
+
 Noyau : DDL Bridge **0.8.1**, SDK **`1.2`**. Aucune signature du SDK n'a changé
 depuis la 0.4.0 ; la 1.2 ajoute trois valeurs de `capabilities`, `context.debrid`
 et `Candidate.kind`. Un plugin 1.0 ou 1.1 n'a rien à changer.
@@ -120,7 +127,7 @@ Dans `resolve(release, candidate)`, et dans cet ordre :
    édition, au même chemin. Sinon `EXTERNAL` (`signature_absente`).
 4. `await self.context.renderer.capability(page.url)`, puis, si `allowed`,
    `await self.context.renderer.render(page)` avec l'objet `Fetched` d'origine.
-   Un seul rendu par tentative, aucune boucle, aucun appel à FlareSolverr.
+   Un seul rendu par tentative, aucune boucle, aucun appel direct à turnsolver.
 5. N'accepter le résultat que si `ok`, même origine et même chemin, marqueur
    absent du HTML initial, même édition, révision, saison, épisode et type. Sinon
    `ERROR` (`contrat_modifie`) : aucune substitution d'édition ni de miroir.
@@ -201,7 +208,6 @@ class OperationSignal(BaseModel):
   allow_render: true
   render_pages: ["https://domaine.example/intermediaire/"]
   render_wait_seconds: 2
-  # render_turnstile_test: true   # recette contrôlée avec les clés d'essai seulement
   config: {}                      # selon votre modèle
 ```
 
@@ -211,14 +217,14 @@ Le plugin ne lit ni n'impose ces réglages. Déclarez dans le manifeste ou dans
 ## Essais attendus du plugin
 
 Avec le vrai registre et un faux navigateur **annoncé comme simulé**, puis avec
-un vrai FlareSolverr : rendu appelé seulement après la signature ; direct et
+un vrai turnsolver : rendu appelé seulement après la signature ; direct et
 page protégée sans rendu ; 302 vers 404 distinct d'une vérification humaine ;
 grille vide ; 429 avec `Retry-After` ; édition ou révision changée ; miroir sain
 conservé quand un autre échoue ; aucun second envoi après une réponse perdue.
 
 ## Limites
 
-- Aucune vérification humaine réelle n'est automatisée.
+- Le plugin ne résout aucun défi : seul turnsolver en traite.
 - Le navigateur n'a ni session ni cookie : une page privée ne se rend pas.
 - `render_pages` contrôle la page demandée et la page d'arrivée, pas les
   redirections intermédiaires d'un même domaine.

@@ -250,7 +250,7 @@ timeout_seconds: 15
   `FLARESOLVERR_URL=http://flaresolverr:8191/v1`, un réseau Docker commun aux
   deux conteneurs, aucun port à publier. Le bridge impose son filtre au
   navigateur ; déclarez tous les domaines dont la page a besoin, les autres sont
-  refusés. Détails : [FLARESOLVERR.md](FLARESOLVERR.md).
+  refusés. Depuis la 0.10.0, voir [TURNSOLVER.md](TURNSOLVER.md).
 - Recette sans secret, sans RDT ni téléchargement :
 
 ```bash

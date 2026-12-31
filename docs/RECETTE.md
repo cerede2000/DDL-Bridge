@@ -1,6 +1,6 @@
 # Recette historique 0.4.0 depuis Cockpit
 
-Pour la version actuelle, voir [Recette 0.5.0](RECETTE-0.5.0.md).
+Pour la version actuelle, voir [Recette 0.10.0](RECETTE-0.10.0.md).
 Cette procédure est conservée pour l’image 0.4.0 et le retour arrière.
 
 Pile `/server/stacks/ddlbridge/compose.yml`, service `ddl-bridge`, sans `.env`.
@@ -115,7 +115,7 @@ docker compose exec ddl-bridge ddl-bridge renderer-test
 Six lignes `ok` (dns, connexion, api, filtre, rendu, javascript), puis la liste
 `rendu autorisé` avec les domaines de chaque fournisseur. Elle doit nommer les
 vôtres et aucun autre. Si seule `filtre` échoue, FlareSolverr ne joint pas le
-bridge : voir [FLARESOLVERR.md](FLARESOLVERR.md#le-filtre-réseau-imposé-au-navigateur).
+bridge.
 
 Facultatif, avec une page d'un de ces fournisseurs (même chemin que le SDK) :
 

@@ -1,5 +1,35 @@
 # Journal des versions
 
+## 0.10.0 — 2026-12-31
+
+SDK `2.0` (les plugins 1.0 à 1.3 se chargent sans changement), aucune migration
+de base. FlareSolverr est remplacé par
+[turnsolver](docs/TURNSOLVER.md) (D129).
+
+### Changements de comportement à connaître
+- `SOLVER_ENABLED`, `SOLVER_URL`, `SOLVER_TIMEOUT_MS`,
+  `SOLVER_MAX_CONCURRENCY` remplacent les `FLARESOLVERR_*`. Seul
+  `FLARESOLVERR_ENABLED` est encore lu, avec un avertissement.
+- Le profil Compose `browser` devient `solver` ; le réseau interne disparaît.
+- **Le bridge ne filtre plus le trafic du navigateur** et turnsolver ne le
+  filtre pas non plus : seules l'adresse demandée et l'adresse finale sont
+  contrôlées.
+- **Le JavaScript d'une page sans écran de vérification n'est pas exécuté** par
+  turnsolver 0.2 : le bridge répond `rendu_indisponible`.
+- Un écran de vérification est confié au solver au lieu d'être refusé. Un widget
+  posé dans une page de contenu reste une vérification humaine.
+- `render_turnstile_test` et `FLARESOLVERR_ALLOWED_HOSTS` n'ont plus d'effet.
+
+### Ajouté
+- SDK 2.0 : `context.solver` (`render`, `render_capability`, `resolve_link`,
+  `turnstile_token`, `addon_call`), `SolverError`, `ResolvedLink`,
+  `TurnsolverResponse`. `context.renderer` y délègue.
+- Service `turnsolver` dans Compose (profil `solver`) et
+  `lab/turnsolver_test.sh`.
+
+### Retiré
+- Client FlareSolverr et proxy filtrant du navigateur.
+
 ## 0.9.0 — 2026-12-30 (candidate, image `sha-8e66c25`)
 
 SDK `1.3` (les plugins 1.0 à 1.2 fonctionnent sans changement), aucune migration
@@ -159,7 +189,7 @@ SDK inchangé (`1.1`) : aucun plugin à adapter.
 
 ### Ajouté
 - Réglages d'instance facultatifs `render_pages`, `render_wait_seconds`,
-  `render_turnstile_test` ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+  `render_turnstile_test` (guide FlareSolverr, retiré en 0.10.0).
 - Exemple `examples/providers/recette_coquille` et essai de bout en bout
   `lab/recette_test.sh` (cinq faux sites, vrai FlareSolverr, double de RDT).
 - Journal corrélé par édition : résolution, rendu et remise.
@@ -204,7 +234,7 @@ Image `sha-eae918b`, digest
 ### Ajouté
 - **FlareSolverr existant** : domaines déduits des fournisseurs qui ont
   `allow_render`, état en console, commandes `ddl-bridge renderer-test` et
-  `ddl-bridge render-check` ([docs/FLARESOLVERR.md](docs/FLARESOLVERR.md)).
+  `ddl-bridge render-check` (guide FlareSolverr, retiré en 0.10.0).
 - **Filtre réseau du navigateur** : à chaque rendu, le bridge impose à
   FlareSolverr son propre proxy, limité aux domaines du fournisseur ; un résultat
   qui n'y est pas passé est jeté.
