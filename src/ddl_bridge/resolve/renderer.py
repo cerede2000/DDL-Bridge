@@ -291,6 +291,19 @@ class RenderService:
         self.verifications: dict[tuple[str, str], float] = {}  # (instance, hôte) → fin
         self.last_check: dict[str, Any] | None = None
 
+    async def negotiate(self) -> None:
+        if self.backend is None:
+            return
+        new = await self.backend.negotiate_concurrency()
+        if new is None:
+            log.warning("turnsolver : max_browsers indisponible, concurrence par défaut")
+            return
+        self._lanes = asyncio.Queue()
+        for lane in range(new):
+            self._lanes.put_nowait(lane)
+        self._side = asyncio.Semaphore(max(1, new - 1))
+        log.info("turnsolver : concurrence ajustée à %d (max_browsers)", new)
+
     @property
     def enabled(self) -> bool:
         return self.backend is not None

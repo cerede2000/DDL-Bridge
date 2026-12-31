@@ -305,6 +305,17 @@ class TurnsolverClient:
             raise SolverError("contrat_non_respecte", 200)
         return data
 
+    async def negotiate_concurrency(self) -> int | None:
+        try:
+            announced = (await self.health()).get("max_browsers")
+        except SolverError:
+            return None
+        if type(announced) is not int or announced < 1:
+            return None
+        self.concurrency = min(announced, 16)
+        self.http.limiter = DomainLimiter(self.concurrency + 1)
+        return self.concurrency
+
 
 def _web_url(url: str) -> bool:
     if len(url) > MAX_URL:

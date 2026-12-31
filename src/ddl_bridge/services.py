@@ -748,6 +748,7 @@ class Services:
             log.warning("webhook : HTTP %d", response.status)
 
     async def start(self) -> None:
+        await self.renderer.negotiate()
         await self.registry.start()
         if self.capabilities is not None:
             self._tasks.append(asyncio.create_task(self.capabilities.run_forever(self._stop)))

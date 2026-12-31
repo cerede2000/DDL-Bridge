@@ -130,6 +130,7 @@ class Settings(BaseModel):
     solver_enabled: bool = False
     solver_url: str = "http://turnsolver:8191"
     solver_timeout_ms: int = Field(60000, ge=1, le=180000)  # un rendu
+    # Repli si turnsolver ne signale pas ``max_browsers``.
     solver_max_concurrency: int = Field(2, ge=1, le=16)
 
     # Stream : hébergeurs débloqués à la lecture, avec une clé AllDebrid propre
