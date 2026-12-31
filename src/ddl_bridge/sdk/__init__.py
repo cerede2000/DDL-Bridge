@@ -53,6 +53,7 @@ from ddl_bridge.sdk.provider import (
     ProviderOperationError,
 )
 from ddl_bridge.sdk.rendering import PageRenderer, RenderCapability, RenderFailure, RenderResult
+from ddl_bridge.sdk.solver import ResolvedLink, SolverError, SolverService, TurnsolverResponse
 
 __all__ = [
     "SDK_VERSION",
@@ -86,9 +87,13 @@ __all__ = [
     "RenderResult",
     "Resolution",
     "ResolutionState",
+    "ResolvedLink",
     "SafeHttp",
     "SearchOutcome",
     "SearchQuery",
+    "SolverError",
+    "SolverService",
+    "TurnsolverResponse",
     "canonical_value",
     "contradiction",
     "dotted",

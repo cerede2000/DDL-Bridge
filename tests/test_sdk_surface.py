@@ -1,4 +1,4 @@
-"""La surface publique du SDK 1.3 : importable, documentée, sans rupture."""
+"""La surface publique du SDK 2.0 : importable, documentée, sans rupture."""
 
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ NEW_IN_1_3 = """
     ParsedRelease canonical_value dotted has_french_audio metadata_languages normalize_title
     parse_episode parse_release parse_size release_from_name title_key
 """
+NEW_IN_2_0 = "ResolvedLink SolverError SolverService TurnsolverResponse"
 
 
 def test_nothing_was_removed_and_every_export_exists():
-    assert set(SDK_1_2.split()) | set(NEW_IN_1_3.split()) == set(sdk.__all__)
+    published = SDK_1_2.split() + NEW_IN_1_3.split() + NEW_IN_2_0.split()
+    assert set(published) == set(sdk.__all__)
     for name in sdk.__all__:
         assert getattr(sdk, name) is not None
 

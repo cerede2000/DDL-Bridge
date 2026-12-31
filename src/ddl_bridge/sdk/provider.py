@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from ddl_bridge.net.http import SafeHttp
     from ddl_bridge.sdk.debrid import DebridInspector
     from ddl_bridge.sdk.rendering import PageRenderer
+    from ddl_bridge.sdk.solver import SolverService
 
 
 class ProviderError(Exception):
@@ -64,6 +65,7 @@ class ProviderContext:
     logger: logging.Logger
     renderer: PageRenderer | None = None  # SDK 1.1; four positional args remain valid
     debrid: DebridInspector | None = None  # SDK 1.2 draft; disabled until bound by the core
+    solver: SolverService | None = None  # SDK 2.0 ; None sans turnsolver configuré
 
 
 class NoConfig(BaseModel):
@@ -80,6 +82,7 @@ class Provider(ABC):
         self.http = context.http
         self.log = context.logger
         self.renderer = context.renderer
+        self.solver = context.solver
 
     async def initialize(self) -> None:
         """Appelé une fois au démarrage."""
