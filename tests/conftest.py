@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import http.client
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -226,24 +224,6 @@ def make_settings(tmp_path, **overrides) -> Settings:
     }
     values.update(overrides)
     return Settings(**values)
-
-
-def browse_through(body: dict) -> bytes:
-    """Ce que fait le navigateur de FlareSolverr : demander la page au filtre
-    que le bridge lui impose. Les doubles s'en servent pour passer par le vrai."""
-    proxy = urlsplit(body["proxy"]["url"])
-    client = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=5)
-    try:
-        target = body["url"]
-        if target.startswith("https://"):
-            client.request("CONNECT", f"{urlsplit(target).hostname}:443")
-        else:
-            client.request("GET", target)
-        return client.getresponse().read()
-    except (OSError, http.client.HTTPException):
-        return b""
-    finally:
-        client.close()
 
 
 def catalog_provider(tmp_path, releases, name="catalogue", **extra) -> dict:

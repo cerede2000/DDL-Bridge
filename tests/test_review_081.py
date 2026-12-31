@@ -491,7 +491,7 @@ async def renderer(monkeypatch):
     from ddl_bridge.net.http import DomainLimiter
     from ddl_bridge.net.safety import HostPolicy
     from ddl_bridge.resolve.renderer import RenderRules, RenderService
-    from test_render_policy import Browser
+    from test_render_policy import INTERSTITIAL, Solver
 
     async def resolve(*args):
         return ["93.184.216.34"]
@@ -499,22 +499,12 @@ async def renderer(monkeypatch):
     monkeypatch.setattr(safety, "resolve_host", resolve)
     services = []
 
-    class Asking(Browser):
-        """La page demande un service de vérification humaine."""
-
-        async def request(self, url, budget, grace=5.0, proxy="", **extra):
-            found = await super().request(url, budget, grace, proxy, **extra)
-            for lease in self.service.proxy._leases.values():
-                lease.denied["client-api.arkoselabs.com"] += 1
-            return found
-
-    def build(browser=None):
-        browser = browser or Asking()
-        service = RenderService(browser, proxy_host="127.0.0.1", limiter=DomainLimiter())
-        browser.service = service
+    def build():
+        solver = Solver(INTERSTITIAL)  # la vérification n'est pas passée
+        service = RenderService(solver, limiter=DomainLimiter())
         services.append(service)
         rules = RenderRules(("https://recette.example/inter/",))
-        return service.scoped("recette", HostPolicy(("recette.example",)), True, rules), browser
+        return service.scoped("recette", HostPolicy(("recette.example",)), True, rules), solver
 
     yield build
     for service in services:
@@ -525,24 +515,12 @@ async def test_a_page_that_asks_for_a_human_is_refused_then_left_alone(renderer)
     from ddl_bridge.sdk import RenderFailure
     from test_render_policy import fetched
 
-    scoped, browser = renderer()
+    scoped, solver = renderer()
     first = await scoped.render(fetched())
     assert first.failure is RenderFailure.HUMAN_VERIFICATION and not first.content
     again = await scoped.render(fetched("https://recette.example/inter/b"))
     assert again.failure is RenderFailure.HUMAN_VERIFICATION
-    assert len(browser.calls) == 1
-
-
-@pytest.mark.parametrize(
-    "host",
-    ["client-api.arkoselabs.com", "static.geetest.com", "geo.captcha-delivery.com"],
-)
-async def test_other_verification_services_are_not_loaded(renderer, host):
-    from ddl_bridge.net.safety import HostPolicy
-
-    scoped, _ = renderer()
-    scoped.policy = HostPolicy(("recette.example", host))
-    assert not scoped._filter_allows(host)
+    assert len(solver.calls) == 1
 
 
 # -- revue indépendante de la 0.8.1 -----------------------------------------

@@ -1,204 +1,50 @@
-"""Défauts relevés par la revue de sécurité du rendu filtré.
+"""Isolation du rendu : le bridge ne parle qu'à turnsolver.
 
-Chaque essai passe par le vrai filtre, sur des connexions locales ; seul
-FlareSolverr est remplacé par ce que son navigateur ferait.
+Il n'ouvre aucun port pour son navigateur, n'a aucune connexion avec lui et
+recontrôle tout ce que le service rapporte. Le double tient la place du client
+turnsolver.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from conftest import start_server
-from ddl_bridge.net import safety
 from ddl_bridge.net.http import DomainLimiter, Fetched, SafeHttp
 from ddl_bridge.net.safety import HostPolicy
-from ddl_bridge.resolve import render_proxy
-from ddl_bridge.resolve.render_proxy import CHECK_HOST, Lease
-from ddl_bridge.resolve.renderer import Outcome, RenderService, Verdict
-from ddl_bridge.sdk import RenderFailure
+from ddl_bridge.resolve.renderer import RenderService
+from ddl_bridge.resolve.solver_client import TurnsolverClient
+from ddl_bridge.sdk import RenderFailure, SolverError, TurnsolverResponse
 
 
-class Browser:
-    """Tient la place de FlareSolverr : ``during`` joue le navigateur."""
+class Solver:
+    """Tient la place du client turnsolver : ``during`` joue le service."""
 
-    host, port, timeout_ms, concurrency = "127.0.0.1", 1, 3000, 1
+    host, port, timeout_ms, concurrency = "solver.example", 8191, 3000, 1
 
-    def __init__(self, during: Callable[[str], Awaitable[Outcome | None]]) -> None:
+    def __init__(self, during: Callable[[], Awaitable[TurnsolverResponse | None]]) -> None:
         self.during = during
-        self.proxies: list[str] = []
 
-    async def request(self, url, budget, grace=5.0, proxy=""):
-        self.proxies.append(proxy)
-        return await self.during(proxy) or Outcome(Verdict.OK, url=url, html="<p>ok</p>")
+    async def request_get(self, url, **options):
+        answer = await self.during()
+        return answer or TurnsolverResponse(
+            url=url, status=200, html="<p>ok</p>", challenge_solved=True
+        )
 
     async def close(self) -> None:
         pass
 
 
-def service_with(during) -> RenderService:
-    return RenderService(Browser(during), proxy_host="127.0.0.1", limiter=DomainLimiter())
+async def nothing() -> None:
+    return None
 
 
-def allow(host: str) -> Lease:
-    return Lease(
-        allows=lambda name: name == host,
-        private_hosts=frozenset({"127.0.0.1"}),
-        check_page=b"ok",
-        ports=frozenset(range(1, 65536)),
-    )
-
-
-async def send(proxy: str, request: bytes, source: str = "127.0.0.1") -> bytes:
-    """La réponse du filtre, ou rien s'il a fermé ou n'écoute plus."""
-    target = urlsplit(proxy)
-    try:
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", target.port, local_addr=(source, 0)
-        )
-    except OSError:
-        return b""
-    try:
-        writer.write(request)
-        await writer.drain()
-        return await asyncio.wait_for(reader.read(), 5)
-    except (OSError, TimeoutError):
-        return b""
-    finally:
-        writer.close()
-
-
-def get(url: str) -> bytes:
-    return f"GET {url} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
-
-
-CHECK = get(f"http://{CHECK_HOST}/")
-
-
-async def render_once(service: RenderService, lease: Lease) -> Outcome:
-    lane = await service.take_lane(5)
-    return await service.through_filter(lane, lease, "http://site.test/", 3000, 1.0)
-
-
-async def test_a_browser_left_behind_gets_nothing_from_the_next_render():
-    """FlareSolverr peut garder un navigateur après la réponse attendue : il ne
-    doit pas hériter des droits de l'instance suivante."""
-    replies: list[bytes] = []
-
-    async def during(proxy):
-        if len(browser.proxies) == 2:  # le premier navigateur vit encore
-            replies.append(await send(browser.proxies[0], CHECK))
-            replies.append(await send(browser.proxies[1], CHECK))
-
-    service = service_with(during)
-    browser = service.backend
-    try:
-        await render_once(service, allow("a.test"))
-        second = allow("b.test")
-        await render_once(service, second)
-    finally:
-        await service.close()
-    old, new = replies
-    assert b" 200 " not in old.split(b"\r\n")[0]
-    assert b" 200 " in new.split(b"\r\n")[0]
-
-
-async def test_strangers_cannot_take_the_connections_of_a_render():
-    replies: list[bytes] = []
-
-    async def during(proxy):
-        port = urlsplit(proxy).port
-        idle = [
-            await asyncio.open_connection("127.0.0.1", port, local_addr=("127.0.0.2", 0))
-            for _ in range(render_proxy.MAX_CONNECTIONS + 8)
-        ]
-        await asyncio.sleep(0.1)
-        replies.append(await send(proxy, CHECK))
-        for _, writer in idle:
-            writer.close()
-
-    service = service_with(during)
-    try:
-        await render_once(service, allow("a.test"))
-    finally:
-        await service.close()
-    assert replies[0].startswith(b"HTTP/1.1 200 ")
-
-
-async def test_nothing_is_opened_once_the_render_is_over(monkeypatch):
-    received: list[bytes] = []
-    resolving, resume = asyncio.Event(), asyncio.Event()
-
-    async def serve(reader, writer):
-        received.append(await reader.read(1024))
-        writer.close()
-
-    site = await asyncio.start_server(serve, "127.0.0.1", 0)
-    port = site.sockets[0].getsockname()[1]
-    original = safety.resolve_host
-
-    async def resolve(host, number):
-        if host != "lent.test":
-            return await original(host, number)
-        resolving.set()
-        await resume.wait()
-        return ["127.0.0.1"]
-
-    monkeypatch.setattr(safety, "resolve_host", resolve)
-    pending: list[asyncio.Task] = []
-
-    async def during(proxy):
-        pending.append(asyncio.create_task(send(proxy, get(f"http://lent.test:{port}/"))))
-        await resolving.wait()
-
-    service = service_with(during)
-    try:
-        lease = allow("lent.test")
-        lease.private_hosts = frozenset({"lent.test"})
-        await render_once(service, lease)
-        resume.set()
-        await asyncio.gather(*pending)
-        await asyncio.sleep(0.1)
-    finally:
-        await service.close()
-        site.close()
-    assert received == []
-
-
-async def test_past_its_byte_budget_a_render_gets_no_new_connection(monkeypatch):
-    monkeypatch.setattr(render_proxy, "MAX_LEASE_BYTES", 64)
-    replies: list[bytes] = []
-
-    async def during(proxy):
-        lease_filler = get(f"http://{CHECK_HOST}/" + "x" * 100)
-        await send(proxy, lease_filler)
-        replies.append(await send(proxy, CHECK))
-
-    service = service_with(during)
-    try:
-        await render_once(service, allow("a.test"))
-    finally:
-        await service.close()
-    assert replies[0].startswith(b"HTTP/1.1 403 ")
-
-
-async def test_shutdown_does_not_wait_for_a_render():
-    started = asyncio.Event()
-
-    async def during(proxy):
-        started.set()
-        await asyncio.sleep(30)
-
-    service = service_with(during)
-    render = asyncio.create_task(render_once(service, allow("a.test")))
-    await started.wait()
-    await asyncio.wait_for(service.close(), 2)
-    outcome = await asyncio.wait_for(render, 2)
-    assert outcome.verdict is Verdict.UNAVAILABLE
+def service_with(during=nothing) -> RenderService:
+    return RenderService(Solver(during), limiter=DomainLimiter())
 
 
 def scoped(service: RenderService, *domains: str, private=("127.0.0.1",)):
@@ -210,43 +56,108 @@ def page(url: str) -> Fetched:
     return Fetched(200, url, headers, b"<noscript>JavaScript</noscript>", anonymous_get=True)
 
 
-async def test_a_final_address_the_filter_never_saw_is_discarded():
-    """Chromium ne passe par aucun proxy vers la boucle locale : une page qui y
-    renvoie rapporterait le contenu de la machine de FlareSolverr."""
+async def test_the_bridge_only_talks_to_turnsolver(monkeypatch):
+    """Ni port d'écoute pour le navigateur, ni requête du rendu vers la source :
+    seul le service est appelé, sur sa propre adresse."""
+    asked: list[tuple[str, str]] = []
 
-    async def during(proxy):
-        await send(proxy, get("http://127.0.0.1/page"))
-        return Outcome(Verdict.OK, url="http://localhost/interne", html="<p>interne</p>")
+    def answering(name: str, payload: bytes):
+        from http.server import BaseHTTPRequestHandler
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                asked.append((name, self.path))
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST
+
+        return Handler
+
+    async def no_server(*args, **kwargs):
+        raise AssertionError("le rendu n'ouvre aucun port")
+
+    site, site_url = start_server(answering("source", b""))
+    answer = (
+        b'{"status":"ok","message":"Challenge solved!",'
+        b'"solution":{"url":"%s/page","status":200,"response":"<p>ok</p>"}}'
+    ) % site_url.encode()
+    api, api_url = start_server(answering("turnsolver", answer))
+    monkeypatch.setattr(asyncio, "start_server", no_server)
+    service = RenderService(TurnsolverClient(api_url), limiter=DomainLimiter())
+    try:
+        result = await scoped(service).render(page(f"{site_url}/page"))
+    finally:
+        await service.close()
+        for server in (site, api):
+            server.shutdown()
+            server.server_close()
+    assert result.ok and result.text() == "<p>ok</p>"
+    assert asked == [("turnsolver", "/v1")]
+
+
+async def test_shutdown_does_not_wait_for_a_render():
+    started = asyncio.Event()
+
+    async def during():
+        started.set()
+        await asyncio.sleep(30)
+
+    service = service_with(during)
+    render = asyncio.create_task(scoped(service).render(page("http://127.0.0.1/page")))
+    await started.wait()
+    await asyncio.wait_for(service.close(), 2)
+    result = await asyncio.wait_for(render, 2)
+    assert result.failure is RenderFailure.UNAVAILABLE
+
+
+async def test_an_undeclared_internal_final_address_is_discarded():
+    """turnsolver ne filtre pas son réseau : le bridge recontrôle l'adresse finale."""
+
+    async def during():
+        return TurnsolverResponse(
+            url="http://localhost/interne",
+            status=200,
+            html="<p>interne</p>",
+            challenge_solved=True,
+        )
 
     service = service_with(during)
     try:
-        renderer = scoped(service, private=("127.0.0.1", "localhost"))
+        renderer = scoped(service, "localhost")
         result = await renderer.render(page("http://127.0.0.1/page"))
     finally:
         await service.close()
-    assert result.failure is RenderFailure.UNSAFE_EGRESS
+    assert result.failure is RenderFailure.DESTINATION_DENIED
     assert result.content == b""
 
 
-@pytest.mark.parametrize("loaded", [True, False])
-async def test_a_page_that_hangs_does_not_suspend_the_service(loaded):
-    """La page demandée au filtre prouve que le service marche : son silence
-    n'est alors que celui de la page."""
-
-    async def during(proxy):
-        if loaded:
-            await send(proxy, get("http://127.0.0.1/page"))
-        return Outcome(Verdict.TIMEOUT, "service_sans_reponse")
+@pytest.mark.parametrize(
+    ("reason", "failure", "circuit"),
+    [
+        ("delai_du_navigateur", RenderFailure.TIMEOUT, "closed"),  # la page
+        ("service_sans_reponse", RenderFailure.TIMEOUT, "open"),  # le service
+    ],
+)
+async def test_a_page_that_hangs_does_not_suspend_the_service(reason, failure, circuit):
+    async def during():
+        raise SolverError(reason)
 
     service = service_with(during)
     try:
         renderer = scoped(service)
-        for _ in range(4):
+        for _ in range(3):
             result = await renderer.render(page("http://127.0.0.1/page"))
     finally:
         await service.close()
-    assert result.failure is (RenderFailure.TIMEOUT if loaded else RenderFailure.UNAVAILABLE)
-    assert service.breaker.state("flaresolverr")["state"] == ("closed" if loaded else "open")
+    assert result.failure is failure
+    assert service.breaker.state("solver")["state"] == circuit
 
 
 @pytest.mark.parametrize(
@@ -259,7 +170,7 @@ async def test_a_page_that_hangs_does_not_suspend_the_service(loaded):
     ],
 )
 async def test_an_address_carrying_a_secret_stays_in_the_bridge(url):
-    service = service_with(lambda proxy: None)
+    service = service_with()
     try:
         assert not scoped(service).allows(url)
     finally:
@@ -267,7 +178,7 @@ async def test_an_address_carrying_a_secret_stays_in_the_bridge(url):
 
 
 async def test_a_hostile_name_is_a_refusal_not_an_error():
-    service = service_with(lambda proxy: None)
+    service = service_with()
     try:
         renderer = scoped(service, "example.test")
         allowed = await renderer.capability(f"http://{'a' * 70}.example.test/")

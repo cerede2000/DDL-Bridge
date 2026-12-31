@@ -1,10 +1,9 @@
 """La recette des cinq faux sites à travers le vrai registre, le vrai moteur, la
 vraie remise et le double RDT.
 
-Ici FlareSolverr est un DOUBLE : il passe par le vrai filtre puis fabrique le DOM
-que le script de la page produirait. Ce module prouve la logique du bridge et du
-fournisseur, pas l'exécution de JavaScript : celle-là est prouvée par
-``lab/recette_test.sh``, avec le vrai conteneur.
+Ici turnsolver est un DOUBLE : il lit la page puis fabrique le DOM que son
+script produirait. Ce module prouve la logique du bridge et du fournisseur, pas
+l'exécution de JavaScript (voir docs/TURNSOLVER.md).
 """
 
 from __future__ import annotations
@@ -14,13 +13,14 @@ import importlib.util
 import logging
 import shutil
 import threading
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
-from conftest import browse_through, make_settings
-from ddl_bridge.resolve.renderer import Outcome, Verdict
+from conftest import make_settings
+from ddl_bridge.sdk import TurnsolverResponse
 
 ROOT = Path(__file__).parents[1]
 EXAMPLE = ROOT / "examples/providers/recette_coquille"
@@ -41,34 +41,33 @@ def web():
     server.server_close()
 
 
-class SimulatedBrowser:
-    """SIMULÉ : demande la page au filtre, puis écrit ce que son script écrirait."""
+class SimulatedSolver:
+    """SIMULÉ : lit la page, puis écrit ce que son script écrirait."""
 
     host, port, timeout_ms, concurrency = "127.0.0.1", 1, 20000, 1
 
     def __init__(self) -> None:
         self.urls: list[str] = []
 
-    async def request(self, url, budget, grace=5.0, proxy="", **extra):
+    async def request_get(self, url, **options):
         self.urls.append(url)
-        body = await asyncio.to_thread(browse_through, {"url": url, "proxy": {"url": proxy}})
-        html = body.decode()
+
+        def fetch() -> str:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return response.read().decode()
+
+        html = await asyncio.to_thread(fetch)
         _, site, _, ref = urlsplit(url).path.split("/")
         episode = int(ref.rsplit("e", 1)[1])
         behaviour = next(b for e, s, b in sites.occurrences() if (e, s) == (episode, site))
         behaviour = sites.Handler.changed.get((site, episode), behaviour)
-        revision = 2 if behaviour == "drift" else 1
-        token = f' data-turnstile="{sites.TEST_TOKEN}"' if behaviour == "turnstile" else ""
-        inside = (
-            '<table id="liens"></table>'
-            if behaviour == "empty"
-            else f'<a id="destination" href="{sites.destination(episode)}">lien</a>'
+        block = sites.rendered(episode, behaviour)
+        return TurnsolverResponse(
+            url=url,
+            status=200,
+            html=html.replace("</body>", block + "</body>"),
+            challenge_solved=True,
         )
-        block = (
-            f'<div data-rendered="rendu-js" data-edition="{ref}" data-revision="{revision}" '
-            f'data-season="1" data-episode="{episode}" data-type="episode"{token}>{inside}</div>'
-        )
-        return Outcome(Verdict.OK, url=url, html=html.replace("</body>", block + "</body>"))
 
     async def close(self) -> None:
         pass
@@ -88,7 +87,6 @@ async def recette(bridge_factory, tmp_path, web, rdt):
             "allow_render": True,
             "render_pages": [f"{web}/{name}/p/"],
             "render_wait_seconds": 1,
-            "render_turnstile_test": True,
             "config": {"base_url": f"{web}/{name}"},
         }
         for name in sites.SITES
@@ -104,13 +102,12 @@ async def recette(bridge_factory, tmp_path, web, rdt):
             rdt_password="secret-rdt",
             rdt_debrid_provider="alldebrid",
             rdt_supported_hosters=(sites.HOSTER,),
-            flaresolverr_enabled=True,
-            flaresolverr_url="http://127.0.0.1:1/v1",
-            flaresolverr_proxy_host="127.0.0.1",
+            solver_enabled=True,
+            solver_url="http://127.0.0.1:1",
             qualify_budget_seconds=60,
             max_qualify=100,
         )
-        bridge.browser = bridge.services.renderer.backend = SimulatedBrowser()
+        bridge.browser = bridge.services.renderer.backend = SimulatedSolver()
         return bridge
 
     return build
@@ -139,7 +136,9 @@ async def deliver(bridge, post: str, *, rounds: int = 8) -> str:
     return state
 
 
-USABLE = {1, 2, 4, 5, 6, 7, *range(12, 34)}
+# L'édition 6 n'existe que derrière un widget Turnstile : turnsolver ne passe que
+# les écrans de vérification.
+USABLE = {1, 2, 4, 5, 7, *range(12, 34)}
 
 
 async def test_references_are_deduplicated_and_every_failure_has_a_reason(recette):
@@ -159,7 +158,8 @@ async def test_references_are_deduplicated_and_every_failure_has_a_reason(recett
         }
         for episode in set(range(1, 34)) - USABLE
     }
-    assert set(reasons) == {3, 8, 9, 10, 11}
+    assert set(reasons) == {3, 6, 8, 9, 10, 11}
+    assert not any(u.endswith("s2/p/stick-s01e06") for u in bridge.browser.urls)
     rows = bridge.services.db.fetchall("SELECT payload FROM resolutions")
     details = {r["payload"].split('"detail":"')[1].split('"')[0] for r in rows}
     assert {"grille_vide", "contrat_modifie", "http_404"} <= details

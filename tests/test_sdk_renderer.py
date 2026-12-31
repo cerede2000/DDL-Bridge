@@ -7,7 +7,6 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -41,10 +40,9 @@ async def configured(bridge_factory, tmp_path, monkeypatch):
 
     async def build(**overrides):
         settings = dict(
-            flaresolverr_enabled=True,
-            flaresolverr_proxy_host="127.0.0.1",
-            flaresolverr_allowed_hosts=("catalog.example",),
-            flaresolverr_timeout_ms=70,
+            solver_enabled=True,
+            solver_timeout_ms=70,
+            solver_max_concurrency=1,
             circuit_cooldown_seconds=0,
         )
         settings.update(overrides)
@@ -73,12 +71,16 @@ async def configured(bridge_factory, tmp_path, monkeypatch):
     return build
 
 
-def declare_visit(services, request) -> None:
-    """Ce double ne fait passer aucun trafic : il déclare au filtre la page
-    demandée, comme le ferait un navigateur qui l'emprunte."""
-    host = urlsplit(json.loads(request.content)["url"]).hostname
-    for lease in services.renderer.proxy._leases.values():
-        lease.seen.add(host)
+def solved(html: str, url: str = "https://catalog.example/catalog") -> httpx.Response:
+    """Réponse ``/v1`` d'une page exécutée par le navigateur du solver."""
+    return httpx.Response(
+        200,
+        json={
+            "status": "ok",
+            "message": "Challenge solved!",
+            "solution": {"url": url, "status": 200, "response": html},
+        },
+    )
 
 
 async def stub(client, handler):
@@ -122,18 +124,7 @@ async def test_real_registry_search_direct_then_render(configured):
 
     def solver(request):
         calls.append(json.loads(request.content))
-        declare_visit(services, request)
-        return httpx.Response(
-            200,
-            json={
-                "status": "ok",
-                "solution": {
-                    "url": "https://catalog.example/catalog",
-                    "status": 200,
-                    "response": '<article data-ref="r" data-title="Film"></article>',
-                },
-            },
-        )
+        return solved('<article data-ref="r" data-title="Film"></article>')
 
     await stub(i.http, site)
     await stub(services.renderer.backend.http, solver)
@@ -143,55 +134,54 @@ async def test_real_registry_search_direct_then_render(configured):
     direct = False
     second = await services.engine.provider_results(i, q, refresh=True)
     assert second.report.ok and len(second.items) == 1
-    # Le bridge impose son filtre : la demande le désigne, sans identifiants.
+    # Ni cookie, ni session, ni proxy : l'adresse et les bornes seulement.
     assert len(calls) == 1
-    assert set(calls[0]) == {"cmd", "url", "maxTimeout", "disableMedia", "proxy"}
-    assert set(calls[0]["proxy"]) == {"url"}
+    assert set(calls[0]) == {"cmd", "url", "maxTimeout", "forceBrowser"}
     assert (await i.provider.context.renderer.capability(page().url)).allowed
     assert not (
         await services.registry.get("second").provider.context.renderer.capability(page().url)
     ).allowed
 
 
-@pytest.mark.parametrize(
-    "settings,expected",
-    [
-        ({"flaresolverr_enabled": False}, RenderFailure.DISABLED),
-        # Restriction globale facultative : elle ne fait que réduire.
-        ({"flaresolverr_allowed_hosts": ("other.example",)}, RenderFailure.DESTINATION_DENIED),
-    ],
-)
-async def test_refused_config(configured, settings, expected):
-    b = await configured(**settings)
-    renderer = b.services.registry.get("first").provider.context.renderer
-    assert (await renderer.render(page())).failure == expected
+async def test_disabled_solver_refuses_the_render(configured):
+    b = await configured(solver_enabled=False)
+    context = b.services.registry.get("first").provider.context
+    assert context.solver is None
+    assert (await context.renderer.render(page())).failure == RenderFailure.DISABLED
 
 
-async def test_wider_global_restriction_is_narrowed_per_instance(configured):
-    """Une restriction plus large que l'instance n'ouvre rien : le filtre de
-    chaque rendu n'admet que les domaines de cette instance."""
-    b = await configured(flaresolverr_allowed_hosts=("catalog.example", "other.example"))
-    renderer = b.services.registry.get("first").renderer
-    assert (await renderer.capability(page().url)).allowed
-    assert not (await renderer.capability("https://other.example/")).allowed
-    assert not renderer._filter_allows("other.example")
+async def test_the_renderer_of_sdk_1_delegates_to_the_solver(configured, monkeypatch):
+    b = await configured()
+    context = b.services.registry.get("first").provider.context
+    asked = []
+
+    async def render(source):
+        asked.append(source)
+        return "rendu"
+
+    async def render_capability(url):
+        asked.append(url)
+        return "capacité"
+
+    monkeypatch.setattr(context.solver, "render", render)
+    monkeypatch.setattr(context.solver, "render_capability", render_capability)
+    source = page()
+    assert await context.renderer.render(source) == "rendu"
+    assert await context.renderer.capability(source.url) == "capacité"
+    assert asked == [source, source.url]
 
 
-async def test_result_is_dropped_when_the_filter_is_bypassed(configured):
+async def test_a_page_the_solver_did_not_execute_is_not_an_answer(configured):
     b = await configured()
 
-    def solver(request):  # répond sans rien avoir demandé au filtre
-        return httpx.Response(
-            200,
-            json={
-                "status": "ok",
-                "solution": {"url": page().url, "status": 200, "response": "<article/>"},
-            },
-        )
+    def solver(request):  # chemin rapide de turnsolver : aucun navigateur
+        solution = {"url": page().url, "status": 200, "response": "<article/>"}
+        body = {"status": "ok", "message": "Challenge not detected!", "solution": solution}
+        return httpx.Response(200, json=body)
 
     await stub(b.services.renderer.backend.http, solver)
     result = await b.services.registry.get("first").renderer.render(page())
-    assert result.failure == RenderFailure.UNSAFE_EGRESS and not result.content
+    assert result.failure == RenderFailure.UNAVAILABLE and not result.content
 
 
 @pytest.mark.parametrize(
@@ -209,26 +199,17 @@ async def test_solver_failures(configured, mode, expected):
     b = await configured()
 
     async def solver(request):
-        declare_visit(b.services, request)
         if mode == "timeout":
             await asyncio.sleep(2)
         if mode == "bad_json":
             return httpx.Response(200, content=b"not-json")
         if mode == "solver_error":
             return httpx.Response(502)
-        return httpx.Response(
-            200,
-            json={
-                "status": "ok",
-                "solution": {
-                    "url": "https://other.example/" if mode == "redirect" else page().url,
-                    "status": 200,
-                    "response": "x" * (MAX_HTML + 1)
-                    if mode == "large"
-                    else '<div class="cf-turnstile"></div>',
-                },
-            },
-        )
+        if mode == "large":
+            html = "x" * (MAX_HTML + 1)
+        else:
+            html = "<title>Just a moment...</title>"
+        return solved(html, "https://other.example/" if mode == "redirect" else page().url)
 
     await stub(b.services.renderer.backend.http, solver)
     r = await b.services.registry.get("first").provider.context.renderer.render(page())
@@ -309,6 +290,10 @@ async def test_private_dns_and_untrusted_preflight(configured, monkeypatch):
     assert (
         await r.render(page(text='<div class="cf-turnstile"></div>'))
     ).failure == RenderFailure.HUMAN_VERIFICATION
+    # Un écran de vérification n'ouvre pas pour autant une adresse interne.
+    assert (
+        await r.render(page(text="<title>Just a moment...</title>"))
+    ).failure == RenderFailure.DESTINATION_DENIED
     response = page()
     response.anonymous_get = False
     assert (await r.render(response)).failure == RenderFailure.AUTHENTICATION_REQUIRED
@@ -364,7 +349,7 @@ async def test_fixture_blocked_mirror_single_delivery(bridge_factory, tmp_path, 
 
 
 async def test_cancelled_render_keeps_slot_until_transport_finishes(configured):
-    b = await configured(flaresolverr_timeout_ms=2000)
+    b = await configured(solver_timeout_ms=2000)
     r = b.services.registry.get("first").provider.context.renderer
     started, release = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -374,18 +359,7 @@ async def test_cancelled_render_keeps_slot_until_transport_finishes(configured):
         calls += 1
         started.set()
         await release.wait()
-        declare_visit(b.services, request)
-        return httpx.Response(
-            200,
-            json={
-                "status": "ok",
-                "solution": {
-                    "url": page().url,
-                    "status": 200,
-                    "response": "<article>test</article>",
-                },
-            },
-        )
+        return solved("<article>test</article>")
 
     await stub(b.services.renderer.backend.http, solver)
     task = asyncio.create_task(r.render(page()))

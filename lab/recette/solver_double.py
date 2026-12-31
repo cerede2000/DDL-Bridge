@@ -53,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
             "cookies": [],
             "userAgent": AGENT,
         }
-        return self.send(200, {"status": "ok", "message": "Challenge solved!", "solution": solution})
+        answer = {"status": "ok", "message": "Challenge solved!", "solution": solution}
+        return self.send(200, answer)
 
     def fetch(self, url: str) -> tuple[int, str, str]:
         asked = urllib.request.Request(url, headers={"User-Agent": AGENT})

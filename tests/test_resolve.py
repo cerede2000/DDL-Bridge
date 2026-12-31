@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from conftest import browse_through, catalog_provider, start_server
+from conftest import catalog_provider, start_server
 from ddl_bridge.net.safety import host_matches
 from ddl_bridge.sdk import Candidate, Release
 from ddl_bridge.sdk import ResolutionState as State
@@ -115,7 +115,7 @@ async def test_expired_link_is_renewed_once(bridge_factory, tmp_path, media):
 
 
 class Solver(BaseHTTPRequestHandler):
-    """Double de l'API FlareSolverr."""
+    """Double de l'API ``/v1`` de turnsolver."""
 
     requests: list = []
     html = ""
@@ -126,10 +126,10 @@ class Solver(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).requests.append(body)
-        browse_through(body)
         payload = json.dumps(
             {
                 "status": "ok",
+                "message": "Challenge solved!",
                 "solution": {"url": body["url"], "status": 200, "response": type(self).html},
             }
         ).encode()
@@ -144,19 +144,13 @@ def solver():
     Solver.requests = []
     Solver.html = '<html><a href="/media/demo.mp4">Fichier</a></html>'
     server, url = start_server(Solver)
-    yield f"{url}/v1"
+    yield url
     server.shutdown()
     server.server_close()
 
 
-def renderer_settings(endpoint: str, hosts: str = "127.0.0.1", enabled: bool = True) -> dict:
-    return {
-        "flaresolverr_enabled": enabled,
-        "flaresolverr_proxy_host": "127.0.0.1",
-        "flaresolverr_url": endpoint,
-        "flaresolverr_allowed_hosts": hosts,
-        "flaresolverr_timeout_ms": 1000,
-    }
+def renderer_settings(endpoint: str, enabled: bool = True) -> dict:
+    return {"solver_enabled": enabled, "solver_url": endpoint, "solver_timeout_ms": 1000}
 
 
 async def test_renderer_disabled_by_default(resolving, solver):
@@ -175,28 +169,16 @@ async def test_renderer_follows_the_rendered_link(resolving, solver):
 
 
 @pytest.mark.parametrize(
-    ("settings", "extra"),
+    ("enabled", "extra"),
     [
-        ({"hosts": "autre.example"}, {"allow_render": True}),  # restriction globale
-        ({"hosts": "127.0.0.1"}, {"allow_render": False}),  # non activé par fournisseur
+        (False, {"allow_render": True}),  # solver désactivé
+        (True, {"allow_render": False}),  # non activé par fournisseur
     ],
 )
-async def test_renderer_needs_global_and_provider_permission(resolving, solver, settings, extra):
-    result = await resolving(
-        "/js-page", settings=renderer_settings(solver, **settings), extra=extra
-    )
+async def test_renderer_needs_global_and_provider_permission(resolving, solver, enabled, extra):
+    result = await resolving("/js-page", settings=renderer_settings(solver, enabled), extra=extra)
     assert result.state == State.EXTERNAL
     assert Solver.requests == []
-
-
-async def test_renderer_domains_come_from_the_provider(resolving, solver):
-    # Contrat changé en 0.4 : une liste globale vide ne bloque plus tout, les
-    # domaines viennent du fournisseur qui a ``allow_render``.
-    result = await resolving(
-        "/js-page", settings=renderer_settings(solver, hosts=""), extra={"allow_render": True}
-    )
-    assert result.state == State.PLAYABLE_HTTP
-    assert len(Solver.requests) == 1
 
 
 async def test_renderer_never_sees_captcha_or_403(resolving, solver):
@@ -217,7 +199,7 @@ async def test_rendered_captcha_stays_interaction_required(resolving, solver):
 async def test_renderer_down_is_not_fatal(resolving):
     result = await resolving(
         "/js-page",
-        settings=renderer_settings("http://127.0.0.1:1/v1"),
+        settings=renderer_settings("http://127.0.0.1:1"),
         extra={"allow_render": True},
     )
     assert result.state == State.EXTERNAL

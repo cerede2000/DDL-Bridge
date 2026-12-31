@@ -15,7 +15,8 @@ import urllib.request
 from xml.etree import ElementTree as ET
 
 BRIDGE, RDT = "http://127.0.0.1:8787", "http://rdt:6500"
-USABLE = {1, 2, 4, 5, 6, 7, *range(12, 34)}
+# L'édition 6, derrière un widget Turnstile, reste une vérification humaine.
+USABLE = {1, 2, 4, 5, 7, *range(12, 34)}
 
 
 def get(url: str, data: bytes | None = None, headers: dict | None = None) -> bytes:
@@ -89,8 +90,8 @@ def main(step: str) -> None:
         before = renderer()["rendered"]
         found = search()
         after = renderer()["rendered"]
-        expect(set(found) == USABLE, f"{len(found)} éditions proposées sur 33, les 28 attendues")
-        expect(after - before >= 28, f"rendus : {before} avant, {after} après")
+        expect(set(found) == USABLE, f"{len(found)} éditions proposées sur 33, les 27 attendues")
+        expect(after - before >= 27, f"rendus : {before} avant, {after} après")
     elif step == "deliver":
         get(f"{RDT}/_drop", data=b"")  # la première réponse de RDT sera perdue
         links = search()

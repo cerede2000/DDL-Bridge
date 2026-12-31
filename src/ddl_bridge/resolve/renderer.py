@@ -593,18 +593,23 @@ class ScopedRenderer:
         return await self._browse(source, trace, call, challenged)
 
     def _challenged(self, source: Fetched) -> bool:
-        """La source oppose-t-elle une vérification que le solver doit passer ?
-        Un 401 ou un 429 restent ce qu'ils sont."""
+        """La source oppose-t-elle un écran de vérification, le seul que le
+        solver sache passer ? Un widget posé dans une page de contenu n'en est
+        pas un : le plugin demande un jeton (``turnstile_token``). Un 401 ou un
+        429 restent ce qu'ils sont."""
         if source.status in (401, 429):
             return False
-        html = source.body[:MAX_HTML].decode("utf-8", errors="replace")
-        return challenge_page(source.status, source.headers, html)
+        blocked = source.status in (403, 503)
+        demands = challenge_page if blocked else interstitial_page
+        return demands(source.status, source.headers, _html(source))
 
     def _direct(self, source: Fetched) -> Outcome | None:
         if refused := _direct_refusal(source):
             return refused
+        html = _html(source)
+        if challenge_page(source.status, source.headers, html):
+            return Outcome(Verdict.INTERACTION_REQUIRED, "verification_humaine")
         # Des pages désignées une à une ne sont pas des pages de connexion.
-        html = source.body[:MAX_HTML].decode("utf-8", errors="replace")
         if self.rules.pages and has_password_field(html):
             return Outcome(Verdict.AUTH_REQUIRED, "formulaire_de_connexion")
         return None
@@ -1022,6 +1027,10 @@ def _address(url: str) -> tuple[str, int]:
 
 def _remaining(deadline: float | None) -> float | None:
     return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+
+def _html(source: Fetched) -> str:
+    return source.body[:MAX_HTML].decode("utf-8", errors="replace")
 
 
 def _direct_refusal(source: Fetched) -> Outcome | None:
