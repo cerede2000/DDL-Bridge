@@ -151,6 +151,17 @@ def observe() -> Iterator[list[Exchange]]:
         _observed.reset(token)
 
 
+@contextmanager
+def unobserved() -> Iterator[None]:
+    """Pour les échanges du noyau avec ses propres services : leur statut ne dit
+    rien de la source dont l'appel est en cours."""
+    token = _observed.set(None)
+    try:
+        yield
+    finally:
+        _observed.reset(token)
+
+
 def parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
