@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 0.10.0 — 2026-12-31
+## 0.10.0 — 2026-12-31 (candidate, image `sha-015b2d0`)
 
 SDK `2.0` (les plugins 1.0 à 1.3 se chargent sans changement), aucune migration
 de base. FlareSolverr est remplacé par

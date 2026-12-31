@@ -266,6 +266,6 @@ aucun serveur, aucune image ni branche principale modifiés.
 - [x] Proxy filtrant retiré ; essais réécrits, `test_solver_client.py` et
       `test_sdk_solver.py`
 - [x] Bancs, Compose, CI et documentation convertis
-- [ ] Relecture critique
-- [ ] Image publiée par la CI
+- [x] Relecture critique : cinq constats, corrigés avec leurs essais
+- [x] Image `sha-015b2d0` publiée par la CI avec l'accord du mainteneur
 - [ ] Recette par l'utilisateur ([RECETTE-0.10.0.md](RECETTE-0.10.0.md))

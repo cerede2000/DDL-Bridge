@@ -4,7 +4,8 @@ turnsolver remplace FlareSolverr ; SDK 2.0. Aucune migration de base ; `/play`,
 NZB et GUID inchangés depuis la 0.9.0. Les plugins actuels ne changent pas.
 
 Image à essayer, publiée avec l'accord du mainteneur, sans `test` ni `latest` :
-`ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX` (digest `sha256:…`).
+`ghcr.io/cerede2000/ddl-bridge-fr:sha-015b2d0`
+(`sha256:e4563e41f4eb2ff84047a94cbf4e110c5a634f6a4ecad56bc2534bd3fd54dc15`).
 
 Point de retour : `ghcr.io/cerede2000/ddl-bridge-fr:sha-8e66c25` (0.9.0).
 
@@ -53,7 +54,7 @@ docker compose config -q && docker compose up -d turnsolver
 ## 3. Mettre à jour le bridge
 
 ```bash
-bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-XXXXXXX   # scripts/stack
+bash update.sh ghcr.io/cerede2000/ddl-bridge-fr:sha-015b2d0   # scripts/stack
 ```
 
 `update.sh` sauvegarde, ne change que la ligne `image:` de `ddl-bridge` et

@@ -25,7 +25,11 @@ Ensuite : la partie **plugins** (migration vers `context.solver`, contrat dans
 [PROVIDERS.md](PROVIDERS.md)) ; côté dépôt turnsolver, une option de rendu forcé
 sans laquelle le JavaScript des pages sans vérification n'est pas exécuté.
 
-Précédente image publiée (0.9.0) : `:sha-8e66c25` (`sha256:9c857f1e…`).
+Image publiée : `:sha-015b2d0`
+(`sha256:e4563e41f4eb2ff84047a94cbf4e110c5a634f6a4ecad56bc2534bd3fd54dc15`),
+`publish.yml` run 52949431379, sans `test` ni `latest` ; recette :
+[RECETTE-0.10.0.md](RECETTE-0.10.0.md).
+Précédente (0.9.0) : `:sha-8e66c25` (`sha256:9c857f1e…`).
 Point de retour : 0.9.0, puis 0.8.1 (`565bd31`).
 
 Reste aussi de la 0.9.0 : essais du laboratoire utilisateur (AIOStreams,
