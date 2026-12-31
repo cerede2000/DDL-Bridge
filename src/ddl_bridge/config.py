@@ -81,8 +81,8 @@ class Settings(BaseModel):
     rss_refresh_seconds: int = 900
     config_reload_seconds: float = Field(2.0, ge=0.1, le=60)
     nzb_link_ttl_seconds: int = 14 * 86400
-    max_qualify: int = 40  # vérifications neuves par fournisseur, en plus de la page
-    qualify_budget_seconds: float = Field(20.0, gt=0, le=80)
+    max_qualify: int = 20  # vérifications neuves par fournisseur, en plus de la page
+    qualify_budget_seconds: float = Field(15.0, gt=0, le=80)
     domain_concurrency: int = 2
 
     tmdb_api_key: str = ""
